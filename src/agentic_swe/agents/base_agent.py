@@ -1,0 +1,368 @@
+"""BaseAgent runtime with 3-layer prompt caching, tool loop, compaction, and schema retry."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from typing import Any, Literal, TypeVar
+
+from pydantic import BaseModel, Field, ValidationError
+
+from agentic_swe.core.cost_tracker import BudgetExceededError
+from agentic_swe.core.llm_router import LLMMessage, LLMRequest, LLMRouter
+from agentic_swe.tools.executor import BaseExecutor
+
+T = TypeVar("T", bound=BaseModel)
+
+AgentStatus = Literal[
+    "completed",
+    "max_steps_exceeded",
+    "budget_exceeded",
+    "validation_failed",
+    "paused",
+    "aborted",
+]
+
+
+class SteeringSignal(BaseModel):
+    """Real-time human-in-the-loop control signal (compatible with Phase 3 WebSocket UI)."""
+
+    action: Literal["continue", "inject_hint", "pause", "abort"] = "continue"
+    hint: str | None = None
+
+
+class ToolTrace(BaseModel):
+    """Compact summary of one executed tool action."""
+
+    step: int
+    tool: str
+    ok: bool
+    exit_code: int | None = None
+    truncated: bool = False
+    log_path: str | None = None
+    error: str | None = None
+
+
+class AgentRunResult[T: BaseModel](BaseModel):
+    """Structured outcome of a single BaseAgent execution."""
+
+    status: AgentStatus
+    role: str
+    content: str = ""
+    parsed: Any = None
+    steps: int = 0
+    tool_calls_count: int = 0
+    compacted_count: int = 0
+    reasoning_trace: list[str] = Field(default_factory=list)
+    tool_traces: list[ToolTrace] = Field(default_factory=list)
+    error: str | None = None
+
+
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+
+
+def _extract_json_candidate(raw_text: str) -> str:
+    """Extract raw JSON object/array from plain text or Markdown fenced block."""
+    stripped = raw_text.strip()
+    if stripped.startswith(("{", "[")):
+        return stripped
+    match = _JSON_FENCE_RE.search(stripped)
+    if match:
+        return match.group(1).strip()
+    # Fallback: slice from first '{' to last '}'
+    lo = stripped.find("{")
+    hi = stripped.rfind("}")
+    if lo != -1 and hi > lo:
+        return stripped[lo : hi + 1]
+    return stripped
+
+
+class BaseAgent:
+    """Reusable single-role agent loop built on LLMRouter + BaseExecutor.
+
+    Prompt layout (strictly preserves Provider Prompt Caching prefixes):
+      1. Static Prefix  (system message, cache_control=True)  - immutable
+      2. Task Snapshot  (initial user message, cache_control=True) - immutable
+      3. Dynamic Tail   (assistant / tool / steering / retry turns) - append-only
+    """
+
+    def __init__(
+        self,
+        *,
+        role: str,
+        system_prompt: str,
+        router: LLMRouter,
+        executor: BaseExecutor,
+        max_steps: int = 25,
+        keep_recent_tool_messages: int = 6,
+        compact_trigger_chars: int = 40_000,
+        compact_char_threshold: int = 800,
+        audit_after_shell: bool = True,
+        model_override: str | None = None,
+    ) -> None:
+        self.role = role
+        self.system_prompt = system_prompt
+        self.router = router
+        self.executor = executor
+        self.max_steps = max_steps
+        self.keep_recent_tool_messages = keep_recent_tool_messages
+        self.compact_trigger_chars = compact_trigger_chars
+        self.compact_char_threshold = compact_char_threshold
+        self.audit_after_shell = audit_after_shell
+        self.model_override = model_override
+
+    def _compact_dynamic_tail(self, tail: list[LLMMessage]) -> tuple[list[LLMMessage], int]:
+        """Fold older verbose tool outputs while keeping recent tool turns verbatim."""
+        total_chars = sum(len(m.content) for m in tail)
+        if total_chars <= self.compact_trigger_chars:
+            return tail, 0
+
+        tool_indices = [idx for idx, msg in enumerate(tail) if msg.role == "tool"]
+        if len(tool_indices) <= self.keep_recent_tool_messages:
+            return tail, 0
+
+        protected = set(tool_indices[-self.keep_recent_tool_messages :])
+        compacted_count = 0
+        out: list[LLMMessage] = []
+
+        for idx, msg in enumerate(tail):
+            if (
+                msg.role == "tool"
+                and idx not in protected
+                and len(msg.content) > self.compact_char_threshold
+            ):
+                log_match = re.search(r"\[full_log:\s*([^\]]+)\]", msg.content)
+                log_ref = log_match.group(1) if log_match else "N/A"
+                preview = msg.content[:180].replace("\n", " ").strip()
+                folded = (
+                    f"[COMPACTED earlier tool output: tool={msg.tool_name or 'unknown'}, "
+                    f"original_chars={len(msg.content)}, full_log={log_ref}] "
+                    f"Preview: {preview}..."
+                )
+                out.append(msg.model_copy(update={"content": folded}))
+                compacted_count += 1
+            else:
+                out.append(msg)
+
+        return out, compacted_count
+
+    def run(
+        self,
+        task_prompt: str,
+        *,
+        node_id: str | None = None,
+        output_model: type[T] | None = None,
+        max_validation_retries: int = 2,
+        steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+    ) -> AgentRunResult[T]:
+        # Layer 1 (Static Prefix) & Layer 2 (Task Snapshot): immutable throughout the run
+        static_prefix = LLMMessage(
+            role="system",
+            content=self.system_prompt,
+            cache_control=True,
+        )
+        task_snapshot = LLMMessage(
+            role="user",
+            content=task_prompt,
+            cache_control=True,
+        )
+        # Layer 3 (Dynamic Tail): strictly appended
+        dynamic_tail: list[LLMMessage] = []
+
+        tools = self.executor.get_tool_definitions()
+        json_schema = output_model.model_json_schema() if output_model is not None else None
+
+        steps = 0
+        tool_calls_count = 0
+        total_compacted = 0
+        validation_attempts = 0
+        reasoning_trace: list[str] = []
+        tool_traces: list[ToolTrace] = []
+
+        while steps < self.max_steps:
+            steps += 1
+
+            # Check real-time steering control channel before issuing an LLM call
+            if steering_callback is not None:
+                signal = steering_callback(steps)
+                if signal is not None:
+                    if signal.action == "abort":
+                        return AgentRunResult(
+                            status="aborted",
+                            role=self.role,
+                            steps=steps - 1,
+                            tool_calls_count=tool_calls_count,
+                            compacted_count=total_compacted,
+                            reasoning_trace=reasoning_trace,
+                            tool_traces=tool_traces,
+                            error=signal.hint or "Aborted by steering control.",
+                        )
+                    if signal.action == "pause":
+                        return AgentRunResult(
+                            status="paused",
+                            role=self.role,
+                            steps=steps - 1,
+                            tool_calls_count=tool_calls_count,
+                            compacted_count=total_compacted,
+                            reasoning_trace=reasoning_trace,
+                            tool_traces=tool_traces,
+                            error=signal.hint or "Paused by steering control.",
+                        )
+                    if signal.action == "inject_hint" and signal.hint:
+                        dynamic_tail.append(
+                            LLMMessage(
+                                role="user",
+                                content=f"[HUMAN STEERING HINT]: {signal.hint}",
+                            )
+                        )
+
+            effective_tail, newly_compacted = self._compact_dynamic_tail(dynamic_tail)
+            total_compacted += newly_compacted
+            messages = [static_prefix, task_snapshot, *effective_tail]
+
+            req = LLMRequest(
+                messages=messages,
+                tools=tools,
+                json_schema=json_schema,
+            )
+
+            try:
+                resp = self.router.complete_for_role(
+                    role=self.role,
+                    request=req,
+                    node_id=node_id,
+                    model_override=self.model_override,
+                )
+            except BudgetExceededError as exc:
+                return AgentRunResult(
+                    status="budget_exceeded",
+                    role=self.role,
+                    steps=steps,
+                    tool_calls_count=tool_calls_count,
+                    compacted_count=total_compacted,
+                    reasoning_trace=reasoning_trace,
+                    tool_traces=tool_traces,
+                    error=str(exc),
+                )
+
+            if resp.reasoning:
+                reasoning_trace.append(resp.reasoning)
+
+            # Branch A: Assistant requested one or more tool calls
+            if resp.tool_calls:
+                dynamic_tail.append(
+                    LLMMessage(
+                        role="assistant",
+                        content=resp.content,
+                        tool_calls=resp.tool_calls,
+                    )
+                )
+                ran_shell = False
+                for tc in resp.tool_calls:
+                    tool_calls_count += 1
+                    result = self.executor.dispatch(tc.name, tc.arguments)
+                    if tc.name == "run_shell":
+                        ran_shell = True
+
+                    tool_traces.append(
+                        ToolTrace(
+                            step=steps,
+                            tool=tc.name,
+                            ok=result.ok,
+                            exit_code=result.exit_code,
+                            truncated=result.truncated,
+                            log_path=result.log_path,
+                            error=result.error,
+                        )
+                    )
+
+                    tool_text = result.to_llm_text()
+
+                    # Deterministic post-shell audit catches run_shell bypass of write allowlist
+                    if ran_shell and self.audit_after_shell:
+                        audit = self.executor.git_audit_changed_files(
+                            enforce_restore_forbidden=True
+                        )
+                        if not audit.ok and audit.metadata.get("violations"):
+                            tool_text += (
+                                "\n[SECURITY AUDIT VIOLATION] "
+                                f"{audit.error} | {audit.output} "
+                                "Stay strictly within your permitted write directories."
+                            )
+                        ran_shell = False
+
+                    dynamic_tail.append(
+                        LLMMessage(
+                            role="tool",
+                            content=tool_text,
+                            tool_call_id=tc.id,
+                            tool_name=tc.name,
+                        )
+                    )
+                continue
+
+            # Branch B: Final text response (optionally validated against Pydantic output_model)
+            if output_model is None:
+                return AgentRunResult(
+                    status="completed",
+                    role=self.role,
+                    content=resp.content,
+                    steps=steps,
+                    tool_calls_count=tool_calls_count,
+                    compacted_count=total_compacted,
+                    reasoning_trace=reasoning_trace,
+                    tool_traces=tool_traces,
+                )
+
+            candidate_json = _extract_json_candidate(resp.content)
+            try:
+                parsed_obj = output_model.model_validate_json(candidate_json)
+                return AgentRunResult(
+                    status="completed",
+                    role=self.role,
+                    content=resp.content,
+                    parsed=parsed_obj,
+                    steps=steps,
+                    tool_calls_count=tool_calls_count,
+                    compacted_count=total_compacted,
+                    reasoning_trace=reasoning_trace,
+                    tool_traces=tool_traces,
+                )
+            except (ValidationError, json.JSONDecodeError) as exc:
+                validation_attempts += 1
+                if validation_attempts > max_validation_retries:
+                    return AgentRunResult(
+                        status="validation_failed",
+                        role=self.role,
+                        content=resp.content,
+                        steps=steps,
+                        tool_calls_count=tool_calls_count,
+                        compacted_count=total_compacted,
+                        reasoning_trace=reasoning_trace,
+                        tool_traces=tool_traces,
+                        error=f"Structured output validation failed after {validation_attempts} attempts: {exc}",
+                    )
+                dynamic_tail.append(LLMMessage(role="assistant", content=resp.content))
+                dynamic_tail.append(
+                    LLMMessage(
+                        role="user",
+                        content=(
+                            "[SCHEMA VALIDATION ERROR] Your previous output did not match the "
+                            f"required JSON schema '{output_model.__name__}':\n{exc}\n"
+                            "Return ONLY a valid JSON object conforming strictly to the schema."
+                        ),
+                    )
+                )
+                continue
+
+        return AgentRunResult(
+            status="max_steps_exceeded",
+            role=self.role,
+            steps=steps,
+            tool_calls_count=tool_calls_count,
+            compacted_count=total_compacted,
+            reasoning_trace=reasoning_trace,
+            tool_traces=tool_traces,
+            error=f"Exceeded max_steps limit ({self.max_steps}).",
+        )

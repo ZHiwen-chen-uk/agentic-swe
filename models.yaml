@@ -1,0 +1,104 @@
+# Agentic SWE Model Routing & Pricing Configuration (v0.1)
+# Supports seamless switching across OpenAI, Anthropic, Gemini, and local Ollama/vLLM.
+
+defaults:
+  timeout_sec: 120
+  max_retries: 3
+  backoff_base_sec: 1.0
+  backoff_max_sec: 20.0
+  temperature: 0.2
+
+models:
+  claude-sonnet:
+    provider: anthropic
+    model_id: claude-sonnet-4-20250514
+    api_key_env: ANTHROPIC_API_KEY
+    max_context_tokens: 200000
+    supports_tools: true
+    supports_reasoning: true
+    supports_prompt_cache: true
+    pricing_per_1m:
+      input: 3.00
+      output: 15.00
+      cache_read: 0.30
+      cache_write: 3.75
+
+  gpt-4o:
+    provider: openai
+    model_id: gpt-4o
+    api_key_env: OPENAI_API_KEY
+    max_context_tokens: 128000
+    supports_tools: true
+    supports_reasoning: false
+    supports_prompt_cache: true
+    pricing_per_1m:
+      input: 2.50
+      output: 10.00
+      cache_read: 1.25
+      cache_write: 2.50
+
+  gemini-2.5-pro:
+    provider: gemini
+    model_id: gemini-2.5-pro
+    api_key_env: GEMINI_API_KEY
+    max_context_tokens: 1000000
+    supports_tools: true
+    supports_reasoning: true
+    supports_prompt_cache: true
+    pricing_per_1m:
+      input: 1.25
+      output: 10.00
+      cache_read: 0.31
+      cache_write: 1.25
+
+  gemini-2.5-flash:
+    provider: gemini
+    model_id: gemini-2.5-flash
+    api_key_env: GEMINI_API_KEY
+    max_context_tokens: 1000000
+    supports_tools: true
+    supports_reasoning: true
+    supports_prompt_cache: true
+    pricing_per_1m:
+      input: 0.15
+      output: 0.60
+      cache_read: 0.04
+      cache_write: 0.15
+
+  local-qwen-coder:
+    provider: openai_compatible
+    model_id: qwen2.5-coder:32b
+    base_url_env: LOCAL_LLM_BASE_URL
+    base_url: http://127.0.0.1:11434/v1
+    api_key_env: LOCAL_LLM_API_KEY
+    max_context_tokens: 65536
+    supports_tools: true
+    supports_reasoning: false
+    supports_prompt_cache: false
+    pricing_per_1m:
+      input: 0.0
+      output: 0.0
+      cache_read: 0.0
+      cache_write: 0.0
+
+roles:
+  architect:
+    primary: gemini-2.5-pro
+    fallbacks: [claude-sonnet, gpt-4o]
+    temperature: 0.2
+  critic:
+    primary: claude-sonnet
+    fallbacks: [gpt-4o, gemini-2.5-pro]
+    temperature: 0.1
+  coder:
+    primary: claude-sonnet
+    fallbacks: [gpt-4o, local-qwen-coder]
+    temperature: 0.0
+  tester:
+    primary: gemini-2.5-flash
+    fallbacks: [gpt-4o, local-qwen-coder]
+    temperature: 0.0
+  librarian:
+    primary: gemini-2.5-flash
+    fallbacks: [local-qwen-coder]
+    temperature: 0.1

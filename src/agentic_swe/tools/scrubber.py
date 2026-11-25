@@ -1,0 +1,150 @@
+"""Secret scrubbing and minimal allowlisted environment construction."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Iterable
+from pathlib import Path
+
+_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # Anthropic keys
+    (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{16,}\b"), "[REDACTED:ANTHROPIC_KEY]"),
+    # OpenAI project / legacy keys
+    (re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}\b"), "[REDACTED:OPENAI_KEY]"),
+    # Google / Gemini API keys
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}\b"), "[REDACTED:GOOGLE_KEY]"),
+    # AWS access key IDs
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED:AWS_KEY]"),
+    # GitHub tokens
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED:GITHUB_TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED:GITHUB_TOKEN]"),
+    # Generic Bearer tokens
+    (
+        re.compile(r"(?i)(Authorization\s*[:=]\s*Bearer\s+)[A-Za-z0-9._\-]{12,}"),
+        r"\1[REDACTED:BEARER_TOKEN]",
+    ),
+    # Generic KEY=VALUE secret assignments in env dumps or logs
+    (
+        re.compile(
+            r"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET_KEY|ACCESS_KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*)\s*([=:])\s*(['\"]?)([^\s'\"]{6,})\3"
+        ),
+        r"\1\2\3[REDACTED]\3",
+    ),
+]
+
+_SENSITIVE_ENV_SUBSTRINGS = (
+    "API_KEY",
+    "SECRET",
+    "TOKEN",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "PRIVATE_KEY",
+    "AUTH",
+)
+
+_SAFE_HOST_ENV_KEYS = (
+    "PATH",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "WINDIR",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOME",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "LANG",
+    "LC_ALL",
+)
+
+
+def collect_host_secret_values() -> list[str]:
+    """Gather non-empty sensitive host env values (>= 8 chars) for exact scrubbing."""
+    secrets: list[str] = []
+    for k, v in os.environ.items():
+        upper = k.upper()
+        if any(marker in upper for marker in _SENSITIVE_ENV_SUBSTRINGS):
+            cleaned = v.strip()
+            if len(cleaned) >= 8:
+                secrets.append(cleaned)
+    return secrets
+
+
+def scrub_secrets(
+    text: str,
+    *,
+    extra_secrets: Iterable[str] | None = None,
+    include_host_env_secrets: bool = True,
+) -> str:
+    """Redact credentials and API keys before writing logs or returning to an LLM."""
+    if not text:
+        return text
+
+    result = text
+    literals: list[str] = []
+    if include_host_env_secrets:
+        literals.extend(collect_host_secret_values())
+    if extra_secrets:
+        literals.extend(s for s in extra_secrets if s and len(s) >= 6)
+
+    # Replace longest literals first to avoid partial matches
+    for secret in sorted(set(literals), key=len, reverse=True):
+        if secret in result:
+            result = result.replace(secret, "[REDACTED:SECRET]")
+
+    for pattern, replacement in _SECRET_PATTERNS:
+        result = pattern.sub(replacement, result)
+
+    return result
+
+
+def build_safe_shell_env(
+    *,
+    venv_path: str | Path | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Construct a minimal, non-interactive, secret-free environment for run_shell."""
+    env: dict[str, str] = {}
+    for key in _SAFE_HOST_ENV_KEYS:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+
+    # Force non-interactive & deterministic UTF-8 behavior
+    env.update(
+        {
+            "CI": "true",
+            "NONINTERACTIVE": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PIP_NO_INPUT": "1",
+            "PYTHONUTF8": "1",
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
+
+    if venv_path is not None:
+        vpath = Path(venv_path).resolve()
+        bin_dir = vpath / ("Scripts" if os.name == "nt" else "bin")
+        if bin_dir.is_dir():
+            current_path = env.get("PATH", "")
+            env["PATH"] = f"{bin_dir}{os.pathsep}{current_path}" if current_path else str(bin_dir)
+            env["VIRTUAL_ENV"] = str(vpath)
+
+    if extra_env:
+        for k, v in extra_env.items():
+            upper = k.upper()
+            if any(marker in upper for marker in _SENSITIVE_ENV_SUBSTRINGS):
+                continue
+            env[k] = v
+
+    return env
