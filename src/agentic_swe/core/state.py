@@ -1,0 +1,278 @@
+"""Shared blackboard ProjectState with Git-bound transactional checkpoints."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+NodeStatus = Literal["pending", "in_progress", "completed", "failed", "blocked", "skipped"]
+
+PipelineStatus = Literal[
+    "initialized",
+    "planning",
+    "waiting_for_approval",
+    "running",
+    "paused",
+    "replanning",
+    "completed",
+    "escalated",
+    "failed",
+    "aborted",
+]
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+class FileSliceRef(BaseModel):
+    """Explicit verbatim line-range reference into a workspace file."""
+
+    path: str
+    start_line: int = Field(default=1, ge=1)
+    end_line: int = Field(default=120, ge=1)
+    reason: str = ""
+
+
+class ContextRefs(BaseModel):
+    """Reference IDs emitted by Architect; unpacked verbatim by ContextPacker."""
+
+    wiki_sections: list[str] = Field(default_factory=list)
+    rag_ids: list[str] = Field(default_factory=list)
+    reuse_symbols: list[str] = Field(default_factory=list)
+    file_slices: list[FileSliceRef] = Field(default_factory=list)
+
+
+class InterfaceContract(BaseModel):
+    """Runnable/verifiable interface specification for a task node."""
+
+    name: str
+    file_path: str
+    signature: str
+    description: str = ""
+    invariants: list[str] = Field(default_factory=list)
+
+
+class ContractAmendmentRequest(BaseModel):
+    """Formal appeal submitted by Coder when a locked contract test or spec has a defect."""
+
+    request_id: str = Field(default_factory=lambda: f"amend_{uuid.uuid4().hex[:10]}")
+    node_id: str
+    requested_by: str = "coder"
+    target_test_files: list[str] = Field(default_factory=list)
+    reason: str
+    proposed_change: str
+    status: Literal["pending", "approved", "rejected"] = "pending"
+    decision_note: str = ""
+    decided_by: str | None = None
+    created_at: str = Field(default_factory=_utc_now)
+
+
+class NodeFailureRecord(BaseModel):
+    """Structured diagnostic captured from a failed Coder/Tester/Gate turn."""
+
+    round_num: int = Field(ge=1)
+    source: Literal["coder", "tester", "integration_gate", "security_audit", "circuit_breaker"]
+    fingerprint_id: str | None = None
+    category: str = "unknown"
+    summary: str
+    raw_excerpt: str = ""
+    log_path: str | None = None
+    timestamp: str = Field(default_factory=_utc_now)
+
+
+class TaskNode(BaseModel):
+    """Single unit of work in the Architect task DAG."""
+
+    id: str
+    title: str
+    description: str
+    depends_on: list[str] = Field(default_factory=list)
+    target_files: list[str] = Field(default_factory=list)
+    test_files: list[str] = Field(default_factory=list)
+    must_reuse: list[str] = Field(default_factory=list)
+    context_refs: ContextRefs = Field(default_factory=ContextRefs)
+    interface_contracts: list[InterfaceContract] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+
+    # Orchestrator-managed runtime state
+    status: NodeStatus = "pending"
+    fix_rounds: int = 0
+    locked_test_files: list[str] = Field(default_factory=list)
+    debug_test_files: list[str] = Field(default_factory=list)
+    last_coder_summary: str = ""
+    last_tester_summary: str = ""
+    last_failure: NodeFailureRecord | None = None
+    failure_history: list[NodeFailureRecord] = Field(default_factory=list)
+    commit_sha: str | None = None
+
+
+class CheckpointRecord(BaseModel):
+    """Git-bound checkpoint linking state.json snapshots to exact commit SHAs."""
+
+    checkpoint_id: str = Field(default_factory=lambda: f"ckpt_{uuid.uuid4().hex[:10]}")
+    timestamp: str = Field(default_factory=_utc_now)
+    git_commit_sha: str
+    node_id: str | None = None
+    label: str
+    replan_index: int = 0
+
+
+class ReplanRecord(BaseModel):
+    """Audit trail whenever a circuit breaker or rejection triggers Architect replanning."""
+
+    replan_index: int = Field(ge=1)
+    timestamp: str = Field(default_factory=_utc_now)
+    triggered_by_node_id: str | None = None
+    reason: str
+    breaker_reason: str | None = None
+    fingerprint_id: str | None = None
+    rollback_to_sha: str
+    evidence: str = ""
+
+
+class ApprovalDecision(BaseModel):
+    """Result of a human/Critic approval checkpoint (WAIT_FOR_APPROVAL or amendment)."""
+
+    decision: Literal["approved", "rejected", "pending"]
+    note: str = ""
+    decided_by: str = "human"
+
+
+class ProjectState(BaseModel):
+    """Shared blackboard projected cleanly to each role; persisted atomically to state.json."""
+
+    schema_version: str = "0.2.0"
+    run_id: str = Field(default_factory=lambda: f"run_{uuid.uuid4().hex[:12]}")
+    goal: str
+    workspace_root: str
+    status: PipelineStatus = "initialized"
+    created_at: str = Field(default_factory=_utc_now)
+    updated_at: str = Field(default_factory=_utc_now)
+
+    # Git transaction anchors
+    baseline_commit_sha: str | None = None
+    last_good_commit_sha: str | None = None
+    checkpoints: list[CheckpointRecord] = Field(default_factory=list)
+
+    # Plan & DAG execution state
+    plan_summary: str = ""
+    plan_approved: bool = False
+    nodes: dict[str, TaskNode] = Field(default_factory=dict)
+    execution_order: list[str] = Field(default_factory=list)
+    current_node_id: str | None = None
+
+    # Replan, amendment, escalation & cost metadata
+    replan_count: int = 0
+    max_replans: int = 2
+    replan_history: list[ReplanRecord] = Field(default_factory=list)
+    amendment_requests: list[ContractAmendmentRequest] = Field(default_factory=list)
+    escalation_summary: str | None = None
+    cost_summary: dict[str, Any] = Field(default_factory=dict)
+
+    def touch(self) -> None:
+        self.updated_at = _utc_now()
+
+    def record_checkpoint(
+        self,
+        *,
+        git_commit_sha: str,
+        label: str,
+        node_id: str | None = None,
+    ) -> CheckpointRecord:
+        """Bind a verified Git commit SHA to state history and advance last_good_commit_sha."""
+        ckpt = CheckpointRecord(
+            git_commit_sha=git_commit_sha,
+            node_id=node_id,
+            label=label,
+            replan_index=self.replan_count,
+        )
+        self.checkpoints.append(ckpt)
+        if self.baseline_commit_sha is None:
+            self.baseline_commit_sha = git_commit_sha
+        self.last_good_commit_sha = git_commit_sha
+        self.touch()
+        return ckpt
+
+    def apply_plan(
+        self,
+        *,
+        summary: str,
+        nodes: list[TaskNode],
+        execution_order: list[str],
+        keep_completed: bool = True,
+    ) -> None:
+        """Install a validated DAG plan while optionally retaining completed upstream nodes."""
+        preserved: dict[str, TaskNode] = {}
+        preserved_order: list[str] = []
+        if keep_completed:
+            for nid in self.execution_order:
+                existing = self.nodes.get(nid)
+                if existing is not None and existing.status == "completed":
+                    preserved[nid] = existing
+                    preserved_order.append(nid)
+
+        merged_nodes: dict[str, TaskNode] = dict(preserved)
+        merged_order: list[str] = list(preserved_order)
+
+        for node in nodes:
+            if node.id in preserved:
+                continue
+            merged_nodes[node.id] = node
+        for nid in execution_order:
+            if nid not in merged_order and nid in merged_nodes:
+                merged_order.append(nid)
+
+        self.plan_summary = summary
+        self.nodes = merged_nodes
+        self.execution_order = merged_order
+        self.touch()
+
+    def completed_node_ids(self) -> list[str]:
+        return [
+            nid
+            for nid in self.execution_order
+            if nid in self.nodes and self.nodes[nid].status == "completed"
+        ]
+
+    def pending_amendments(self) -> list[ContractAmendmentRequest]:
+        return [req for req in self.amendment_requests if req.status == "pending"]
+
+    def approved_amendment_files(self, node_id: str) -> set[str]:
+        files: set[str] = set()
+        for req in self.amendment_requests:
+            if req.node_id == node_id and req.status == "approved":
+                files.update(req.target_test_files)
+        return files
+
+    def save(self, path: str | Path) -> Path:
+        """Atomically persist ProjectState to state.json."""
+        self.touch()
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = self.model_dump_json(indent=2)
+        fd, tmp_name = tempfile.mkstemp(prefix=".state_", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(payload.encode("utf-8"))
+            os.replace(tmp_name, target)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return target
+
+    @classmethod
+    def load(cls, path: str | Path) -> ProjectState:
+        """Restore ProjectState from a persisted state.json file."""
+        target = Path(path)
+        raw = target.read_text(encoding="utf-8")
+        return cls.model_validate_json(raw)

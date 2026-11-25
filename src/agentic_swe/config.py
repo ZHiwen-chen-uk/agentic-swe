@@ -139,12 +139,28 @@ class SafetySettings(BaseModel):
     failed_replace_unlock_threshold: int = Field(default=2, gt=0)
 
 
+class OrchestratorSettings(BaseModel):
+    """Macro/micro loop limits and circuit-breaker thresholds for Phase 2 pipeline."""
+
+    max_fix_rounds: int = Field(default=5, ge=1)
+    max_replans: int = Field(default=2, ge=0)
+    max_plan_validation_retries: int = Field(default=2, ge=0)
+    max_consecutive_same_error: int = Field(default=3, ge=2)
+    oscillation_window: int = Field(default=6, ge=3)
+    max_no_progress_rounds: int = Field(default=2, ge=2)
+    max_node_duration_sec: float = Field(default=600.0, gt=0.0)
+    require_plan_approval: bool = False
+    coder_context_budget_chars: int = Field(default=24_000, gt=500)
+    tester_context_budget_chars: int = Field(default=16_000, gt=500)
+
+
 class AppConfig(BaseModel):
     """Top-level application configuration."""
 
     paths: StoragePaths
     safety: SafetySettings
     registry: ModelsRegistry
+    orchestrator: OrchestratorSettings = Field(default_factory=OrchestratorSettings)
 
     @classmethod
     def load(

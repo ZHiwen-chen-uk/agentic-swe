@@ -65,6 +65,7 @@ class ExecutorPolicy(BaseModel):
 
     role: str = "coder"
     write_allowlist: list[str] = Field(default_factory=lambda: ["src"])
+    write_denylist: list[str] = Field(default_factory=list)
     target_files: list[str] | None = None
     read_denylist: list[str] = Field(default_factory=lambda: list(DEFAULT_READ_DENYLIST))
     allow_shell: bool = True
@@ -84,17 +85,20 @@ class ExecutorPolicy(BaseModel):
         role: AgentRole,
         *,
         target_files: list[str] | None = None,
+        write_denylist: list[str] | None = None,
         extra_read_denylist: list[str] | None = None,
         shell_timeout_sec: float = 60.0,
     ) -> ExecutorPolicy:
         deny = list(DEFAULT_READ_DENYLIST)
         if extra_read_denylist:
             deny.extend(extra_read_denylist)
+        w_deny = list(write_denylist or [])
 
         if role in ("architect", "critic"):
             return cls(
                 role=role,
                 write_allowlist=[],
+                write_denylist=w_deny,
                 target_files=None,
                 read_denylist=deny,
                 allow_shell=False,
@@ -104,6 +108,7 @@ class ExecutorPolicy(BaseModel):
             return cls(
                 role="coder",
                 write_allowlist=["src"],
+                write_denylist=w_deny,
                 target_files=target_files,
                 read_denylist=deny,
                 allow_shell=True,
@@ -113,6 +118,7 @@ class ExecutorPolicy(BaseModel):
             return cls(
                 role="tester",
                 write_allowlist=["tests"],
+                write_denylist=w_deny,
                 target_files=target_files,
                 read_denylist=deny,
                 allow_shell=True,
@@ -122,6 +128,7 @@ class ExecutorPolicy(BaseModel):
             return cls(
                 role="librarian",
                 write_allowlist=["docs", "wiki"],
+                write_denylist=w_deny,
                 target_files=target_files,
                 read_denylist=deny,
                 allow_shell=False,

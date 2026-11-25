@@ -1,0 +1,157 @@
+"""TesterAgent strictly scoped to tests/ with contract-test locking discipline."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from pydantic import BaseModel, Field
+
+from agentic_swe.agents.base_agent import AgentRunResult, BaseAgent, SteeringSignal
+from agentic_swe.core.llm_router import LLMRouter
+from agentic_swe.core.state import TaskNode
+from agentic_swe.knowledge.context_packer import ContextPacket
+from agentic_swe.tools.executor import BaseExecutor
+
+TESTER_SYSTEM_PROMPT = """\
+You are the Tester Agent in a multi-agent software engineering system.
+
+Permissions & Hard Rules:
+- You may ONLY create or edit test files under `tests/`. You are STRICTLY FORBIDDEN from modifying `src/`.
+- Distinguish two test tiers:
+  1. `locked_test_files`: contract & acceptance tests verifying the interface contracts and acceptance criteria.
+     Once locked, NEVER weaken assertions or delete failing checks to make tests pass.
+  2. `debug_test_files`: optional implementation-phase diagnostic tests.
+- Always run the real test suite via `run_shell` (e.g. pytest) and report exact real results.
+- Never report `passed: true` unless the tests actually exited with code 0; the orchestrator runs an
+  independent deterministic verification gate after your turn.
+- Return ONLY a valid JSON object conforming strictly to `TesterReport`.
+"""
+
+
+class TesterReport(BaseModel):
+    """Structured verification report emitted by TesterAgent."""
+
+    passed: bool
+    summary: str = Field(..., min_length=1)
+    command: str = ""
+    exit_code: int | None = None
+    passed_count: int = Field(default=0, ge=0)
+    failed_count: int = Field(default=0, ge=0)
+    failed_tests: list[str] = Field(default_factory=list)
+    failure_output: str = ""
+    locked_test_files: list[str] = Field(default_factory=list)
+    debug_test_files: list[str] = Field(default_factory=list)
+
+
+def build_tester_task_prompt(
+    *,
+    node: TaskNode,
+    context_packet: ContextPacket,
+    round_num: int,
+    coder_summary: str = "",
+    coder_diff: str = "",
+    locked_test_files: list[str] | None = None,
+    amendment_notes: str = "",
+) -> str:
+    """Project clean contract + diff + interface slices from ProjectState to Tester."""
+    sections: list[str] = [
+        f"# Verification Task: `{node.id}` — {node.title} (Round {round_num})",
+        f"## Node Description\n{node.description}",
+    ]
+
+    if node.test_files:
+        sections.append(
+            "## Expected Test Files\n" + "\n".join(f"- `{p}`" for p in node.test_files)
+        )
+
+    if locked_test_files:
+        sections.append(
+            "## Locked Contract Tests (READ-ONLY — Do NOT weaken or modify)\n"
+            + "\n".join(f"- `{p}`" for p in locked_test_files)
+        )
+
+    if node.interface_contracts:
+        contract_lines: list[str] = []
+        for c in node.interface_contracts:
+            inv = "; ".join(c.invariants) if c.invariants else "none"
+            contract_lines.append(
+                f"- `{c.file_path}` :: `{c.name}`\n  Signature: `{c.signature}`\n"
+                f"  Description: {c.description or 'N/A'}\n  Invariants: {inv}"
+            )
+        sections.append("## Interface Contracts\n" + "\n".join(contract_lines))
+
+    if node.acceptance_criteria:
+        sections.append(
+            "## Acceptance Criteria\n" + "\n".join(f"- {ac}" for ac in node.acceptance_criteria)
+        )
+
+    sections.append(context_packet.render_prompt_block())
+
+    if amendment_notes:
+        sections.append(f"## Approved Contract Amendments\n{amendment_notes.strip()}")
+
+    if coder_summary:
+        sections.append(f"## Coder Handoff Summary\n{coder_summary.strip()}")
+
+    if coder_diff:
+        sections.append(f"## Coder Git Diff (under src/)\n```diff\n{coder_diff.strip()}\n```")
+
+    sections.append(
+        "## Output Requirement\n"
+        "Write/verify tests under `tests/`, execute tests with `run_shell`, and return ONLY a "
+        "valid JSON object conforming strictly to `TesterReport`."
+    )
+    return "\n\n".join(sections)
+
+
+class TesterAgent:
+    """Role wrapper around BaseAgent for test authoring & execution turns."""
+
+    def __init__(
+        self,
+        *,
+        router: LLMRouter,
+        executor: BaseExecutor,
+        max_steps: int = 15,
+        system_prompt: str = TESTER_SYSTEM_PROMPT,
+        model_override: str | None = None,
+    ) -> None:
+        self._agent = BaseAgent(
+            role="tester",
+            system_prompt=system_prompt,
+            router=router,
+            executor=executor,
+            max_steps=max_steps,
+            audit_after_shell=True,
+            model_override=model_override,
+        )
+
+    def verify(
+        self,
+        *,
+        node: TaskNode,
+        context_packet: ContextPacket,
+        round_num: int = 1,
+        coder_summary: str = "",
+        coder_diff: str = "",
+        locked_test_files: list[str] | None = None,
+        amendment_notes: str = "",
+        max_validation_retries: int = 2,
+        steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+    ) -> AgentRunResult[TesterReport]:
+        prompt = build_tester_task_prompt(
+            node=node,
+            context_packet=context_packet,
+            round_num=round_num,
+            coder_summary=coder_summary,
+            coder_diff=coder_diff,
+            locked_test_files=locked_test_files,
+            amendment_notes=amendment_notes,
+        )
+        return self._agent.run(
+            prompt,
+            node_id=node.id,
+            output_model=TesterReport,
+            max_validation_retries=max_validation_retries,
+            steering_callback=steering_callback,
+        )

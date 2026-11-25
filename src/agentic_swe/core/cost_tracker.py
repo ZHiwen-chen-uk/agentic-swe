@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,8 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from agentic_swe.config import ModelConfig, ModelPricing
+
+logger = logging.getLogger(__name__)
 
 
 class BudgetExceededError(RuntimeError):
@@ -89,10 +93,12 @@ class CostTracker:
         run_id: str = "default",
         budget_usd: float | None = None,
         ledger_path: str | Path | None = None,
+        on_record: Callable[[CostRecord], None] | None = None,
     ) -> None:
         self.run_id = run_id
         self.budget_usd = budget_usd
         self.ledger_path = Path(ledger_path) if ledger_path is not None else None
+        self._on_record = on_record
         self._lock = threading.Lock()
         self._records: list[CostRecord] = []
 
@@ -151,6 +157,12 @@ class CostTracker:
                 self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
                 with self.ledger_path.open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(rec.model_dump(), ensure_ascii=False) + "\n")
+
+        if self._on_record is not None:
+            try:
+                self._on_record(rec)
+            except Exception:
+                logger.debug("CostTracker on_record callback raised an exception.", exc_info=True)
 
         if enforce_budget:
             self.check_budget()

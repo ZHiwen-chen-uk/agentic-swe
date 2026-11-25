@@ -1,0 +1,174 @@
+"""Read-only ArchitectAgent responsible for emitting a strongly-typed task DAG."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from pydantic import BaseModel, Field
+
+from agentic_swe.agents.base_agent import AgentRunResult, BaseAgent, SteeringSignal
+from agentic_swe.core.llm_router import LLMRouter
+from agentic_swe.core.state import ContextRefs, InterfaceContract, TaskNode
+from agentic_swe.tools.executor import BaseExecutor
+
+ARCHITECT_SYSTEM_PROMPT = """\
+You are the Architect Agent in a multi-agent software engineering system.
+You have READ-ONLY access to the repository (no file writes, no shell execution).
+
+Your job:
+1. Inspect the repository layout and relevant source/documentation files with read tools.
+2. Decompose the user's goal into a minimal, clean, acyclic task dependency graph (DAG).
+3. For every task node, specify:
+   - `id`: short unique identifier (e.g. "node_core_parser")
+   - `title` and `description`: crisp implementation scope
+   - `depends_on`: upstream node IDs that must finish before this node starts
+   - `target_files`: exact relative file paths strictly under `src/` that Coder may create/edit
+   - `test_files`: exact relative file paths strictly under `tests/` that Tester should create/run
+   - `must_reuse`: existing or upstream symbols (`path::Symbol`) Coder MUST reuse instead of duplicating
+   - `context_refs`: reference IDs ONLY (`wiki_sections`, `rag_ids`, `reuse_symbols`, `file_slices`);
+     NEVER paraphrase reference documents — the orchestrator slices verbatim text from these IDs
+   - `interface_contracts`: explicit function/class signatures and invariants
+   - `acceptance_criteria`: concrete, testable verification points
+
+Hard constraints:
+- Never create circular dependencies.
+- Never assign files outside `src/` to `target_files`, and never assign files outside `tests/` to `test_files`.
+- Never assign overlapping `target_files` to two nodes unless one depends on the other.
+- When replanning after a failure, address the root cause reported in the circuit-breaker evidence.
+- Return ONLY a valid JSON object matching the `ArchitectPlan` schema.
+"""
+
+
+class TaskNodeSpec(BaseModel):
+    """Schema emitted by Architect for each task node (free of orchestrator runtime fields)."""
+
+    id: str = Field(..., min_length=1)
+    title: str = Field(..., min_length=1)
+    description: str = Field(..., min_length=1)
+    depends_on: list[str] = Field(default_factory=list)
+    target_files: list[str] = Field(default_factory=list)
+    test_files: list[str] = Field(default_factory=list)
+    must_reuse: list[str] = Field(default_factory=list)
+    context_refs: ContextRefs = Field(default_factory=ContextRefs)
+    interface_contracts: list[InterfaceContract] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+
+    def to_task_node(self) -> TaskNode:
+        return TaskNode(
+            id=self.id,
+            title=self.title,
+            description=self.description,
+            depends_on=list(self.depends_on),
+            target_files=list(self.target_files),
+            test_files=list(self.test_files),
+            must_reuse=list(self.must_reuse),
+            context_refs=self.context_refs.model_copy(deep=True),
+            interface_contracts=[c.model_copy(deep=True) for c in self.interface_contracts],
+            acceptance_criteria=list(self.acceptance_criteria),
+        )
+
+
+class ArchitectPlan(BaseModel):
+    """Structured DAG plan produced by ArchitectAgent."""
+
+    summary: str = Field(..., min_length=1)
+    nodes: list[TaskNodeSpec] = Field(..., min_length=1)
+
+
+def build_architect_task_prompt(
+    *,
+    goal: str,
+    repo_overview: str = "",
+    wiki_index: list[str] | None = None,
+    completed_nodes: list[TaskNode] | None = None,
+    replan_feedback: str = "",
+    validation_errors: list[str] | None = None,
+) -> str:
+    """Build Layer 2 (Task Snapshot) prompt for Architect without mutating Static Prefix."""
+    sections: list[str] = [f"# Engineering Goal\n{goal.strip()}"]
+
+    if repo_overview:
+        sections.append(f"## Repository Overview\n```\n{repo_overview.strip()}\n```")
+
+    if wiki_index:
+        sections.append(
+            "## Available Wiki Section IDs (pass in `context_refs.wiki_sections`)\n"
+            + "\n".join(f"- {item}" for item in wiki_index)
+        )
+
+    if completed_nodes:
+        done_lines = [
+            f"- `{n.id}` ({n.title}) -> files={n.target_files}, commit={n.commit_sha or 'N/A'}"
+            for n in completed_nodes
+        ]
+        sections.append(
+            "## Already Completed Nodes (preserved at last good Git checkpoint)\n"
+            + "\n".join(done_lines)
+        )
+
+    if replan_feedback:
+        sections.append(f"## REPLAN Context (Previous Attempt Tripped Circuit Breaker)\n{replan_feedback.strip()}")
+
+    if validation_errors:
+        sections.append(
+            "## Previous Plan Failed Deterministic Validation (Fix ALL Errors)\n"
+            + "\n".join(f"- {err}" for err in validation_errors)
+        )
+
+    sections.append(
+        "## Output Requirement\n"
+        "Use read tools as needed to verify existing files/symbols, then emit ONLY valid JSON "
+        "conforming strictly to `ArchitectPlan`."
+    )
+    return "\n\n".join(sections)
+
+
+class ArchitectAgent:
+    """Thin role wrapper around BaseAgent enforcing read-only planning & DAG output."""
+
+    def __init__(
+        self,
+        *,
+        router: LLMRouter,
+        executor: BaseExecutor,
+        max_steps: int = 15,
+        system_prompt: str = ARCHITECT_SYSTEM_PROMPT,
+        model_override: str | None = None,
+    ) -> None:
+        self._agent = BaseAgent(
+            role="architect",
+            system_prompt=system_prompt,
+            router=router,
+            executor=executor,
+            max_steps=max_steps,
+            audit_after_shell=False,
+            model_override=model_override,
+        )
+
+    def plan(
+        self,
+        *,
+        goal: str,
+        repo_overview: str = "",
+        wiki_index: list[str] | None = None,
+        completed_nodes: list[TaskNode] | None = None,
+        replan_feedback: str = "",
+        validation_errors: list[str] | None = None,
+        max_validation_retries: int = 2,
+        steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+    ) -> AgentRunResult[ArchitectPlan]:
+        prompt = build_architect_task_prompt(
+            goal=goal,
+            repo_overview=repo_overview,
+            wiki_index=wiki_index,
+            completed_nodes=completed_nodes,
+            replan_feedback=replan_feedback,
+            validation_errors=validation_errors,
+        )
+        return self._agent.run(
+            prompt,
+            node_id="architect_plan",
+            output_model=ArchitectPlan,
+            max_validation_retries=max_validation_retries,
+            steering_callback=steering_callback,
+        )

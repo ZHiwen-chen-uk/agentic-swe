@@ -1,1 +1,74 @@
-"""Core infrastructure: LLM routing and token/cost accounting."""
+"""Core infrastructure: LLM routing, cost accounting, event bus, blackboard state, and circuit breaker."""
+
+from agentic_swe.core.circuit_breaker import (
+    BreakerDecision,
+    CircuitBreakerConfig,
+    ErrorFingerprint,
+    LoopCircuitBreaker,
+    compute_diff_hash,
+    compute_error_fingerprint,
+    normalize_error_text,
+)
+from agentic_swe.core.cost_tracker import BudgetExceededError, CostRecord, CostTracker, TokenUsage
+from agentic_swe.core.event_bus import EventBus, EventType, PipelineEvent
+from agentic_swe.core.llm_router import (
+    BaseLLMAdapter,
+    LLMMessage,
+    LLMRequest,
+    LLMResponse,
+    LLMRouter,
+    LLMRouterError,
+    NonRetryableLLMError,
+    RetryableLLMError,
+    ToolCall,
+    ToolDefinition,
+)
+from agentic_swe.core.state import (
+    ApprovalDecision,
+    CheckpointRecord,
+    ContextRefs,
+    ContractAmendmentRequest,
+    FileSliceRef,
+    InterfaceContract,
+    NodeFailureRecord,
+    ProjectState,
+    ReplanRecord,
+    TaskNode,
+)
+
+__all__ = [
+    "ApprovalDecision",
+    "BaseLLMAdapter",
+    "BreakerDecision",
+    "BudgetExceededError",
+    "CheckpointRecord",
+    "CircuitBreakerConfig",
+    "ContextRefs",
+    "ContractAmendmentRequest",
+    "CostRecord",
+    "CostTracker",
+    "ErrorFingerprint",
+    "EventBus",
+    "EventType",
+    "FileSliceRef",
+    "InterfaceContract",
+    "LLMMessage",
+    "LLMRequest",
+    "LLMResponse",
+    "LLMRouter",
+    "LLMRouterError",
+    "LoopCircuitBreaker",
+    "NodeFailureRecord",
+    "NonRetryableLLMError",
+    "PipelineEvent",
+    "ProjectState",
+    "ReplanRecord",
+    "RetryableLLMError",
+    "TaskNode",
+    "TokenUsage",
+    "ToolCall",
+    "ToolDefinition",
+    "compute_diff_hash",
+    "compute_error_fingerprint",
+    "normalize_error_text",
+]

@@ -121,6 +121,24 @@ class BaseExecutor(ABC):
     def git_rollback(self, commit_sha: str) -> ToolResult:
         raise NotImplementedError
 
+    @abstractmethod
+    def git_diff(
+        self,
+        base_ref: str | None = None,
+        paths: list[str] | None = None,
+        *,
+        include_untracked: bool = True,
+    ) -> ToolResult:
+        raise NotImplementedError
+
+    @abstractmethod
+    def git_squash_checkpoint(
+        self,
+        base_sha: str,
+        message: str = "agentic-swe node checkpoint",
+    ) -> ToolResult:
+        raise NotImplementedError
+
     def dispatch(self, tool_name: str, arguments: dict[str, Any]) -> ToolResult:
         """Validate arguments against Pydantic schema and invoke the target tool."""
         arg_model = ALL_TOOL_ARG_MODELS.get(tool_name)
@@ -331,6 +349,7 @@ class LocalExecutor(BaseExecutor):
         log_dir: str | Path | None = None,
         venv_path: str | Path | None = None,
         extra_secrets: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         super().__init__(policy=policy)
         self.workspace_root = Path(workspace_root).resolve()
@@ -343,6 +362,7 @@ class LocalExecutor(BaseExecutor):
         )
         self.venv_path = Path(venv_path).resolve() if venv_path is not None else None
         self.extra_secrets = list(extra_secrets or [])
+        self.extra_env = dict(extra_env or {})
         self._failed_replace_counts: dict[str, int] = {}
 
     # === Security & Boundary Helpers ===
@@ -394,6 +414,20 @@ class LocalExecutor(BaseExecutor):
 
         if rel_posix == ".git" or rel_posix.startswith(".git/"):
             return False, "Direct writes into '.git/' are forbidden."
+
+        for pattern in self.policy.write_denylist:
+            pat = _normalize_rel_posix(pattern).rstrip("/")
+            if not pat:
+                continue
+            if (
+                rel_posix == pat
+                or rel_posix.startswith(pat + "/")
+                or fnmatch.fnmatch(rel_posix, pat)
+            ):
+                return (
+                    False,
+                    f"Write denied for '{rel_posix}': locked by write_denylist ('{pat}').",
+                )
 
         in_allowlist = False
         for prefix in self.policy.write_allowlist:
@@ -894,7 +928,7 @@ class LocalExecutor(BaseExecutor):
                 return ToolResult(ok=False, tool="run_shell", error=str(exc))
 
         effective_timeout = timeout_sec if timeout_sec is not None else self.policy.shell_timeout_sec
-        safe_env = build_safe_shell_env(venv_path=self.venv_path)
+        safe_env = build_safe_shell_env(venv_path=self.venv_path, extra_env=self.extra_env or None)
 
         popen_kwargs: dict[str, Any] = {
             "cwd": str(run_cwd),
@@ -994,8 +1028,8 @@ class LocalExecutor(BaseExecutor):
             if " -> " in raw_path:
                 raw_path = raw_path.split(" -> ", 1)[1].strip()
             rel_posix = _normalize_rel_posix(raw_path.strip('"'))
-            # Ignore executor's own internal log directory if inside workspace
-            if rel_posix.startswith(".agent_logs/"):
+            # Ignore executor's own internal log/state directories if inside workspace
+            if rel_posix.startswith((".agent_logs/", ".agent_swe/")):
                 continue
             changed_files.append((status_code, rel_posix))
 
@@ -1047,7 +1081,7 @@ class LocalExecutor(BaseExecutor):
     def git_snapshot(self, message: str = "agentic-swe checkpoint") -> ToolResult:
         """Create a Git checkpoint commit (or return clean HEAD SHA) for state.json binding."""
         head_before = self._run_git(["rev-parse", "HEAD"])
-        status = self._run_git(["status", "--porcelain"])
+        status = self._run_git(["status", "--porcelain", "-uall"])
         if status.returncode != 0:
             return ToolResult(
                 ok=False,
@@ -1055,29 +1089,42 @@ class LocalExecutor(BaseExecutor):
                 error=f"Not a valid git repository: {status.stderr.strip()}",
             )
 
-        if status.stdout.strip():
-            add_proc = self._run_git(["add", "-A"])
+        meaningful_lines = [
+            ln
+            for ln in status.stdout.splitlines()
+            if len(ln) >= 4
+            and not _normalize_rel_posix(ln[3:].strip().strip('"')).startswith(
+                (".agent_logs/", ".agent_swe/")
+            )
+        ]
+
+        if meaningful_lines:
+            add_proc = self._run_git(
+                ["add", "-A", "--", ".", ":(exclude).agent_logs", ":(exclude).agent_swe"]
+            )
             if add_proc.returncode != 0:
                 return ToolResult(
                     ok=False, tool="git_snapshot", error=f"git add failed: {add_proc.stderr.strip()}"
                 )
-            commit_proc = self._run_git(
-                [
-                    "-c",
-                    "user.name=AgenticSWE",
-                    "-c",
-                    "user.email=agent@local",
-                    "commit",
-                    "-m",
-                    message,
-                ]
-            )
-            if commit_proc.returncode != 0:
-                return ToolResult(
-                    ok=False,
-                    tool="git_snapshot",
-                    error=f"git commit failed: {commit_proc.stderr.strip()}",
+            diff_cached = self._run_git(["diff", "--cached", "--quiet"])
+            if diff_cached.returncode != 0:
+                commit_proc = self._run_git(
+                    [
+                        "-c",
+                        "user.name=AgenticSWE",
+                        "-c",
+                        "user.email=agent@local",
+                        "commit",
+                        "-m",
+                        message,
+                    ]
                 )
+                if commit_proc.returncode != 0:
+                    return ToolResult(
+                        ok=False,
+                        tool="git_snapshot",
+                        error=f"git commit failed: {commit_proc.stderr.strip()}",
+                    )
 
         head_after = self._run_git(["rev-parse", "HEAD"])
         if head_after.returncode != 0:
@@ -1095,6 +1142,156 @@ class LocalExecutor(BaseExecutor):
             metadata={"commit_sha": sha, "created_new_commit": created_new},
         )
 
+    def git_squash_checkpoint(
+        self,
+        base_sha: str,
+        message: str = "agentic-swe node checkpoint",
+    ) -> ToolResult:
+        """Squash intermediate WIP commits & working-tree edits into one clean checkpoint on base_sha."""
+        verify = self._run_git(["rev-parse", "--verify", base_sha])
+        if verify.returncode != 0:
+            return ToolResult(
+                ok=False,
+                tool="git_squash_checkpoint",
+                error=f"Invalid base_sha '{base_sha}': {verify.stderr.strip()}",
+            )
+        resolved_base = verify.stdout.strip()
+
+        head_now = self._run_git(["rev-parse", "HEAD"])
+        if head_now.returncode != 0:
+            return ToolResult(
+                ok=False,
+                tool="git_squash_checkpoint",
+                error=f"Failed to resolve HEAD: {head_now.stderr.strip()}",
+            )
+
+        if head_now.stdout.strip() != resolved_base:
+            soft_reset = self._run_git(["reset", "--soft", resolved_base])
+            if soft_reset.returncode != 0:
+                return ToolResult(
+                    ok=False,
+                    tool="git_squash_checkpoint",
+                    error=f"git reset --soft failed: {soft_reset.stderr.strip()}",
+                )
+
+        add_proc = self._run_git(
+            ["add", "-A", "--", ".", ":(exclude).agent_logs", ":(exclude).agent_swe"]
+        )
+        if add_proc.returncode != 0:
+            return ToolResult(
+                ok=False,
+                tool="git_squash_checkpoint",
+                error=f"git add failed: {add_proc.stderr.strip()}",
+            )
+
+        diff_cached = self._run_git(["diff", "--cached", "--quiet"])
+        if diff_cached.returncode == 0:
+            return ToolResult(
+                ok=True,
+                tool="git_squash_checkpoint",
+                output=f"No net diff from {resolved_base}; checkpoint stays at {resolved_base}.",
+                metadata={"commit_sha": resolved_base, "created_new_commit": False},
+            )
+
+        commit_proc = self._run_git(
+            [
+                "-c",
+                "user.name=AgenticSWE",
+                "-c",
+                "user.email=agent@local",
+                "commit",
+                "-m",
+                message,
+            ]
+        )
+        if commit_proc.returncode != 0:
+            return ToolResult(
+                ok=False,
+                tool="git_squash_checkpoint",
+                error=f"git commit failed: {commit_proc.stderr.strip()}",
+            )
+
+        head_after = self._run_git(["rev-parse", "HEAD"])
+        sha = head_after.stdout.strip()
+        return ToolResult(
+            ok=True,
+            tool="git_squash_checkpoint",
+            output=f"Squashed checkpoint SHA: {sha}",
+            metadata={"commit_sha": sha, "created_new_commit": True, "base_sha": resolved_base},
+        )
+
+    def git_diff(
+        self,
+        base_ref: str | None = None,
+        paths: list[str] | None = None,
+        *,
+        include_untracked: bool = True,
+    ) -> ToolResult:
+        """Compute scrubbed unified diff (plus optional untracked file previews) for blackboard projection."""
+        args = ["diff", "--no-color"]
+        if base_ref:
+            args.append(base_ref)
+        else:
+            head_ok = self._run_git(["rev-parse", "--verify", "HEAD"]).returncode == 0
+            if head_ok:
+                args.append("HEAD")
+        if paths:
+            norm_paths = [_normalize_rel_posix(p) for p in paths if p]
+            if norm_paths:
+                args.append("--")
+                args.extend(norm_paths)
+
+        proc = self._run_git(args)
+        if proc.returncode != 0:
+            return ToolResult(
+                ok=False,
+                tool="git_diff",
+                error=f"git diff failed: {proc.stderr.strip()}",
+            )
+
+        chunks: list[str] = []
+        if proc.stdout.strip():
+            chunks.append(proc.stdout.rstrip())
+
+        untracked_files: list[str] = []
+        if include_untracked:
+            ls_args = ["ls-files", "--others", "--exclude-standard"]
+            if paths:
+                norm_paths = [_normalize_rel_posix(p) for p in paths if p]
+                if norm_paths:
+                    ls_args.append("--")
+                    ls_args.extend(norm_paths)
+            ls_proc = self._run_git(ls_args)
+            if ls_proc.returncode == 0:
+                for raw_p in ls_proc.stdout.splitlines():
+                    rel_p = _normalize_rel_posix(raw_p.strip())
+                    if not rel_p or rel_p.startswith((".agent_logs/", ".agent_swe/")):
+                        continue
+                    if self._is_read_denied(rel_p):
+                        continue
+                    untracked_files.append(rel_p)
+                    abs_f = (self.workspace_root / rel_p).resolve(strict=False)
+                    if abs_f.is_file() and abs_f.is_relative_to(self.workspace_root):
+                        try:
+                            raw_bytes = abs_f.read_bytes()
+                            if b"\x00" not in raw_bytes[:4096]:
+                                preview_lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+                                added = "\n".join(f"+{ln}" for ln in preview_lines[:200])
+                                chunks.append(f"diff --new-file a/{rel_p} b/{rel_p}\n{added}")
+                        except OSError:
+                            continue
+
+        raw_diff = "\n\n".join(chunks)
+        out, truncated, log_path = self._scrub_and_truncate("git_diff", raw_diff)
+        return ToolResult(
+            ok=True,
+            tool="git_diff",
+            output=out,
+            truncated=truncated,
+            log_path=log_path,
+            metadata={"untracked": untracked_files, "has_diff": bool(raw_diff.strip())},
+        )
+
     def git_rollback(self, commit_sha: str) -> ToolResult:
         """Hard-reset workspace to a checkpoint commit SHA and clean untracked debris."""
         reset_proc = self._run_git(["reset", "--hard", commit_sha])
@@ -1104,7 +1301,7 @@ class LocalExecutor(BaseExecutor):
                 tool="git_rollback",
                 error=f"git reset failed: {reset_proc.stderr.strip()}",
             )
-        clean_proc = self._run_git(["clean", "-fd", "-e", ".agent_logs/"])
+        clean_proc = self._run_git(["clean", "-fd", "-e", ".agent_logs/", "-e", ".agent_swe/"])
         if clean_proc.returncode != 0:
             return ToolResult(
                 ok=False,
