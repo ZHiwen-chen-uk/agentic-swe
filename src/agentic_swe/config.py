@@ -13,6 +13,19 @@ from pydantic import BaseModel, Field, model_validator
 ProviderType = Literal["openai", "anthropic", "gemini", "openai_compatible"]
 
 
+_DEFAULT_BILLING_URLS: dict[str, str] = {
+    "openai": "https://platform.openai.com/settings/organization/billing/overview",
+    "anthropic": "https://console.anthropic.com/settings/billing",
+    "gemini": "https://aistudio.google.com/spend",
+}
+
+_STANDARD_KEY_ENVS: dict[str, str] = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+
+
 class ModelPricing(BaseModel):
     """Per-1M-token USD pricing for cost tracking and budget enforcement."""
 
@@ -20,6 +33,16 @@ class ModelPricing(BaseModel):
     output: float = Field(default=0.0, ge=0.0)
     cache_read: float = Field(default=0.0, ge=0.0)
     cache_write: float = Field(default=0.0, ge=0.0)
+
+
+class ModelBillingConfig(BaseModel):
+    """Optional billing metadata for dashboard balance calibration and console links."""
+
+    account_group: str | None = None
+    billing_url: str | None = None
+    currency: str = "USD"
+    monthly_budget_usd: float | None = Field(default=None, ge=0.0)
+    warn_threshold_usd: float | None = Field(default=None, ge=0.0)
 
 
 class ModelConfig(BaseModel):
@@ -36,6 +59,7 @@ class ModelConfig(BaseModel):
     supports_reasoning: bool = False
     supports_prompt_cache: bool = False
     pricing_per_1m: ModelPricing = Field(default_factory=ModelPricing)
+    billing: ModelBillingConfig = Field(default_factory=ModelBillingConfig)
 
     def resolve_api_key(self) -> str | None:
         if not self.api_key_env:
@@ -49,6 +73,51 @@ class ModelConfig(BaseModel):
             if env_val:
                 return env_val.rstrip("/")
         return self.base_url.rstrip("/") if self.base_url else None
+
+    def is_local_free(self) -> bool:
+        p = self.pricing_per_1m
+        zero_cost = p.input == 0.0 and p.output == 0.0 and p.cache_read == 0.0 and p.cache_write == 0.0
+        if not zero_cost:
+            return False
+        base = (self.resolve_base_url() or "").lower()
+        return self.provider == "openai_compatible" and (
+            not base or "127.0.0.1" in base or "localhost" in base or "::1" in base
+        )
+
+    def resolve_account_id(self) -> str:
+        """Group models sharing the same provider wallet/API key into one billing account."""
+        if self.billing.account_group:
+            return self.billing.account_group.strip()
+        if self.provider in _STANDARD_KEY_ENVS:
+            std_env = _STANDARD_KEY_ENVS[self.provider]
+            if not self.api_key_env or self.api_key_env == std_env:
+                return self.provider
+            return f"{self.provider}:{self.api_key_env.lower()}"
+        base = (self.resolve_base_url() or "").lower()
+        if "openrouter.ai" in base:
+            return "openrouter"
+        if "deepseek.com" in base:
+            return "deepseek"
+        if "siliconflow" in base:
+            return "siliconflow"
+        if "127.0.0.1" in base or "localhost" in base or "::1" in base:
+            return "local"
+        return self.alias or self.model_id
+
+    def resolve_billing_url(self) -> str | None:
+        """Resolve the official provider billing console URL for one-click dashboard navigation."""
+        if self.billing.billing_url:
+            return self.billing.billing_url.strip()
+        if self.provider in _DEFAULT_BILLING_URLS:
+            return _DEFAULT_BILLING_URLS[self.provider]
+        base = (self.resolve_base_url() or "").lower()
+        if "openrouter.ai" in base:
+            return "https://openrouter.ai/credits"
+        if "deepseek.com" in base:
+            return "https://platform.deepseek.com/usage"
+        if "siliconflow" in base:
+            return "https://cloud.siliconflow.cn/expensebill"
+        return None
 
 
 class RoleRouteConfig(BaseModel):

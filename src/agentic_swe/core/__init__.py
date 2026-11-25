@@ -1,5 +1,17 @@
 """Core infrastructure: LLM routing, cost accounting, event bus, blackboard state, and circuit breaker."""
 
+from agentic_swe.core.billing import (
+    AccountBillingSummary,
+    BalanceBaseline,
+    BillingCalibrationStore,
+    BillingDashboardSnapshot,
+    BillingService,
+    DailySpendPoint,
+    ModelUsageSummary,
+    NormalizedCostTick,
+    RoleUsageSummary,
+    scan_cost_ticks,
+)
 from agentic_swe.core.circuit_breaker import (
     BreakerDecision,
     CircuitBreakerConfig,
@@ -37,8 +49,13 @@ from agentic_swe.core.state import (
 )
 
 __all__ = [
+    "AccountBillingSummary",
     "ApprovalDecision",
+    "BalanceBaseline",
     "BaseLLMAdapter",
+    "BillingCalibrationStore",
+    "BillingDashboardSnapshot",
+    "BillingService",
     "BreakerDecision",
     "BudgetExceededError",
     "CheckpointRecord",
@@ -47,6 +64,7 @@ __all__ = [
     "ContractAmendmentRequest",
     "CostRecord",
     "CostTracker",
+    "DailySpendPoint",
     "ErrorFingerprint",
     "EventBus",
     "EventType",
@@ -58,12 +76,15 @@ __all__ = [
     "LLMRouter",
     "LLMRouterError",
     "LoopCircuitBreaker",
+    "ModelUsageSummary",
     "NodeFailureRecord",
     "NonRetryableLLMError",
+    "NormalizedCostTick",
     "PipelineEvent",
     "ProjectState",
     "ReplanRecord",
     "RetryableLLMError",
+    "RoleUsageSummary",
     "TaskNode",
     "TokenUsage",
     "ToolCall",
@@ -71,4 +92,5 @@ __all__ = [
     "compute_diff_hash",
     "compute_error_fingerprint",
     "normalize_error_text",
+    "scan_cost_ticks",
 ]

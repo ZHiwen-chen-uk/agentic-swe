@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agentic SWE · 模型计费与用量面板</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #121826;
+      --surface-2: #192234;
+      --border: #25324a;
+      --text: #e6edf7;
+      --muted: #8ea0bc;
+      --accent: #5b8cff;
+      --accent-soft: rgba(91, 140, 255, 0.14);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.15);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.16);
+      --cyan: #38bdf8;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at top right, #131d33 0%, var(--bg) 48%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 24px 24px 48px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 24px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 38px; height: 38px; border-radius: 10px;
+      background: linear-gradient(135deg, #5b8cff, #22c55e);
+      display: grid; place-items: center;
+      font-weight: 800; color: #08101c; font-size: 16px;
+    }
+    .brand h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+    }
+    .pill.healthy { background: var(--green-soft); color: var(--green); border-color: rgba(34,197,94,0.35); }
+    .pill.warning { background: var(--amber-soft); color: var(--amber); border-color: rgba(245,158,11,0.35); }
+    .pill.critical { background: var(--red-soft); color: var(--red); border-color: rgba(239,68,68,0.35); }
+    .pill.free { background: var(--accent-soft); color: var(--cyan); border-color: rgba(56,189,248,0.35); }
+    .pill.uncalibrated { background: rgba(142,160,188,0.12); color: var(--muted); }
+
+    button, .btn-link {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s;
+    }
+    button:hover, .btn-link:hover { background: #22304a; border-color: #3a4f75; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #08101c; }
+    button.primary:hover { background: #739eff; }
+    button.danger { color: var(--red); border-color: rgba(239,68,68,0.35); background: transparent; }
+    button.danger:hover { background: var(--red-soft); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+    .kpi-value { font-size: 26px; font-weight: 700; font-family: var(--mono); letter-spacing: -0.02em; }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .kpi-value.green { color: var(--green); }
+    .kpi-value.cyan { color: var(--cyan); }
+
+    .section-title {
+      display: flex; align-items: center; justify-content: space-between;
+      margin: 26px 0 14px;
+    }
+    .section-title h2 { margin: 0; font-size: 15px; font-weight: 700; color: var(--text); }
+    .section-title span { font-size: 12px; color: var(--muted); }
+
+    .accounts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+      gap: 16px;
+    }
+    .account-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .account-card.warning { border-color: rgba(245, 158, 11, 0.55); }
+    .account-card.critical { border-color: rgba(239, 68, 68, 0.65); }
+
+    .acc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    .acc-title { font-size: 16px; font-weight: 700; margin: 0; }
+    .acc-meta { font-size: 12px; color: var(--muted); margin-top: 4px; display: flex; gap: 8px; flex-wrap: wrap; }
+    .key-dot {
+      display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px;
+      vertical-align: middle;
+    }
+    .key-dot.ok { background: var(--green); }
+    .key-dot.missing { background: var(--amber); }
+
+    .balance-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .balance-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .balance-big { font-size: 24px; font-weight: 700; font-family: var(--mono); }
+    .balance-sub { font-size: 12px; color: var(--muted); }
+    .bar-track {
+      height: 8px; background: #0d1320; border-radius: 999px; overflow: hidden; margin-top: 10px;
+    }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+    .bar-fill.healthy { background: linear-gradient(90deg, #16a34a, #22c55e); }
+    .bar-fill.warning { background: linear-gradient(90deg, #d97706, #f59e0b); }
+    .bar-fill.critical { background: linear-gradient(90deg, #dc2626, #ef4444); }
+    .bar-fill.free { background: linear-gradient(90deg, #0284c7, #38bdf8); }
+
+    .mini-stats {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+      font-size: 12px;
+    }
+    .mini-stat {
+      background: rgba(255,255,255,0.02);
+      border: 1px solid rgba(255,255,255,0.05);
+      border-radius: 8px;
+      padding: 8px;
+    }
+    .mini-stat .lbl { color: var(--muted); font-size: 11px; }
+    .mini-stat .val { font-family: var(--mono); font-weight: 600; margin-top: 3px; font-size: 13px; }
+
+    .model-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+    .model-tag {
+      font-family: var(--mono); font-size: 11px; color: #c7d6ee;
+      background: #0e1422; border: 1px solid var(--border);
+      padding: 3px 8px; border-radius: 6px;
+    }
+    .acc-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; }
+    .acc-actions .btn-link, .acc-actions button { flex: 1; justify-content: center; }
+
+    .analytics-grid {
+      display: grid;
+      grid-template-columns: 1.5fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 960px) {
+      .analytics-grid { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+    }
+    .panel-header {
+      display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;
+    }
+    .panel-header h3 { margin: 0; font-size: 14px; font-weight: 700; }
+    .tabs { display: flex; gap: 6px; }
+    .tabs button { padding: 4px 10px; font-size: 12px; }
+    .tabs button.active { background: var(--accent-soft); border-color: var(--accent); color: #9ec0ff; }
+
+    .chart-wrap { width: 100%; overflow-x: auto; }
+    .hbar-list { display: flex; flex-direction: column; gap: 10px; }
+    .hbar-item { font-size: 12px; }
+    .hbar-top { display: flex; justify-content: space-between; margin-bottom: 4px; font-family: var(--mono); }
+    .hbar-track { height: 7px; border-radius: 999px; background: #0d1320; overflow: hidden; }
+    .hbar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #5b8cff, #38bdf8); }
+
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid rgba(37,50,74,0.65); }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+    td.mono { font-family: var(--mono); }
+    .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 24px 0; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(4, 8, 15, 0.72);
+      display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%; max-width: 460px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 22px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.5);
+    }
+    .modal h3 { margin: 0 0 6px; font-size: 17px; }
+    .modal .hint { margin: 0 0 16px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .form-row { margin-bottom: 13px; }
+    .form-row label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+    .form-row input {
+      width: 100%; padding: 9px 11px; border-radius: 8px;
+      border: 1px solid var(--border); background: #0d1320; color: var(--text);
+      font-family: var(--mono); font-size: 13px;
+    }
+    .form-row input:focus { outline: none; border-color: var(--accent); }
+    .form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .modal-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 18px; gap: 10px; }
+    .modal-error { color: var(--red); font-size: 12px; min-height: 16px; margin-bottom: 6px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo">AS</div>
+        <div>
+          <h1>Agentic SWE · 模型计费与用量面板</h1>
+          <p>Tier-3 本地账本实时扣减 · 余额手动校准 · 官方计费控制台一键直达</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="pill" id="updatedBadge">加载中...</span>
+        <label class="pill" style="cursor:pointer;">
+          <input type="checkbox" id="autoRefresh" checked style="margin:0;" />
+          自动刷新 (5s)
+        </label>
+        <button id="refreshBtn">立即刷新</button>
+      </div>
+    </header>
+
+    <section class="kpi-grid" id="kpiGrid"></section>
+
+    <div class="section-title">
+      <h2>已配置模型账户余额与计费入口</h2>
+      <span id="ledgerCount">扫描账本中...</span>
+    </div>
+    <section class="accounts-grid" id="accountsGrid"></section>
+
+    <div class="section-title">
+      <h2>消费趋势与分摊分析</h2>
+      <span>近 14 天 UTC 统计</span>
+    </div>
+    <section class="analytics-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <h3>每日消耗趋势 (USD)</h3>
+          <span style="font-size:12px;color:var(--muted);" id="dailyTotalHint"></span>
+        </div>
+        <div class="chart-wrap" id="dailyChart"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-header">
+          <h3>消耗占比</h3>
+          <div class="tabs">
+            <button id="tabRole" class="active">按角色</button>
+            <button id="tabModel">按模型</button>
+          </div>
+        </div>
+        <div id="breakdownPanel"></div>
+      </div>
+    </section>
+
+    <div class="section-title">
+      <h2>最近 LLM 计费流水 (COST_TICK)</h2>
+      <span>自动聚合所有 events.jsonl</span>
+    </div>
+    <section class="panel" style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>时间 (UTC)</th>
+            <th>Run / Node</th>
+            <th>角色</th>
+            <th>模型</th>
+            <th>Input / Cache / Output</th>
+            <th>耗时</th>
+            <th>预估费用</th>
+          </tr>
+        </thead>
+        <tbody id="ticksBody"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <!-- Calibrate Modal -->
+  <div class="modal-backdrop" id="calModal">
+    <div class="modal">
+      <h3 id="modalTitle">校准账户余额</h3>
+      <p class="hint">
+        打开官方计费页面查看当前余额并填入下方。保存后，系统仅从<strong>当前校准时刻起</strong>自动扣减后续所有 Agent 调用的 <code>COST_TICK</code> 费用，不会重复扣除历史花费。
+      </p>
+      <div class="modal-error" id="modalError"></div>
+      <form id="calForm">
+        <input type="hidden" id="calAccountId" />
+        <div class="form-row">
+          <label for="calBalance">当前账户余额 (USD) *</label>
+          <input type="number" id="calBalance" step="0.0001" min="0" required placeholder="例如 20.00" />
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="calWarn">低余额预警线 (USD)</label>
+            <input type="number" id="calWarn" step="0.01" min="0" placeholder="例如 2.00" />
+          </div>
+          <div class="form-row">
+            <label for="calBudget">月度预算上限 (USD)</label>
+            <input type="number" id="calBudget" step="0.01" min="0" placeholder="可选，例如 30.00" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="calUrl">官方计费页链接 (http/https)</label>
+          <input type="url" id="calUrl" placeholder="https://..." />
+        </div>
+        <div class="form-row">
+          <label for="calNote">备注</label>
+          <input type="text" id="calNote" placeholder="例如 充值 $20 后校准" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="danger" id="clearCalBtn">清除校准</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="cancelCalBtn">取消</button>
+            <button type="submit" class="primary">保存校准</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    let currentSnapshot = null;
+    let breakdownMode = "role";
+    let refreshTimer = null;
+
+    const STATUS_LABELS = {
+      healthy: "余额充足",
+      warning: "余额偏低",
+      critical: "余额预警",
+      uncalibrated: "未校准",
+      free: "本地免费",
+    };
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function safeHttpUrl(url) {
+      if (!url) return null;
+      const trimmed = String(url).trim();
+      return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+    }
+
+    function fmtUsd(val, digits = 4) {
+      if (val === null || val === undefined || Number.isNaN(Number(val))) return "--";
+      const num = Number(val);
+      if (num >= 10) return "$" + num.toFixed(2);
+      if (num >= 1) return "$" + num.toFixed(3);
+      return "$" + num.toFixed(digits);
+    }
+
+    function fmtCompact(n) {
+      const num = Number(n || 0);
+      if (num >= 1_000_000) return (num / 1_000_000).toFixed(2) + "M";
+      if (num >= 1_000) return (num / 1_000).toFixed(1) + "K";
+      return String(num);
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return "--";
+      return String(iso).replace("T", " ").slice(0, 19);
+    }
+
+    function renderKpis(snap) {
+      const remText = snap.total_remaining_usd !== null
+        ? fmtUsd(snap.total_remaining_usd, 2)
+        : "待校准";
+      const remSub = snap.calibrated_accounts_count > 0
+        ? `已校准 ${snap.calibrated_accounts_count} 个云端账户`
+        : "点击下方账户卡片「校准余额」开始实时扣减";
+
+      const cachePct = ((snap.overall_cache_hit_rate || 0) * 100).toFixed(1) + "%";
+      const html = `
+        <div class="kpi-card">
+          <div class="kpi-label">估算总剩余余额</div>
+          <div class="kpi-value ${snap.total_remaining_usd !== null ? "green" : ""}">${remText}</div>
+          <div class="kpi-sub">${escapeHtml(remSub)}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">今日消耗 (UTC)</div>
+          <div class="kpi-value">${fmtUsd(snap.today_spend_usd)}</div>
+          <div class="kpi-sub">累计总消耗 ${fmtUsd(snap.total_spend_usd)}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">本月消耗</div>
+          <div class="kpi-value">${fmtUsd(snap.month_spend_usd)}</div>
+          <div class="kpi-sub">覆盖全部已配置模型</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Prompt Cache 节省</div>
+          <div class="kpi-value cyan">${fmtUsd(snap.total_cache_savings_usd)}</div>
+          <div class="kpi-sub">平均缓存命中率 ${cachePct}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">累计 LLM 调用</div>
+          <div class="kpi-value">${fmtCompact(snap.total_calls)}</div>
+          <div class="kpi-sub">扫描 ${snap.scanned_files.length} 个账本文件</div>
+        </div>
+      `;
+      document.getElementById("kpiGrid").innerHTML = html;
+      document.getElementById("ledgerCount").textContent =
+        `${snap.accounts.length} 个账户 · ${snap.models.length} 个模型 · ${snap.scanned_files.length} 个事件账本`;
+    }
+
+    function renderAccounts(snap) {
+      const modelSpendMap = {};
+      for (const m of snap.models) modelSpendMap[m.model_alias] = m;
+
+      const cards = snap.accounts.map((acc) => {
+        const statusCls = acc.status || "uncalibrated";
+        const statusLabel = STATUS_LABELS[statusCls] || statusCls;
+        const safeUrl = safeHttpUrl(acc.billing_url);
+
+        let balanceMain = "";
+        let balanceSub = "";
+        let barPct = 0;
+
+        if (acc.is_local_free) {
+          balanceMain = "$0.00";
+          balanceSub = "本地部署 / 零 API 费用";
+          barPct = 100;
+        } else if (acc.baseline_balance_usd !== null) {
+          balanceMain = fmtUsd(acc.estimated_remaining_usd, 3);
+          const overTag = acc.overdrawn ? " · 已超支" : "";
+          balanceSub = `基准 ${fmtUsd(acc.baseline_balance_usd, 2)} − 已扣 ${fmtUsd(acc.spend_since_calibration_usd, 4)}${overTag}`;
+          barPct = acc.remaining_pct !== null ? acc.remaining_pct : 0;
+        } else {
+          balanceMain = "未校准";
+          balanceSub = acc.monthly_budget_usd
+            ? `月度预算 ${fmtUsd(acc.monthly_budget_usd, 2)} · 本月已用 ${fmtUsd(acc.month_spend_usd)}`
+            : "点击下方「校准余额」填入官方余额即可实时扣减";
+          barPct = 0;
+        }
+
+        const keyMeta = acc.is_local_free
+          ? `<span class="key-dot ok"></span>本地端点`
+          : acc.api_key_configured
+            ? `<span class="key-dot ok"></span>${escapeHtml(acc.api_key_envs.join(", ") || "Key")} 已就绪`
+            : `<span class="key-dot missing"></span>未检测到 ${escapeHtml(acc.api_key_envs.join(", ") || "API Key")}`;
+
+        const modelTags = acc.models.map((alias) => {
+          const ms = modelSpendMap[alias];
+          const sp = ms ? fmtUsd(ms.total_spend_usd, 4) : "$0.0000";
+          return `<span class="model-tag">${escapeHtml(alias)} · ${sp}</span>`;
+        }).join("");
+
+        const calTimeHtml = acc.calibrated_at
+          ? `<div style="font-size:11px;color:var(--muted);">上次校准: ${escapeHtml(fmtTime(acc.calibrated_at))}${acc.calibration_note ? " · " + escapeHtml(acc.calibration_note) : ""}</div>`
+          : "";
+
+        const billingLinkBtn = safeUrl
+          ? `<a class="btn-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">官方计费页 ↗</a>`
+          : "";
+
+        const calBtn = !acc.is_local_free
+          ? `<button class="primary" onclick="openCalModal('${escapeHtml(acc.account_id)}')">${acc.baseline_balance_usd !== null ? "重新校准" : "校准余额"}</button>`
+          : "";
+
+        return `
+          <div class="account-card ${statusCls}">
+            <div class="acc-head">
+              <div>
+                <h3 class="acc-title">${escapeHtml(acc.display_name)}</h3>
+                <div class="acc-meta">
+                  <span>${keyMeta}</span>
+                  <span>·</span>
+                  <span>${escapeHtml(acc.provider)}</span>
+                </div>
+              </div>
+              <span class="pill ${statusCls}">${escapeHtml(statusLabel)}</span>
+            </div>
+
+            <div class="balance-box">
+              <div class="balance-row">
+                <div class="balance-big">${balanceMain}</div>
+                <div class="balance-sub">${acc.remaining_pct !== null ? acc.remaining_pct.toFixed(1) + "%" : ""}</div>
+              </div>
+              <div class="balance-sub" style="margin-top:4px;">${escapeHtml(balanceSub)}</div>
+              <div class="bar-track">
+                <div class="bar-fill ${statusCls}" style="width:${Math.max(0, Math.min(100, barPct))}%"></div>
+              </div>
+            </div>
+
+            <div class="mini-stats">
+              <div class="mini-stat"><div class="lbl">今日</div><div class="val">${fmtUsd(acc.today_spend_usd)}</div></div>
+              <div class="mini-stat"><div class="lbl">本月</div><div class="val">${fmtUsd(acc.month_spend_usd)}</div></div>
+              <div class="mini-stat"><div class="lbl">缓存命中</div><div class="val">${((acc.cache_hit_rate || 0) * 100).toFixed(0)}%</div></div>
+              <div class="mini-stat"><div class="lbl">调用数</div><div class="val">${fmtCompact(acc.calls)}</div></div>
+            </div>
+
+            <div class="model-tags">${modelTags || '<span class="model-tag">历史记录账户</span>'}</div>
+            ${calTimeHtml}
+
+            <div class="acc-actions">
+              ${billingLinkBtn}
+              ${calBtn}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      document.getElementById("accountsGrid").innerHTML = cards || '<div class="empty">models.yaml 中尚未配置模型。</div>';
+    }
+
+    function renderDailyChart(snap) {
+      const points = snap.daily_spend || [];
+      const sum14 = points.reduce((s, p) => s + Number(p.spend_usd || 0), 0);
+      document.getElementById("dailyTotalHint").textContent = `14 天合计 ${fmtUsd(sum14)}`;
+
+      const maxVal = Math.max(...points.map((p) => Number(p.spend_usd || 0)), 0.0001);
+      const width = 660;
+      const height = 210;
+      const padL = 44, padR = 12, padT = 18, padB = 34;
+      const plotW = width - padL - padR;
+      const plotH = height - padT - padB;
+      const step = plotW / Math.max(points.length, 1);
+      const barW = Math.max(10, Math.min(28, step * 0.58));
+
+      const gridLines = [0, 0.5, 1].map((ratio) => {
+        const y = padT + plotH * (1 - ratio);
+        const val = maxVal * ratio;
+        return `
+          <line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="#22304a" stroke-dasharray="3 3" />
+          <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" fill="#8ea0bc" font-size="10" text-anchor="end" font-family="monospace">${val >= 1 ? "$" + val.toFixed(1) : "$" + val.toFixed(3)}</text>
+        `;
+      }).join("");
+
+      const bars = points.map((p, idx) => {
+        const val = Number(p.spend_usd || 0);
+        const bh = Math.max(val > 0 ? 3 : 0, (val / maxVal) * plotH);
+        const x = padL + idx * step + (step - barW) / 2;
+        const y = padT + plotH - bh;
+        const shortDate = p.date.slice(5);
+        return `
+          <g>
+            <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="url(#barGrad)">
+              <title>${escapeHtml(p.date)}: ${fmtUsd(val)} (${p.calls} calls)</title>
+            </rect>
+            ${idx % 2 === 0 || idx === points.length - 1 ? `<text x="${(x + barW / 2).toFixed(1)}" y="${height - 12}" fill="#8ea0bc" font-size="10" text-anchor="middle" font-family="monospace">${escapeHtml(shortDate)}</text>` : ""}
+          </g>
+        `;
+      }).join("");
+
+      document.getElementById("dailyChart").innerHTML = `
+        <svg viewBox="0 0 ${width} ${height}" style="width:100%;height:auto;display:block;">
+          <defs>
+            <linearGradient id="barGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#5b8cff" />
+              <stop offset="100%" stop-color="#22c55e" stop-opacity="0.75" />
+            </linearGradient>
+          </defs>
+          ${gridLines}
+          ${bars}
+        </svg>
+      `;
+    }
+
+    function renderBreakdown(snap) {
+      const container = document.getElementById("breakdownPanel");
+      const items = breakdownMode === "role"
+        ? (snap.roles || []).map((r) => ({
+            name: r.role,
+            spend: r.total_spend_usd,
+            meta: `${r.calls} calls · ${r.share_pct}%`,
+            pct: r.share_pct,
+          }))
+        : (snap.models || []).map((m) => {
+            const pct = snap.total_spend_usd > 0 ? (m.total_spend_usd / snap.total_spend_usd) * 100 : 0;
+            return {
+              name: m.model_alias,
+              spend: m.total_spend_usd,
+              meta: `${m.calls} calls · ${pct.toFixed(1)}%`,
+              pct,
+            };
+          });
+
+      if (!items.length) {
+        container.innerHTML = '<div class="empty">暂无调用消费数据。</div>';
+        return;
+      }
+
+      container.innerHTML = `<div class="hbar-list">${items.map((it) => `
+        <div class="hbar-item">
+          <div class="hbar-top">
+            <span>${escapeHtml(it.name)}</span>
+            <span>${fmtUsd(it.spend)} <span style="color:var(--muted);">(${escapeHtml(it.meta)})</span></span>
+          </div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(2, Math.min(100, it.pct))}%"></div></div>
+        </div>
+      `).join("")}</div>`;
+    }
+
+    function renderTicks(snap) {
+      const tbody = document.getElementById("ticksBody");
+      const ticks = snap.recent_ticks || [];
+      if (!ticks.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="empty">暂无 COST_TICK 流水，运行任意 Agent 或流水线后将自动出现在此。</td></tr>';
+        return;
+      }
+      tbody.innerHTML = ticks.map((t) => `
+        <tr>
+          <td class="mono">${escapeHtml(fmtTime(t.timestamp))}</td>
+          <td class="mono">${escapeHtml(t.run_id)}${t.node_id ? " / " + escapeHtml(t.node_id) : ""}</td>
+          <td>${escapeHtml(t.role)}</td>
+          <td class="mono">${escapeHtml(t.model_alias)}</td>
+          <td class="mono">${fmtCompact(t.input_tokens)} / ${fmtCompact(t.cache_read_tokens)} / ${fmtCompact(t.output_tokens)}</td>
+          <td class="mono">${t.latency_ms}ms</td>
+          <td class="mono">${fmtUsd(t.cost_usd, 6)}</td>
+        </tr>
+      `).join("");
+    }
+
+    function renderAll(snap) {
+      currentSnapshot = snap;
+      document.getElementById("updatedBadge").textContent = "已更新 " + fmtTime(snap.generated_at);
+      renderKpis(snap);
+      renderAccounts(snap);
+      renderDailyChart(snap);
+      renderBreakdown(snap);
+      renderTicks(snap);
+    }
+
+    async function fetchSummary() {
+      try {
+        const resp = await fetch("/api/billing/summary", { cache: "no-store" });
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const snap = await resp.json();
+        renderAll(snap);
+      } catch (err) {
+        document.getElementById("updatedBadge").textContent = "刷新失败: " + err.message;
+      }
+    }
+
+    function openCalModal(accountId) {
+      const acc = (currentSnapshot?.accounts || []).find((a) => a.account_id === accountId);
+      if (!acc) return;
+      document.getElementById("modalTitle").textContent = `校准余额 · ${acc.display_name}`;
+      document.getElementById("modalError").textContent = "";
+      document.getElementById("calAccountId").value = acc.account_id;
+      document.getElementById("calBalance").value =
+        acc.estimated_remaining_usd !== null ? acc.estimated_remaining_usd : "";
+      document.getElementById("calWarn").value =
+        acc.warn_threshold_usd !== null ? acc.warn_threshold_usd : "";
+      document.getElementById("calBudget").value =
+        acc.monthly_budget_usd !== null ? acc.monthly_budget_usd : "";
+      document.getElementById("calUrl").value = acc.billing_url || "";
+      document.getElementById("calNote").value = acc.calibration_note || "";
+      document.getElementById("clearCalBtn").style.visibility =
+        acc.baseline_balance_usd !== null ? "visible" : "hidden";
+      document.getElementById("calModal").classList.add("open");
+    }
+
+    function closeCalModal() {
+      document.getElementById("calModal").classList.remove("open");
+    }
+
+    document.getElementById("calForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById("modalError");
+      errBox.textContent = "";
+
+      const payload = {
+        account_id: document.getElementById("calAccountId").value,
+        balance_usd: parseFloat(document.getElementById("calBalance").value),
+        note: document.getElementById("calNote").value.trim(),
+      };
+      const warnRaw = document.getElementById("calWarn").value.trim();
+      const budgetRaw = document.getElementById("calBudget").value.trim();
+      const urlRaw = document.getElementById("calUrl").value.trim();
+      if (warnRaw !== "") payload.warn_threshold_usd = parseFloat(warnRaw);
+      if (budgetRaw !== "") payload.monthly_budget_usd = parseFloat(budgetRaw);
+      if (urlRaw !== "") payload.billing_url = urlRaw;
+
+      try {
+        const resp = await fetch("/api/billing/calibrate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          errBox.textContent = data.error || "保存失败";
+          return;
+        }
+        closeCalModal();
+        if (data.snapshot) renderAll(data.snapshot);
+      } catch (err) {
+        errBox.textContent = "网络错误: " + err.message;
+      }
+    });
+
+    document.getElementById("clearCalBtn").addEventListener("click", async () => {
+      const accountId = document.getElementById("calAccountId").value;
+      const resp = await fetch("/api/billing/calibrate/" + encodeURIComponent(accountId), {
+        method: "DELETE",
+      });
+      const data = await resp.json();
+      if (resp.ok && data.snapshot) {
+        closeCalModal();
+        renderAll(data.snapshot);
+      }
+    });
+
+    document.getElementById("cancelCalBtn").addEventListener("click", closeCalModal);
+    document.getElementById("calModal").addEventListener("click", (e) => {
+      if (e.target.id === "calModal") closeCalModal();
+    });
+    document.getElementById("refreshBtn").addEventListener("click", fetchSummary);
+
+    document.getElementById("tabRole").addEventListener("click", () => {
+      breakdownMode = "role";
+      document.getElementById("tabRole").classList.add("active");
+      document.getElementById("tabModel").classList.remove("active");
+      if (currentSnapshot) renderBreakdown(currentSnapshot);
+    });
+    document.getElementById("tabModel").addEventListener("click", () => {
+      breakdownMode = "model";
+      document.getElementById("tabModel").classList.add("active");
+      document.getElementById("tabRole").classList.remove("active");
+      if (currentSnapshot) renderBreakdown(currentSnapshot);
+    });
+
+    function setupAutoRefresh() {
+      if (refreshTimer) clearInterval(refreshTimer);
+      if (document.getElementById("autoRefresh").checked) {
+        refreshTimer = setInterval(fetchSummary, 5000);
+      }
+    }
+    document.getElementById("autoRefresh").addEventListener("change", setupAutoRefresh);
+
+    fetchSummary();
+    setupAutoRefresh();
+  </script>
+</body>
+</html>

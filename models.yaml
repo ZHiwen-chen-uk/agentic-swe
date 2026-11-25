@@ -22,6 +22,9 @@ models:
       output: 15.00
       cache_read: 0.30
       cache_write: 3.75
+    billing:
+      billing_url: https://console.anthropic.com/settings/billing
+      warn_threshold_usd: 2.00
 
   gpt-4o:
     provider: openai
@@ -36,6 +39,9 @@ models:
       output: 10.00
       cache_read: 1.25
       cache_write: 2.50
+    billing:
+      billing_url: https://platform.openai.com/settings/organization/billing/overview
+      warn_threshold_usd: 2.00
 
   gemini-2.5-pro:
     provider: gemini
@@ -50,6 +56,9 @@ models:
       output: 10.00
       cache_read: 0.31
       cache_write: 1.25
+    billing:
+      billing_url: https://aistudio.google.com/spend
+      warn_threshold_usd: 2.00
 
   gemini-2.5-flash:
     provider: gemini
@@ -64,6 +73,9 @@ models:
       output: 0.60
       cache_read: 0.04
       cache_write: 0.15
+    billing:
+      billing_url: https://aistudio.google.com/spend
+      warn_threshold_usd: 2.00
 
   local-qwen-coder:
     provider: openai_compatible
