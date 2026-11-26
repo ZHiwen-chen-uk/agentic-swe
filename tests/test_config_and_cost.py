@@ -175,3 +175,24 @@ def test_llm_router_immediate_failover_on_non_retryable() -> None:
     )
     assert resp.content == "ok from p2"
     assert len(a1.calls) == 1
+
+
+def test_model_config_auto_inherits_vendor_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shared-openai")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-shared-deepseek")
+
+    oai_new = ModelConfig(alias="gpt-4.1", provider="openai", model_id="gpt-4.1", api_key_env="")
+    assert oai_new.resolve_api_key_env() == "OPENAI_API_KEY"
+    assert oai_new.resolve_api_key() == "sk-shared-openai"
+    assert oai_new.resolve_account_id() == "openai"
+
+    ds_new = ModelConfig(
+        alias="deepseek-v3",
+        provider="openai_compatible",
+        model_id="deepseek-chat",
+        base_url="https://api.deepseek.com/v1",
+        api_key_env="",
+    )
+    assert ds_new.resolve_api_key_env() == "DEEPSEEK_API_KEY"
+    assert ds_new.resolve_api_key() == "sk-shared-deepseek"
+    assert ds_new.resolve_account_id() == "deepseek"

@@ -1074,8 +1074,8 @@
             <input type="url" id="regBaseUrl" placeholder="https://api.deepseek.com/v1" />
           </div>
           <div class="form-row">
-            <label for="regKeyEnv">API Key 环境变量名</label>
-            <input type="text" id="regKeyEnv" placeholder="DEEPSEEK_API_KEY" />
+            <label for="regKeyEnv">API Key 环境变量名（留空自动复用同厂商）</label>
+            <input type="text" id="regKeyEnv" placeholder="留空自动复用同厂商 Key" />
           </div>
         </div>
         <div class="form-grid-2">
@@ -3021,6 +3021,15 @@
     }
 
     document.getElementById("openAddAiBtn").addEventListener("click", openAddAiModal);
+    document.getElementById("regProvider").addEventListener("change", () => {
+      const p = document.getElementById("regProvider").value;
+      const stdMap = { openai: "OPENAI_API_KEY", anthropic: "ANTHROPIC_API_KEY", gemini: "GEMINI_API_KEY" };
+      const keyInput = document.getElementById("regKeyEnv");
+      const cur = keyInput.value.trim();
+      if (!cur || Object.values(stdMap).includes(cur)) {
+        keyInput.value = stdMap[p] || "";
+      }
+    });
     document.getElementById("cancelAiBtn").addEventListener("click", () => {
       document.getElementById("aiModal").classList.remove("open");
     });

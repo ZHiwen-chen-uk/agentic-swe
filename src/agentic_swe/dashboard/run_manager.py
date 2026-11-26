@@ -489,6 +489,9 @@ class CockpitRuntime:
             pricing_per_1m=ModelPricing(input=max(0.0, input_price), output=max(0.0, output_price)),
             billing=ModelBillingConfig(billing_url=billing_url.strip() if billing_url else None),
         )
+        # Auto-inherit vendor standard env var (e.g. OPENAI_API_KEY) when left blank
+        if not new_cfg.api_key_env:
+            new_cfg.api_key_env = new_cfg.resolve_api_key_env()
         reg = self.app_config.registry
         reg.models[cleaned_alias] = new_cfg
 

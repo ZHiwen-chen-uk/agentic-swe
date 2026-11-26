@@ -61,10 +61,26 @@ class ModelConfig(BaseModel):
     pricing_per_1m: ModelPricing = Field(default_factory=ModelPricing)
     billing: ModelBillingConfig = Field(default_factory=ModelBillingConfig)
 
+    def resolve_api_key_env(self) -> str:
+        """Return explicit api_key_env, or auto-inherit the vendor's standard env var."""
+        if self.api_key_env.strip():
+            return self.api_key_env.strip()
+        if self.provider in _STANDARD_KEY_ENVS:
+            return _STANDARD_KEY_ENVS[self.provider]
+        base = (self.resolve_base_url() or "").lower()
+        if "deepseek.com" in base:
+            return "DEEPSEEK_API_KEY"
+        if "openrouter.ai" in base:
+            return "OPENROUTER_API_KEY"
+        if "siliconflow" in base:
+            return "SILICONFLOW_API_KEY"
+        return ""
+
     def resolve_api_key(self) -> str | None:
-        if not self.api_key_env:
+        env_name = self.resolve_api_key_env()
+        if not env_name:
             return None
-        val = os.environ.get(self.api_key_env, "").strip()
+        val = os.environ.get(env_name, "").strip()
         return val or None
 
     def resolve_base_url(self) -> str | None:
