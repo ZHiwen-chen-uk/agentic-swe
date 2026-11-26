@@ -280,11 +280,12 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     )
     app = DashboardApp(billing, runtime=runtime)
 
-    # 1. Verify redesigned HTML includes Billing Wheel, Codex Composer, Folder Picker, and AI Workstations
+    # 1. Verify redesigned HTML includes Billing Wheel, Codex Composer, Folder Picker, and Pixel AI Studio
     html = app.handle("GET", "/").text
     assert "billingWheelSvg" in html
     assert "composerInput" in html
     assert "headerPickFolderBtn" in html
+    assert "pixelOfficeCanvas" in html
     assert "tierExecutive" in html
     assert "tierEngineering" in html
     assert "预留 AI 工位" in html

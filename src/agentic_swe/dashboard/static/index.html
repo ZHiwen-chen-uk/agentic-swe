@@ -305,7 +305,71 @@
     .mini-btn:hover { border-color: var(--accent); color: #b7d0ff; }
     .mini-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #9ec0ff; }
 
-    /* Animated Command Floor */
+    /* Stardew Valley Cozy Pixel-Art AI Studio Canvas */
+    .pixel-stage-wrap {
+      position: relative;
+      background: #1a110c;
+      border: 2px solid #593a24;
+      box-shadow: inset 0 0 0 1px #8c5c38, 0 8px 24px rgba(0, 0, 0, 0.45);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    #pixelOfficeCanvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 180 / 176;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      cursor: pointer;
+    }
+    .pixel-hud-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 9px;
+      background: linear-gradient(180deg, #2d1e15 0%, #21150f 100%);
+      border-top: 2px solid #593a24;
+      font-size: 11px;
+      color: #f3dfb8;
+    }
+    .pixel-hud-speech {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+    .pixel-hud-hint {
+      font-size: 10px;
+      color: #b89872;
+      flex-shrink: 0;
+    }
+    .pixel-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 7px;
+    }
+    .pixel-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 10px;
+      font-weight: 600;
+      background: #141c2c;
+      border: 1px solid var(--border);
+      color: #c8d6ee;
+      cursor: pointer;
+    }
+    .pixel-chip:hover { border-color: var(--accent); }
+    .pixel-chip.working { border-color: #f59e0b; background: rgba(245, 158, 11, 0.14); color: #fde68a; }
+    .pixel-chip.done { border-color: rgba(34, 197, 94, 0.5); color: #86efac; }
+    .pixel-chip.alert { border-color: rgba(239, 68, 68, 0.65); color: #fca5a5; }
+
+    /* Animated Command Floor (Card Mode) */
     .ai-floor {
       position: relative;
       background:
@@ -711,14 +775,28 @@
     <aside class="secondary-col">
       <section class="stage-panel">
         <div class="stage-head">
-          <h2>🏢 AI 工位实时工作态</h2>
+          <h2>🌾 AI 像素工作室</h2>
           <div class="stage-actions">
-            <button class="mini-btn" id="demoSimBtn" title="模拟 Claude / GPT / Gemini 协同工作动画">▶ 演示动画</button>
-            <button class="mini-btn" id="openAddAiBtn" title="接入新 AI 模型或自定义工位">＋ 接入 AI</button>
+            <button class="mini-btn active" id="toggleStageModeBtn" title="切换星露谷像素风 / 卡片模式">像素</button>
+            <button class="mini-btn" id="demoSimBtn" title="模拟 Claude / GPT / Gemini 协同工作动画">▶ 演示</button>
+            <button class="mini-btn" id="openAddAiBtn" title="接入新 AI 模型或自定义工位">＋ AI</button>
           </div>
         </div>
 
-        <div class="ai-floor" id="aiFloor">
+        <!-- Default Active: Stardew Valley Cozy Pixel-Art Studio Canvas -->
+        <div id="pixelStageContainer">
+          <div class="pixel-stage-wrap">
+            <canvas id="pixelOfficeCanvas" width="180" height="176"></canvas>
+            <div class="pixel-hud-bar">
+              <span class="pixel-hud-speech" id="pixelHudSpeech">🏡 工作室就绪 · Claude 坐镇二楼决策台</span>
+              <span class="pixel-hud-hint">点击工位换座</span>
+            </div>
+          </div>
+          <div class="pixel-legend" id="pixelLegendBar"></div>
+        </div>
+
+        <!-- Optional Compact Card View -->
+        <div class="ai-floor" id="aiFloor" style="display:none;">
           <div class="floor-tier-lbl">Executive Decision Layer · 决策中枢</div>
           <div class="tier-exec" id="tierExecutive"></div>
 
@@ -1099,13 +1177,476 @@
       openQuickCalibrateModal();
     });
 
-    // === Animated AI Workstation Floor (次级栏) ===
+    // === Animated AI Workstation Floor (Stardew Valley Pixel Studio + Card Toggle) ===
+    let stageViewMode = "pixel"; // "pixel" | "card"
+    let pixelFrame = 0;
+    let hoveredSlotId = null;
+    let pixelPackets = []; // traveling pixel scrolls/packets between desks
+    let pixelSparks = [];  // rising pixel particles above working AI desks
+
+    const PIXEL_SLOTS = [
+      { id: "exec", role: "critic", x: 90, y: 42, w: 46, h: 28, tier: "executive", label: "决策层" },
+      { id: "eng0", role: "architect", x: 32, y: 95, w: 40, h: 28, tier: "engineering", label: "架构师" },
+      { id: "eng1", role: "coder", x: 90, y: 95, w: 40, h: 28, tier: "engineering", label: "开发者" },
+      { id: "eng2", role: "tester", x: 148, y: 95, w: 40, h: 28, tier: "engineering", label: "测试官" },
+      { id: "sup0", role: "librarian", x: 38, y: 148, w: 40, h: 26, tier: "support", label: "记忆官" },
+      { id: "sup1", role: "reviewer_fallback", x: 92, y: 148, w: 40, h: 26, tier: "support", label: "GPT 护航" },
+      { id: "ext", role: "__ext__", x: 146, y: 148, w: 40, h: 26, tier: "ext", label: "预留工位" },
+    ];
+
+    const PIXEL_PALETTES = {
+      claude:   { hat: "#e07a5f", hatHi: "#f4a261", coat: "#f3e3ce", trim: "#fde68a", glow: "#e07a5f" },
+      gpt:      { hat: "#10a37f", hatHi: "#34d399", coat: "#134e4a", trim: "#a7f3d0", glow: "#10a37f" },
+      gemini:   { hat: "#4f8cff", hatHi: "#a78bfa", coat: "#1e3a8a", trim: "#e0f2fe", glow: "#60a5fa" },
+      deepseek: { hat: "#0284c7", hatHi: "#38bdf8", coat: "#0f2942", trim: "#bae6fd", glow: "#38bdf8" },
+      local:    { hat: "#7c3aed", hatHi: "#c084fc", coat: "#2e1065", trim: "#e9d5ff", glow: "#a78bfa" },
+      custom:   { hat: "#db2777", hatHi: "#f472b6", coat: "#4a1230", trim: "#fbcfe8", glow: "#f472b6" },
+    };
+
+    function spawnPixelPacket(fromRole, toRole, color = "#fde047") {
+      const a = PIXEL_SLOTS.find((s) => s.role === fromRole);
+      const b = PIXEL_SLOTS.find((s) => s.role === toRole);
+      if (!a || !b) return;
+      // Route via central wooden stairs when crossing floors
+      const pts = [];
+      pts.push({ x: a.x, y: a.y + 4 });
+      if (a.tier === "executive" && b.tier !== "executive") {
+        pts.push({ x: 90, y: 66 }, { x: 90, y: 78 }, { x: b.x, y: 78 });
+      } else if (a.tier !== "executive" && b.tier === "executive") {
+        pts.push({ x: a.x, y: 78 }, { x: 90, y: 78 }, { x: 90, y: 66 });
+      } else if (a.tier !== b.tier) {
+        pts.push({ x: a.x, y: 126 }, { x: b.x, y: 126 });
+      }
+      pts.push({ x: b.x, y: b.y + 4 });
+      pixelPackets.push({ pts, seg: 0, t: 0, color });
+    }
+
+    function resolvePixelSlotBinding(slot) {
+      const stations = currentRoster?.stations || [];
+      if (slot.id === "ext") {
+        // Show first dynamically registered extensible AI if user plugged one in!
+        const customSt = stations.find((s) => s.extensible);
+        if (customSt) return { station: customSt, occupied: true };
+        return { station: null, occupied: false };
+      }
+      const match = stations.find((s) => s.role === slot.role);
+      if (match) return { station: match, occupied: true };
+      if (slot.id === "sup1") {
+        const extra = stations.find((s) => s.tier === "support" && s.role !== "librarian");
+        if (extra) return { station: extra, occupied: true };
+      }
+      return { station: null, occupied: false };
+    }
+
+    function drawPixelOffice() {
+      const canvas = document.getElementById("pixelOfficeCanvas");
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = false;
+      const f = pixelFrame;
+
+      const px = (x, y, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
+
+      // 1. Cozy Timber & Plaster Back Wall (y=0..24)
+      px(0, 0, 180, 24, "#3b261c");
+      px(0, 0, 180, 3, "#543625");
+      px(0, 21, 180, 3, "#6b442b");
+      px(0, 21, 180, 1, "#8c5c39");
+      // Vertical timber studs
+      for (let x = 0; x < 180; x += 30) px(x, 3, 2, 18, "#4c3123");
+
+      // Starry Night Windows (Left & Right)
+      [[10, 5], [142, 5]].forEach(([wx, wy], wi) => {
+        px(wx, wy, 28, 14, "#6f462b");
+        px(wx + 2, wy + 2, 24, 10, "#101e44");
+        px(wx + 2, wy + 8, 24, 4, "#182d5e");
+        // Twinkling pixel stars
+        const tw = (f >> 3) % 4;
+        px(wx + 5, wy + 4, 1, 1, tw === 0 ? "#fef08a" : "#93c5fd");
+        px(wx + 12, wy + 6, 1, 1, tw === 2 ? "#ffffff" : "#60a5fa");
+        px(wx + 21, wy + 4, 1, 1, tw === 1 ? "#fef08a" : "#93c5fd");
+        if (wi === 0) {
+          // Crescent moon
+          px(wx + 19, wy + 4, 3, 4, "#fde68a");
+          px(wx + 20, wy + 5, 2, 2, "#101e44");
+        } else {
+          // Distant stardew pine silhouettes
+          px(wx + 5, wy + 9, 4, 3, "#0d2638");
+          px(wx + 6, wy + 8, 2, 1, "#0d2638");
+          px(wx + 17, wy + 9, 5, 3, "#0d2638");
+          px(wx + 18, wy + 7, 3, 2, "#0d2638");
+        }
+        // Window muntins
+        px(wx + 13, wy + 2, 2, 10, "#6f462b");
+        px(wx + 2, wy + 7, 24, 1, "#6f462b");
+        px(wx - 1, wy + 13, 30, 2, "#8c5c39");
+      });
+
+      // Wall Pixel Clock (Center)
+      px(85, 5, 10, 10, "#7c4e2e");
+      px(86, 6, 8, 8, "#f7e9cd");
+      px(89, 9, 2, 2, "#3b261c");
+      const secTick = (f >> 3) % 4;
+      px(90, 7, 1, 3, "#3b261c");
+      px(90 + (secTick === 1 ? 1 : secTick === 3 ? -1 : 0), 10, 2, 1, "#b83b4a");
+
+      // Flickering Stardew Wall Lanterns
+      [[48, 10], [128, 10]].forEach(([lx, ly]) => {
+        const fl = (f >> 2) % 3;
+        px(lx - 2, ly - 2, 8, 8, fl === 0 ? "rgba(245,158,11,0.16)" : "rgba(253,224,71,0.22)");
+        px(lx + 1, ly + 4, 2, 4, "#334155");
+        px(lx, ly + 1, 4, 4, "#f59e0b");
+        px(lx + 1, ly + (fl === 1 ? 0 : 1), 2, 2, "#fef08a");
+      });
+
+      // 2. Honey-Oak Wooden Plank Floor (Upstairs y=24..62 & Main Floor y=66..176)
+      for (let y = 24; y < 176; y += 6) {
+        const shade = (y / 6) % 2 === 0 ? "#774b2c" : "#6d4427";
+        px(0, y, 180, 6, shade);
+        px(0, y + 5, 180, 1, "#52321c");
+        const off = ((y / 6) % 3) * 14;
+        for (let x = off; x < 180; x += 36) px(x, y, 1, 5, "#59361e");
+      }
+
+      // Upper Executive Balcony Crimson & Gold Rug (Claude's Throne Area!)
+      px(56, 26, 68, 33, "#7a2330");
+      px(58, 28, 64, 29, "#a33343");
+      px(61, 30, 58, 25, "#b84050");
+      px(62, 31, 56, 1, "#e9c46a");
+      px(62, 53, 56, 1, "#e9c46a");
+      for (let x = 58; x < 122; x += 4) {
+        px(x, 25, 2, 1, "#e9c46a");
+        px(x, 59, 2, 1, "#e9c46a");
+      }
+
+      // Balcony Railing + Central Wooden Stairs down to Engineering Floor
+      px(0, 61, 76, 5, "#4d2f1c");
+      px(0, 61, 76, 2, "#9a663f");
+      px(104, 61, 76, 5, "#4d2f1c");
+      px(104, 61, 76, 2, "#9a663f");
+      for (let x = 6; x < 74; x += 10) px(x, 63, 2, 3, "#7d5030");
+      for (let x = 108; x < 176; x += 10) px(x, 63, 2, 3, "#7d5030");
+      // Wooden Steps
+      for (let sy = 60; sy < 74; sy += 3) {
+        px(77, sy, 26, 2, "#9c6942");
+        px(77, sy + 2, 26, 1, "#5c3921");
+      }
+      px(76, 60, 2, 14, "#633d23");
+      px(102, 60, 2, 14, "#633d23");
+
+      // Cozy Teal Runner Rug on Engineering Floor
+      px(20, 114, 140, 8, "#1c4d52");
+      px(22, 115, 136, 6, "#276970");
+      px(24, 116, 132, 1, "#52b788");
+      px(24, 119, 132, 1, "#52b788");
+
+      // Potted Stardew Plants (gently swaying leaves)
+      const sway = (f >> 4) % 2;
+      [[18, 42], [156, 42], [6, 86], [168, 86]].forEach(([gx, gy]) => {
+        px(gx, gy + 5, 7, 5, "#b55d3c");
+        px(gx - 1, gy + 4, 9, 2, "#cf714c");
+        px(gx + 1 + sway, gy, 5, 4, "#2d6a4f");
+        px(gx - 1 + sway, gy + 1, 3, 3, "#40916c");
+        px(gx + 5 - sway, gy + 1, 3, 3, "#52b788");
+        px(gx + 2, gy - 1, 3, 2, "#74c69d");
+      });
+
+      // Stardew Wooden Bookshelf beside Librarian (bottom-left)
+      px(3, 128, 13, 28, "#4c2e1b");
+      px(4, 129, 11, 26, "#694127");
+      for (let sy = 131; sy <= 149; sy += 6) {
+        px(4, sy + 4, 11, 1, "#3f2414");
+        const bookCols = ["#d9534f", "#5bc0de", "#f0ad4e", "#5cb85c", "#a78bfa"];
+        for (let b = 0; b < 5; b++) {
+          px(5 + b * 2, sy + (b % 2), 2, 4 - (b % 2), bookCols[(b + sy) % bookCols.length]);
+        }
+      }
+
+      // Cozy Sleeping Stardew Orange Cat on Balcony Floor (left of Executive rug)
+      const catBreath = (f >> 4) % 2;
+      px(36, 52 + catBreath, 8, 5 - catBreath, "#d97736");
+      px(37, 51 + catBreath, 6, 1, "#f29f58");
+      px(35, 51, 4, 4, "#e68a45"); // head
+      px(35, 50, 1, 1, "#c46224"); // left ear
+      px(38, 50, 1, 1, "#c46224"); // right ear
+      px(36, 53, 2, 1, "#3b261c"); // closed sleeping eyes
+      px(44, 54 - ((f >> 3) % 2), 2, 1, "#c46224"); // gently wagging tail tip
+      if ((f >> 4) % 3 === 0) px(34, 48 - ((f >> 2) % 3), 2, 1, "#fef08a"); // tiny pixel Zzz
+
+      // 3. Draw Each Pixel Desk + Character Sprite
+      let activeBubble = null;
+      for (const slot of PIXEL_SLOTS) {
+        const { station, occupied } = resolvePixelSlotBinding(slot);
+        const isExec = slot.tier === "executive";
+        const live = station ? (stationStates[station.role] || { state: "idle", text: "待命" }) : { state: "idle", text: "预留" };
+        const working = live.state === "working";
+        const done = live.state === "done";
+        const alert = live.state === "alert";
+
+        // Draw Wooden Chair Back behind character
+        px(slot.x - 5, slot.y - 7, 10, 8, isExec ? "#6e2430" : "#5a3822");
+        px(slot.x - 4, slot.y - 6, 8, 5, isExec ? "#9e3343" : "#754b2e");
+
+        if (occupied && station) {
+          const pal = PIXEL_PALETTES[station.brand] || PIXEL_PALETTES.custom;
+          const bob = working ? (f % 4 < 2 ? 0 : -1) : ((f >> 4) % 2 === 0 ? 0 : 1);
+          const jitterX = alert && (f % 4 < 2) ? 1 : 0;
+          const cx = slot.x + jitterX;
+          const cy = slot.y - 4 + bob;
+
+          // Warm aura when working
+          if (working) {
+            ctx.fillStyle = pal.glow + "33";
+            ctx.fillRect(cx - 12, cy - 11, 24, 18);
+          }
+
+          // Chibi Body / Tunic
+          px(cx - 4, cy, 8, 6, pal.coat);
+          px(cx - 3, cy + 1, 6, 4, pal.hat);
+          // Animated Typing Hands
+          const armL = working && (f % 4 < 2) ? 1 : 0;
+          const armR = working && (f % 4 >= 2) ? 1 : 0;
+          px(cx - 5, cy + 2 + armL, 2, 3, "#f5cba7");
+          px(cx + 3, cy + 2 + armR, 2, 3, "#f5cba7");
+
+          // Chibi Head + Blinking Eyes
+          px(cx - 4, cy - 6, 8, 6, "#f6cfa8");
+          px(cx - 4, cy - 2, 1, 1, "#e89c84"); // cheek blush
+          px(cx + 3, cy - 2, 1, 1, "#e89c84");
+          const blinking = ((f + slot.x) % 52) < 2;
+          if (!blinking) {
+            px(cx - 2, cy - 4, 1, 2, "#1e1b24");
+            px(cx + 1, cy - 4, 1, 2, "#1e1b24");
+          } else {
+            px(cx - 2, cy - 3, 1, 1, "#1e1b24");
+            px(cx + 1, cy - 3, 1, 1, "#1e1b24");
+          }
+
+          // Brand-Iconic Stardew Hat / Crest!
+          px(cx - 5, cy - 8, 10, 3, pal.hat);
+          px(cx - 4, cy - 10, 8, 2, pal.hatHi);
+          if (station.brand === "claude") {
+            // Golden starburst crest
+            px(cx - 1, cy - 9, 2, 2, pal.trim);
+            px(cx, cy - 11, 1, 1, pal.trim);
+          } else if (station.brand === "gemini") {
+            // Wizard star tip
+            px(cx - 2, cy - 12, 4, 2, pal.hatHi);
+            px(cx, cy - 13, 1, 2, pal.trim);
+            px(cx - 1, cy - 12, 3, 1, pal.trim);
+          } else if (station.brand === "gpt") {
+            // Emerald knit pom / rosette
+            px(cx - 1, cy - 11, 2, 2, pal.trim);
+          } else {
+            // Tech visor
+            px(cx - 3, cy - 8, 6, 1, pal.trim);
+          }
+
+          // Spawn rising pixel particles when working
+          if (working && f % 6 === 0) {
+            pixelSparks.push({
+              x: cx + ((f % 3) - 1) * 4,
+              y: cy - 11,
+              life: 16,
+              color: pal.trim,
+            });
+          }
+
+          // Floating pixel status icon (✓ / ! / ...)
+          if (done) {
+            px(cx + 7, cy - 11, 7, 7, "#14532d");
+            px(cx + 8, cy - 10, 5, 5, "#22c55e");
+            px(cx + 9, cy - 8, 1, 2, "#ffffff");
+            px(cx + 10, cy - 7, 2, 1, "#ffffff");
+            px(cx + 11, cy - 9, 1, 2, "#ffffff");
+          } else if (alert) {
+            px(cx + 7, cy - 11, 6, 7, "#7f1d1d");
+            px(cx + 8, cy - 10, 4, 5, "#ef4444");
+            px(cx + 9, cy - 9, 2, 2, "#ffffff");
+            px(cx + 9, cy - 6, 2, 1, "#ffffff");
+          }
+
+          if (working || hoveredSlotId === slot.id) {
+            activeBubble = `${station.title} (${station.model_alias}): ${live.text}`;
+          }
+        }
+
+        // Draw Cozy Wooden Desk in front of character
+        const dw = isExec ? 40 : 32;
+        const dx = slot.x - dw / 2;
+        const dy = slot.y + 1;
+        px(dx, dy, dw, 9, isExec ? "#4a2818" : "#5e3920");
+        px(dx + 1, dy + 1, dw - 2, 4, isExec ? "#7c4728" : "#8c5934");
+        px(dx + 1, dy + 1, dw - 2, 1, isExec ? "#9e623c" : "#a87046");
+        px(dx + 2, dy + 9, 3, 4, "#3b2214");
+        px(dx + dw - 5, dy + 9, 3, 4, "#3b2214");
+
+        if (occupied) {
+          // Pixel Monitor on Desk (flashing code pixels when working!)
+          const mx = slot.x - 6;
+          const my = dy - 5;
+          px(mx, my, 12, 8, "#253042");
+          px(mx + 1, my + 1, 10, 6, working ? "#0b2538" : "#111927");
+          if (working) {
+            const scroll = f % 4;
+            px(mx + 2, my + 2, 4 + (scroll % 3), 1, "#34d399");
+            px(mx + 2, my + 4, 6 - (scroll % 2), 1, "#60a5fa");
+            px(mx + 2, my + 5, 3 + ((scroll + 1) % 4), 1, "#fde047");
+          } else if (done) {
+            px(mx + 3, my + 3, 6, 1, "#22c55e");
+          } else {
+            px(mx + 2, my + 3, 2, 1, "#475569");
+          }
+          px(mx + 5, my + 8, 2, 1, "#334155");
+
+          // Steaming Pixel Coffee Mug
+          const mugX = dx + dw - 7;
+          px(mugX, dy - 1, 3, 3, "#f1f5f9");
+          px(mugX + 3, dy, 1, 1, "#f1f5f9");
+          if ((f >> 3) % 2 === 0) px(mugX + 1, dy - 3, 1, 1, "rgba(255,255,255,0.55)");
+          else px(mugX, dy - 4, 1, 1, "rgba(255,255,255,0.35)");
+
+          // Executive Brass Lamp
+          if (isExec) {
+            px(dx + 3, dy - 4, 4, 3, "#e9c46a");
+            px(dx + 4, dy - 1, 2, 3, "#a16207");
+            px(dx + 2, dy - 1, 6, 2, "rgba(253,224,71,0.22)");
+          }
+        } else {
+          // Reserved Extensible AI Desk: Glowing Floating Pixel [+] Blueprint!
+          const floatY = ((f >> 3) % 2 === 0) ? 0 : -1;
+          px(slot.x - 6, dy - 12 + floatY, 12, 10, "rgba(56,189,248,0.22)");
+          px(slot.x - 5, dy - 11 + floatY, 10, 8, "#0f2942");
+          px(slot.x - 1, dy - 10 + floatY, 2, 6, "#38bdf8");
+          px(slot.x - 3, dy - 8 + floatY, 6, 2, "#38bdf8");
+          if (hoveredSlotId === slot.id) {
+            activeBubble = "预留扩展工位 · 点击接入 DeepSeek / Ollama / 自定义 AI";
+          }
+        }
+
+        // Stardew Golden Hover Selection Brackets
+        if (hoveredSlotId === slot.id) {
+          const bx = dx - 2;
+          const by = slot.y - 16;
+          const bw = dw + 4;
+          const bh = 30;
+          px(bx, by, 4, 1, "#fde047"); px(bx, by, 1, 4, "#fde047");
+          px(bx + bw - 4, by, 4, 1, "#fde047"); px(bx + bw - 1, by, 1, 4, "#fde047");
+          px(bx, by + bh, 4, 1, "#fde047"); px(bx, by + bh - 3, 1, 4, "#fde047");
+          px(bx + bw - 4, by + bh, 4, 1, "#fde047"); px(bx + bw - 1, by + bh - 3, 1, 4, "#fde047");
+        }
+      }
+
+      // 4. Update & Draw Traveling Pixel Scroll Couriers
+      for (let i = pixelPackets.length - 1; i >= 0; i--) {
+        const pk = pixelPackets[i];
+        pk.t += 0.085;
+        if (pk.t >= 1) {
+          pk.seg += 1;
+          pk.t = 0;
+        }
+        if (pk.seg >= pk.pts.length - 1) {
+          pixelPackets.splice(i, 1);
+          continue;
+        }
+        const p0 = pk.pts[pk.seg];
+        const p1 = pk.pts[pk.seg + 1];
+        const x = p0.x + (p1.x - p0.x) * pk.t;
+        const y = p0.y + (p1.y - p0.y) * pk.t;
+        px(x - 3, y - 2, 6, 5, "rgba(253,224,71,0.35)");
+        px(x - 2, y - 1, 5, 3, "#fff7e2");
+        px(x - 1, y, 3, 1, pk.color);
+      }
+
+      // 5. Update & Draw Rising Working Sparks
+      for (let i = pixelSparks.length - 1; i >= 0; i--) {
+        const sp = pixelSparks[i];
+        sp.y -= 0.45;
+        sp.life -= 1;
+        if (sp.life <= 0) {
+          pixelSparks.splice(i, 1);
+          continue;
+        }
+        px(sp.x, sp.y, 1, 1, sp.color);
+      }
+
+      // Update Stardew Wooden Dialogue HUD Bar
+      const hudEl = document.getElementById("pixelHudSpeech");
+      if (hudEl && activeBubble) {
+        hudEl.textContent = "💬 " + activeBubble;
+      } else if (hudEl && !demoTimer && (!currentStatus || !currentStatus.running)) {
+        hudEl.textContent = "🏡 工作室就绪 · Claude 坐镇二楼决策台";
+      }
+    }
+
+    function findPixelSlotAtEvent(e) {
+      const canvas = document.getElementById("pixelOfficeCanvas");
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      const vx = ((e.clientX - rect.left) / rect.width) * 180;
+      const vy = ((e.clientY - rect.top) / rect.height) * 176;
+      for (const slot of PIXEL_SLOTS) {
+        if (vx >= slot.x - slot.w / 2 && vx <= slot.x + slot.w / 2 && vy >= slot.y - 18 && vy <= slot.y + 15) {
+          return slot;
+        }
+      }
+      return null;
+    }
+
+    const pxCanvas = document.getElementById("pixelOfficeCanvas");
+    if (pxCanvas) {
+      pxCanvas.addEventListener("mousemove", (e) => {
+        const hit = findPixelSlotAtEvent(e);
+        hoveredSlotId = hit ? hit.id : null;
+      });
+      pxCanvas.addEventListener("mouseleave", () => { hoveredSlotId = null; });
+      pxCanvas.addEventListener("click", (e) => {
+        const hit = findPixelSlotAtEvent(e);
+        if (!hit) return;
+        const { station, occupied } = resolvePixelSlotBinding(hit);
+        if (occupied && station) openStationModal(station.role);
+        else openAddAiModal();
+      });
+    }
+
+    document.getElementById("toggleStageModeBtn").addEventListener("click", () => {
+      stageViewMode = stageViewMode === "pixel" ? "card" : "pixel";
+      const btn = document.getElementById("toggleStageModeBtn");
+      document.getElementById("pixelStageContainer").style.display = stageViewMode === "pixel" ? "block" : "none";
+      document.getElementById("aiFloor").style.display = stageViewMode === "card" ? "block" : "none";
+      btn.textContent = stageViewMode === "pixel" ? "像素" : "卡片";
+    });
+
+    // Crisp retro 10fps animation heartbeat for the Stardew pixel studio
+    setInterval(() => {
+      pixelFrame = (pixelFrame + 1) % 10000;
+      if (stageViewMode === "pixel") drawPixelOffice();
+    }, 100);
+
     function renderWorkstationFloor() {
       if (!currentRoster) return;
       const stations = currentRoster.stations || [];
       const execList = stations.filter((s) => s.tier === "executive");
       const engList = stations.filter((s) => s.tier === "engineering");
       const suppList = stations.filter((s) => s.tier === "support");
+
+      // Render crisp legend strip under Pixel Studio
+      const legendEl = document.getElementById("pixelLegendBar");
+      if (legendEl) {
+        legendEl.innerHTML = stations.map((st) => {
+          const live = stationStates[st.role] || { state: "idle", text: "待命" };
+          const col = BRAND_COLORS[st.brand] || "#5b8cff";
+          return `
+            <span class="pixel-chip ${escapeHtml(live.state)}" onclick="openStationModal('${escapeHtml(st.role)}')" title="${escapeHtml(st.subtitle)}">
+              <i class="dot-sq" style="background:${col};"></i>
+              <span>${escapeHtml(st.title)}</span>
+              <span style="opacity:0.65;font-family:var(--mono);">${escapeHtml(st.brand.toUpperCase())}</span>
+            </span>
+          `;
+        }).join("") + `<span class="pixel-chip" style="border-style:dashed;color:var(--cyan);" onclick="openAddAiModal()">＋ 预留 AI 工位</span>`;
+      }
+      drawPixelOffice();
 
       function renderDesk(st, isExec = false) {
         const live = stationStates[st.role] || { state: "idle", text: "待命中" };
@@ -1155,24 +1696,30 @@
       const et = ev.event_type || "";
       if (et === "ARCHITECT_STARTED") {
         stationStates.architect = { state: "working", text: "规划 DAG 依赖" };
+        spawnPixelPacket("critic", "architect", "#60a5fa");
       } else if (et === "ARCHITECT_PLAN_CREATED" || et === "DAG_VALIDATED") {
         stationStates.architect = { state: "done", text: "方案已校验" };
+        spawnPixelPacket("architect", "critic", "#e07a5f");
       } else if (et === "CRITIC_REVIEW_STARTED") {
         stationStates.critic = { state: "working", text: "红队只读查证" };
       } else if (et === "CRITIC_REVIEW_FINISHED") {
         const ok = ev.data?.approved !== false;
         stationStates.critic = ok ? { state: "done", text: "裁决放行" } : { state: "alert", text: "Blocker 打回" };
+        if (ok) spawnPixelPacket("critic", "coder", "#22c55e");
       } else if (et === "CODER_STARTED") {
         stationStates.coder = { state: "working", text: "编写 src/ 代码" };
       } else if (et === "CODER_FINISHED") {
         stationStates.coder = { state: "done", text: "提交 WIP 变更" };
+        spawnPixelPacket("coder", "tester", "#10a37f");
       } else if (et === "TESTER_STARTED") {
         stationStates.tester = { state: "working", text: "运行锁定测试" };
       } else if (et === "INTEGRATION_GATE_PASSED") {
         stationStates.tester = { state: "done", text: "门禁通过 ✓" };
+        spawnPixelPacket("tester", "librarian", "#a78bfa");
       } else if (et === "INTEGRATION_GATE_FAILED" || et === "AUDIT_VIOLATION" || et === "CIRCUIT_BREAKER_TRIPPED") {
         stationStates.tester = { state: "alert", text: "拦截/触发修复" };
         stationStates.critic = { state: "working", text: "介入诊断" };
+        spawnPixelPacket("tester", "coder", "#ef4444");
       } else if (et === "LIBRARIAN_DISTILLED") {
         stationStates.librarian = { state: "done", text: "Wiki/RAG 已更新" };
       } else if (et === "PIPELINE_COMPLETED") {
@@ -1183,13 +1730,13 @@
       renderWorkstationFloor();
     }
 
-    // 1-Click Live Animation Demo (for instant preview of Claude/GPT/Gemini office workflow)
+    // 1-Click Live Animation Demo (for instant preview of Stardew Pixel Studio workflow)
     const DEMO_SCRIPT = [
-      { critic: { state: "working", text: "统筹任务目标" }, architect: { state: "working", text: "拆解 DAG 依赖" }, coder: { state: "idle", text: "待命" }, tester: { state: "idle", text: "待命" }, librarian: { state: "idle", text: "待命" } },
-      { critic: { state: "working", text: "红队查证契约" }, architect: { state: "done", text: "DAG 已生成 ✓" }, coder: { state: "idle", text: "准备接单" }, tester: { state: "idle", text: "准备锁测" }, librarian: { state: "idle", text: "待命" } },
-      { critic: { state: "done", text: "批准下发执行 ✓" }, architect: { state: "done", text: "原文切片下发" }, coder: { state: "working", text: "Worktree 编码中" }, tester: { state: "idle", text: "等待 Diff" }, librarian: { state: "idle", text: "待命" } },
-      { critic: { state: "done", text: "监控熔断指标" }, architect: { state: "done", text: "契约锁定" }, coder: { state: "done", text: "提交 src/ Diff" }, tester: { state: "working", text: "跑 Pytest & AST" }, librarian: { state: "idle", text: "待命" }, reviewer_fallback: { state: "working", text: "GPT 交叉核验" } },
-      { critic: { state: "done", text: "合入主干验收 ✓" }, architect: { state: "done", text: "全部完成" }, coder: { state: "done", text: "Checkpoint ✓" }, tester: { state: "done", text: "回归全绿 ✓" }, librarian: { state: "working", text: "异步蒸馏 Wiki" }, reviewer_fallback: { state: "done", text: "校验通过 ✓" } },
+      { states: { critic: { state: "working", text: "统筹任务目标" }, architect: { state: "working", text: "拆解 DAG 依赖" }, coder: { state: "idle", text: "待命" }, tester: { state: "idle", text: "待命" }, librarian: { state: "idle", text: "待命" } }, packet: ["critic", "architect", "#60a5fa"] },
+      { states: { critic: { state: "working", text: "红队查证契约" }, architect: { state: "done", text: "DAG 已生成 ✓" }, coder: { state: "idle", text: "准备接单" }, tester: { state: "idle", text: "准备锁测" }, librarian: { state: "idle", text: "待命" } }, packet: ["architect", "critic", "#e07a5f"] },
+      { states: { critic: { state: "done", text: "批准下发执行 ✓" }, architect: { state: "done", text: "原文切片下发" }, coder: { state: "working", text: "Worktree 编码中" }, tester: { state: "idle", text: "等待 Diff" }, librarian: { state: "idle", text: "待命" } }, packet: ["critic", "coder", "#22c55e"] },
+      { states: { critic: { state: "done", text: "监控熔断指标" }, architect: { state: "done", text: "契约锁定" }, coder: { state: "done", text: "提交 src/ Diff" }, tester: { state: "working", text: "跑 Pytest & AST" }, librarian: { state: "idle", text: "待命" }, reviewer_fallback: { state: "working", text: "GPT 交叉核验" } }, packet: ["coder", "tester", "#10a37f"] },
+      { states: { critic: { state: "done", text: "合入主干验收 ✓" }, architect: { state: "done", text: "全部完成" }, coder: { state: "done", text: "Checkpoint ✓" }, tester: { state: "done", text: "回归全绿 ✓" }, librarian: { state: "working", text: "异步蒸馏 Wiki" }, reviewer_fallback: { state: "done", text: "校验通过 ✓" } }, packet: ["tester", "librarian", "#a78bfa"] },
     ];
     document.getElementById("demoSimBtn").addEventListener("click", () => {
       const btn = document.getElementById("demoSimBtn");
@@ -1198,15 +1745,17 @@
         demoTimer = null;
         stationStates = {};
         btn.classList.remove("active");
-        btn.textContent = "▶ 演示动画";
+        btn.textContent = "▶ 演示";
         renderWorkstationFloor();
         return;
       }
       btn.classList.add("active");
-      btn.textContent = "⏹ 停止演示";
+      btn.textContent = "⏹ 停止";
       demoStepIdx = 0;
       const tick = () => {
-        stationStates = JSON.parse(JSON.stringify(DEMO_SCRIPT[demoStepIdx]));
+        const frameSpec = DEMO_SCRIPT[demoStepIdx];
+        stationStates = JSON.parse(JSON.stringify(frameSpec.states));
+        if (frameSpec.packet) spawnPixelPacket(...frameSpec.packet);
         renderWorkstationFloor();
         demoStepIdx = (demoStepIdx + 1) % DEMO_SCRIPT.length;
       };
@@ -1427,7 +1976,7 @@
         document.getElementById("composerHintLine").textContent = "请先点击左上角 📁 选择项目文件夹";
         return;
       }
-      if (demoTimer) { clearInterval(demoTimer); demoTimer = null; document.getElementById("demoSimBtn").classList.remove("active"); document.getElementById("demoSimBtn").textContent = "▶ 演示动画"; }
+      if (demoTimer) { clearInterval(demoTimer); demoTimer = null; document.getElementById("demoSimBtn").classList.remove("active"); document.getElementById("demoSimBtn").textContent = "▶ 演示"; }
       stationStates = {};
       renderWorkstationFloor();
 
