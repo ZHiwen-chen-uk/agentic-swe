@@ -1,16 +1,20 @@
-"""Lightweight zero-dependency HTTP server for the Model Billing & Usage Dashboard.
-
-Architecture:
-- `DashboardApp`: pure in-process HTTP router (`handle(method, path, body)`) cleanly
-  decoupled from TCP sockets (testable in any sandbox and easy to mount onto FastAPI in Phase 3).
-- `DashboardServer`: thin `ThreadingHTTPServer` wrapper serving `DashboardApp` locally.
+"""Phase 3 HTTP + SSE Cockpit Server for Mission Control, Steering, Billing, and Wiki.
 
 Endpoints:
-- GET    /                               -> Self-contained dark-mode telemetry UI
-- GET    /api/health                     -> Health & version check
-- GET    /api/billing/summary            -> Aggregated accounts, models, roles, 14d chart & ticks
-- POST   /api/billing/calibrate          -> Upsert Tier-3 manual balance baseline for an account
-- DELETE /api/billing/calibrate/{acct}   -> Clear balance baseline for an account
+- GET    /                                    -> 3-Tab Agentic SWE Cockpit Web/Desktop UI
+- GET    /api/health                          -> Health & version check
+- GET    /api/billing/summary                 -> Tier-3 model balances, 14d chart & COST_TICKs
+- POST   /api/billing/calibrate               -> Upsert manual balance baseline
+- DELETE /api/billing/calibrate/{account_id}  -> Delete manual balance baseline
+- GET    /api/cockpit/status                  -> Live ProjectState DAG + steering status
+- POST   /api/runs/start                      -> Launch ParallelDAGPipeline from Cockpit UI
+- POST   /api/steering                        -> Live PAUSE / RESUME / INJECT_HINT / ABORT
+- POST   /api/approvals/plan                  -> Live approve/reject WAIT_FOR_APPROVAL
+- POST   /api/approvals/amendment             -> Live approve/reject ContractAmendmentRequest
+- GET    /api/events/recent                   -> Recent pipeline events
+- GET    /api/events/stream                   -> Server-Sent Events (SSE) live stream
+- GET    /api/knowledge/snapshot              -> AST Repo Map + Wiki staleness + Preferences
+- POST   /api/knowledge/preferences/resolve   -> Approve/reject user_preferences.md proposal
 """
 
 from __future__ import annotations
@@ -18,13 +22,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import queue
 import threading
 import webbrowser
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 from urllib.parse import parse_qs, unquote, urlparse
 
 from pydantic import BaseModel, Field, ValidationError
@@ -32,6 +37,7 @@ from pydantic import BaseModel, Field, ValidationError
 from agentic_swe import __version__
 from agentic_swe.config import AppConfig
 from agentic_swe.core.billing import BillingService
+from agentic_swe.dashboard.run_manager import CockpitRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +46,6 @@ _MAX_BODY_BYTES = 65_536
 
 
 class CalibrateRequest(BaseModel):
-    """Payload accepted by POST /api/billing/calibrate."""
-
     account_id: str = Field(..., min_length=1, max_length=120)
     balance_usd: float = Field(..., ge=0.0)
     calibrated_at: str | None = None
@@ -49,6 +53,37 @@ class CalibrateRequest(BaseModel):
     warn_threshold_usd: float | None = Field(default=None, ge=0.0)
     billing_url: str | None = None
     note: str = Field(default="", max_length=300)
+
+
+class StartRunRequest(BaseModel):
+    goal: str = Field(..., min_length=1)
+    workspace_root: str = Field(..., min_length=1)
+    enable_parallel: bool = True
+    enable_critic: bool = True
+    require_approval: bool = False
+    enable_librarian: bool = False
+    budget_usd: float | None = Field(default=None, gt=0.0)
+
+
+class SteeringActionRequest(BaseModel):
+    action: Literal["pause", "resume", "inject_hint", "abort"]
+    hint: str = ""
+
+
+class PlanApprovalRequest(BaseModel):
+    decision: Literal["approved", "rejected"]
+    note: str = ""
+
+
+class AmendmentApprovalRequest(BaseModel):
+    request_id: str = Field(..., min_length=1)
+    decision: Literal["approved", "rejected"]
+    note: str = ""
+
+
+class PreferenceResolveRequest(BaseModel):
+    proposal_id: str = Field(..., min_length=1)
+    approved: bool
 
 
 @dataclass(frozen=True)
@@ -68,10 +103,17 @@ class DashboardResponse:
 
 
 class DashboardApp:
-    """Transport-agnostic HTTP router for the billing visualization dashboard."""
+    """Transport-agnostic HTTP router backing both local ThreadingHTTPServer and tests."""
 
-    def __init__(self, billing_service: BillingService, *, html_bytes: bytes | None = None) -> None:
+    def __init__(
+        self,
+        billing_service: BillingService,
+        *,
+        runtime: CockpitRuntime | None = None,
+        html_bytes: bytes | None = None,
+    ) -> None:
         self.billing_service = billing_service
+        self.runtime = runtime
         self._html_bytes = (
             html_bytes if html_bytes is not None else (_STATIC_DIR / "index.html").read_bytes()
         )
@@ -84,11 +126,28 @@ class DashboardApp:
             body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         )
 
+    def _parse_json_obj(self, body: bytes) -> tuple[dict[str, Any] | None, DashboardResponse | None]:
+        if not body or len(body) > _MAX_BODY_BYTES:
+            return None, self._json_resp(
+                HTTPStatus.BAD_REQUEST,
+                {"error": f"Request body size must be between 1 and {_MAX_BODY_BYTES} bytes."},
+            )
+        try:
+            raw_data = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return None, self._json_resp(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
+        if not isinstance(raw_data, dict):
+            return None, self._json_resp(
+                HTTPStatus.BAD_REQUEST, {"error": "JSON payload must be an object."}
+            )
+        return raw_data, None
+
     def handle(self, method: str, raw_path: str, body: bytes = b"") -> DashboardResponse:
         """Route a single HTTP request and return a DashboardResponse."""
         verb = method.upper()
         parsed = urlparse(raw_path)
         path = parsed.path.rstrip("/") or "/"
+        qs = parse_qs(parsed.query)
 
         if verb == "GET":
             if path in ("/", "/index.html"):
@@ -100,7 +159,6 @@ class DashboardApp:
             if path == "/api/health":
                 return self._json_resp(HTTPStatus.OK, {"ok": True, "version": __version__})
             if path == "/api/billing/summary":
-                qs = parse_qs(parsed.query)
                 try:
                     days = max(1, min(90, int(qs.get("days", ["14"])[0])))
                     limit = max(1, min(200, int(qs.get("limit", ["30"])[0])))
@@ -112,44 +170,131 @@ class DashboardApp:
                     daily_window_days=days, recent_limit=limit
                 )
                 return self._json_resp(HTTPStatus.OK, snap.model_dump())
+
+            if path == "/api/cockpit/status":
+                if self.runtime is None:
+                    return self._json_resp(
+                        HTTPStatus.OK,
+                        {
+                            "running": False,
+                            "active_run_id": None,
+                            "workspace_root": "",
+                            "steering": {"paused": False, "aborted": False, "queued_hints": []},
+                            "state": None,
+                        },
+                    )
+                return self._json_resp(HTTPStatus.OK, self.runtime.cockpit_status())
+
+            if path == "/api/events/recent":
+                try:
+                    limit = max(1, min(300, int(qs.get("limit", ["80"])[0])))
+                except ValueError:
+                    limit = 80
+                events = self.runtime.recent_events(limit=limit) if self.runtime is not None else []
+                return self._json_resp(HTTPStatus.OK, {"events": events})
+
+            if path == "/api/knowledge/snapshot":
+                if self.runtime is None:
+                    return self._json_resp(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "Cockpit runtime not configured."},
+                    )
+                ws = qs.get("workspace", [None])[0]
+                return self._json_resp(
+                    HTTPStatus.OK, self.runtime.knowledge_snapshot(workspace_root=ws)
+                )
+
             return self._json_resp(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
 
         if verb == "POST":
-            if path != "/api/billing/calibrate":
-                return self._json_resp(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
-            if not body or len(body) > _MAX_BODY_BYTES:
+            raw_data, err_resp = self._parse_json_obj(body)
+            if err_resp is not None or raw_data is None:
+                return err_resp or self._json_resp(HTTPStatus.BAD_REQUEST, {"error": "Bad request."})
+
+            if path == "/api/billing/calibrate":
+                try:
+                    req = CalibrateRequest.model_validate(raw_data)
+                    baseline = self.billing_service.calibration_store.upsert(
+                        account_id=req.account_id,
+                        balance_usd=req.balance_usd,
+                        calibrated_at=req.calibrated_at,
+                        monthly_budget_usd=req.monthly_budget_usd,
+                        warn_threshold_usd=req.warn_threshold_usd,
+                        billing_url=req.billing_url,
+                        note=req.note,
+                    )
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                snap = self.billing_service.build_snapshot()
                 return self._json_resp(
-                    HTTPStatus.BAD_REQUEST,
-                    {"error": f"Request body size must be between 1 and {_MAX_BODY_BYTES} bytes."},
-                )
-            try:
-                raw_data = json.loads(body.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
-            if not isinstance(raw_data, dict):
-                return self._json_resp(
-                    HTTPStatus.BAD_REQUEST, {"error": "JSON payload must be an object."}
+                    HTTPStatus.OK,
+                    {"ok": True, "baseline": baseline.model_dump(), "snapshot": snap.model_dump()},
                 )
 
-            try:
-                req = CalibrateRequest.model_validate(raw_data)
-                baseline = self.billing_service.calibration_store.upsert(
-                    account_id=req.account_id,
-                    balance_usd=req.balance_usd,
-                    calibrated_at=req.calibrated_at,
-                    monthly_budget_usd=req.monthly_budget_usd,
-                    warn_threshold_usd=req.warn_threshold_usd,
-                    billing_url=req.billing_url,
-                    note=req.note,
+            if self.runtime is None and path in (
+                "/api/runs/start",
+                "/api/steering",
+                "/api/approvals/plan",
+                "/api/approvals/amendment",
+                "/api/knowledge/preferences/resolve",
+            ):
+                return self._json_resp(
+                    HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Cockpit runtime not configured."}
                 )
-            except (ValidationError, ValueError) as exc:
-                return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
-            snap = self.billing_service.build_snapshot()
-            return self._json_resp(
-                HTTPStatus.OK,
-                {"ok": True, "baseline": baseline.model_dump(), "snapshot": snap.model_dump()},
-            )
+            if path == "/api/runs/start" and self.runtime is not None:
+                try:
+                    req = StartRunRequest.model_validate(raw_data)
+                    info = self.runtime.start_run(
+                        goal=req.goal,
+                        workspace_root=req.workspace_root,
+                        enable_parallel=req.enable_parallel,
+                        enable_critic=req.enable_critic,
+                        require_approval=req.require_approval,
+                        enable_librarian=req.enable_librarian,
+                        budget_usd=req.budget_usd,
+                    )
+                    return self._json_resp(HTTPStatus.OK, info)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                except RuntimeError as exc:
+                    return self._json_resp(HTTPStatus.CONFLICT, {"error": str(exc)})
+
+            if path == "/api/steering" and self.runtime is not None:
+                try:
+                    req = SteeringActionRequest.model_validate(raw_data)
+                    res = self.runtime.apply_steering(req.action, req.hint)
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/approvals/plan" and self.runtime is not None:
+                try:
+                    req = PlanApprovalRequest.model_validate(raw_data)
+                    res = self.runtime.submit_plan_approval(req.decision, req.note)
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/approvals/amendment" and self.runtime is not None:
+                try:
+                    req = AmendmentApprovalRequest.model_validate(raw_data)
+                    res = self.runtime.submit_amendment_approval(
+                        req.request_id, req.decision, req.note
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/knowledge/preferences/resolve" and self.runtime is not None:
+                try:
+                    req = PreferenceResolveRequest.model_validate(raw_data)
+                    res = self.runtime.resolve_preference(req.proposal_id, approved=req.approved)
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError, KeyError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            return self._json_resp(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
 
         if verb == "DELETE":
             prefix = "/api/billing/calibrate/"
@@ -170,14 +315,48 @@ class DashboardApp:
         )
 
 
-def _make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
+def _make_handler(app: DashboardApp, stop_event: threading.Event) -> type[BaseHTTPRequestHandler]:
     class _DashboardHandler(BaseHTTPRequestHandler):
-        server_version = f"AgenticSWEDashboard/{__version__}"
+        server_version = f"AgenticSWECockpit/{__version__}"
 
         def log_message(self, format: str, *args: Any) -> None:
             logger.debug("Dashboard HTTP: " + format, *args)
 
+        def _handle_sse_stream(self) -> None:
+            if app.runtime is None:
+                self.send_response(HTTPStatus.SERVICE_UNAVAILABLE)
+                self.end_headers()
+                return
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+
+            sub_q, unsub = app.runtime.subscribe_sse()
+            try:
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+                while not stop_event.is_set():
+                    try:
+                        ev = sub_q.get(timeout=5.0)
+                        payload = json.dumps(ev.model_dump(), ensure_ascii=False)
+                        self.wfile.write(f"data: {payload}\n\n".encode())
+                        self.wfile.flush()
+                    except queue.Empty:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                unsub()
+
         def _dispatch(self, method: str) -> None:
+            if method == "GET" and urlparse(self.path).path.rstrip("/") == "/api/events/stream":
+                self._handle_sse_stream()
+                return
+
             body = b""
             raw_len = self.headers.get("Content-Length")
             if raw_len is not None:
@@ -210,19 +389,22 @@ def _make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
 
 
 class DashboardServer:
-    """Managed threaded HTTP server for local dashboard hosting."""
+    """Managed threaded HTTP/SSE server for the Agentic SWE Cockpit."""
 
     def __init__(
         self,
         billing_service: BillingService,
         *,
+        runtime: CockpitRuntime | None = None,
         host: str = "127.0.0.1",
         port: int = 8765,
     ) -> None:
         self.billing_service = billing_service
-        self.app = DashboardApp(billing_service)
+        self.runtime = runtime
+        self.app = DashboardApp(billing_service, runtime=runtime)
         self.host = host
-        handler_cls = _make_handler(self.app)
+        self._stop_event = threading.Event()
+        handler_cls = _make_handler(self.app, self._stop_event)
         self._httpd = ThreadingHTTPServer((host, port), handler_cls)
         self.port = int(self._httpd.server_address[1])
         self._thread: threading.Thread | None = None
@@ -234,11 +416,12 @@ class DashboardServer:
     def start(self) -> Self:
         if self._thread is not None and self._thread.is_alive():
             return self
+        self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._httpd.serve_forever,
             kwargs={"poll_interval": 0.2},
             daemon=True,
-            name="agentic-swe-dashboard",
+            name="agentic-swe-cockpit",
         )
         self._thread.start()
         return self
@@ -247,6 +430,7 @@ class DashboardServer:
         self._httpd.serve_forever(poll_interval=0.2)
 
     def stop(self) -> None:
+        self._stop_event.set()
         self._httpd.shutdown()
         self._httpd.server_close()
         if self._thread is not None:
@@ -268,16 +452,17 @@ def create_dashboard_server(
     host: str = "127.0.0.1",
     port: int = 8765,
 ) -> DashboardServer:
-    """Build a DashboardServer directly from AppConfig + models.yaml."""
+    """Build a full Phase 3 Cockpit DashboardServer from AppConfig + models.yaml."""
     cfg = AppConfig.load(project_root=project_root, models_yaml=models_yaml)
     service = BillingService.from_app_config(cfg, extra_scan_roots=extra_scan_roots)
-    return DashboardServer(service, host=host, port=port)
+    runtime = CockpitRuntime(app_config=cfg, billing_service=service)
+    return DashboardServer(service, runtime=runtime, host=host, port=port)
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="agentic-swe-dashboard",
-        description="Launch the local Agentic SWE Model Billing & Usage Visualization Dashboard.",
+        description="Launch the local Agentic SWE Cockpit & Billing Dashboard server.",
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
@@ -293,7 +478,7 @@ def main(argv: list[str] | None = None) -> None:
         "--open",
         action="store_true",
         dest="open_browser",
-        help="Open the dashboard automatically in your default browser",
+        help="Open in default browser",
     )
     args = parser.parse_args(argv)
 
@@ -305,12 +490,12 @@ def main(argv: list[str] | None = None) -> None:
         host=args.host,
         port=args.port,
     )
-    print(f"Agentic SWE Billing Dashboard running at {srv.url} (Ctrl+C to stop)")
+    print(f"Agentic SWE Cockpit running at {srv.url} (Ctrl+C to stop)")
     if args.open_browser:
         webbrowser.open(srv.url)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down dashboard...")
+        print("\nShutting down Cockpit...")
     finally:
         srv.stop()

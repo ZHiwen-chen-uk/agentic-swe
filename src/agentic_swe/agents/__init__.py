@@ -9,6 +9,20 @@ from agentic_swe.agents.base_agent import (
     ToolTrace,
 )
 from agentic_swe.agents.coder import CoderAgent, CoderReport, ContractAmendmentDraft
+from agentic_swe.agents.critic import (
+    CriticAgent,
+    CriticAmendmentVerdict,
+    CriticFinding,
+    CriticReview,
+    CriticSeverity,
+)
+from agentic_swe.agents.librarian import (
+    LibrarianAgent,
+    LibrarianDigest,
+    LibrarianRunOutcome,
+    PreferenceProposalDraft,
+    RAGEntryDraft,
+)
 from agentic_swe.agents.tester import TesterAgent, TesterReport
 
 __all__ = [
@@ -20,6 +34,16 @@ __all__ = [
     "CoderAgent",
     "CoderReport",
     "ContractAmendmentDraft",
+    "CriticAgent",
+    "CriticAmendmentVerdict",
+    "CriticFinding",
+    "CriticReview",
+    "CriticSeverity",
+    "LibrarianAgent",
+    "LibrarianDigest",
+    "LibrarianRunOutcome",
+    "PreferenceProposalDraft",
+    "RAGEntryDraft",
     "SteeringSignal",
     "TaskNodeSpec",
     "TesterAgent",

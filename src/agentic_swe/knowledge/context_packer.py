@@ -21,12 +21,15 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from agentic_swe.core.state import ContextRefs, FileSliceRef, TaskNode
+from agentic_swe.knowledge.repo_map import RepoMapBuilder
 from agentic_swe.tools.schemas import DEFAULT_READ_DENYLIST
 from agentic_swe.tools.scrubber import scrub_secrets
 
 logger = logging.getLogger(__name__)
 
-SliceKind = Literal["wiki_section", "rag_entry", "reuse_symbol", "file_slice", "error_rag"]
+SliceKind = Literal[
+    "wiki_section", "rag_entry", "reuse_symbol", "file_slice", "error_rag", "repo_map"
+]
 
 _SKIP_DIRS = {
     ".git",
@@ -592,6 +595,9 @@ class ContextPacker:
         self.symbol_extractor = SymbolExtractor(
             self.workspace_root, read_denylist=read_denylist
         )
+        self.repo_map_builder = RepoMapBuilder(
+            self.workspace_root, read_denylist=read_denylist
+        )
         self.role_default_wiki_sections = role_default_wiki_sections or {}
         self.extra_secrets = list(extra_secrets or [])
 
@@ -602,6 +608,9 @@ class ContextPacker:
         node_id: str,
         context_refs: ContextRefs,
         must_reuse: list[str] | None = None,
+        seed_files: list[str] | None = None,
+        include_repo_map: bool = False,
+        repo_map_budget_chars: int | None = None,
         error_query: str | None = None,
         budget_chars: int | None = None,
     ) -> ContextPacket:
@@ -698,7 +707,25 @@ class ContextPacker:
                 body = f"# {entry.title}\n{entry.content}" if entry.title else entry.content
                 _append_slice("rag_entry", rag_id, entry.source or rag_id, body)
 
-        # 5. Error-triggered RAG reverse lookup (especially helpful on Coder fix rounds)
+        # 5. Optional role-scoped 1~2 hop AST Repo Map slice
+        if include_repo_map:
+            remaining_for_map = max(0, effective_budget - used_chars)
+            map_budget = min(
+                repo_map_budget_chars or (6_000 if role == "tester" else 8_000),
+                remaining_for_map,
+            )
+            if map_budget >= 200:
+                rmap = self.repo_map_builder.build_for_role(
+                    role,
+                    seed_files=seed_files,
+                    must_reuse=must_reuse,
+                    max_hops=2,
+                    budget_chars=map_budget,
+                )
+                if rmap.included_files:
+                    _append_slice("repo_map", f"repo_map:{role}", rmap.backend, rmap.content)
+
+        # 6. Error-triggered RAG reverse lookup (especially helpful on Coder fix rounds)
         if error_query:
             for entry in self.rag_store.search(error_query, top_k=2):
                 if entry.id in seen_rag_ids:
@@ -722,6 +749,7 @@ class ContextPacker:
         role: str,
         node: TaskNode,
         error_query: str | None = None,
+        include_repo_map: bool = False,
         budget_chars: int | None = None,
     ) -> ContextPacket:
         """Convenience helper unpacking a TaskNode's context_refs and must_reuse."""
@@ -730,6 +758,8 @@ class ContextPacker:
             node_id=node.id,
             context_refs=node.context_refs,
             must_reuse=node.must_reuse,
+            seed_files=list(node.target_files),
+            include_repo_map=include_repo_map,
             error_query=error_query,
             budget_chars=budget_chars,
         )

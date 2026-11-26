@@ -145,10 +145,23 @@ class ApprovalDecision(BaseModel):
     decided_by: str = "human"
 
 
+class DebateRoundRecord(BaseModel):
+    """Record of one Architect vs Critic red-team review round."""
+
+    round_num: int = Field(ge=1)
+    timestamp: str = Field(default_factory=_utc_now)
+    approved: bool
+    blocker_count: int = 0
+    major_count: int = 0
+    minor_count: int = 0
+    summary: str = ""
+    blocker_details: list[str] = Field(default_factory=list)
+
+
 class ProjectState(BaseModel):
     """Shared blackboard projected cleanly to each role; persisted atomically to state.json."""
 
-    schema_version: str = "0.2.0"
+    schema_version: str = "0.3.0"
     run_id: str = Field(default_factory=lambda: f"run_{uuid.uuid4().hex[:12]}")
     goal: str
     workspace_root: str
@@ -168,11 +181,13 @@ class ProjectState(BaseModel):
     execution_order: list[str] = Field(default_factory=list)
     current_node_id: str | None = None
 
-    # Replan, amendment, escalation & cost metadata
+    # Debate, replan, amendment, librarian, escalation & cost metadata
+    debate_history: list[DebateRoundRecord] = Field(default_factory=list)
     replan_count: int = 0
     max_replans: int = 2
     replan_history: list[ReplanRecord] = Field(default_factory=list)
     amendment_requests: list[ContractAmendmentRequest] = Field(default_factory=list)
+    librarian_summary: str | None = None
     escalation_summary: str | None = None
     cost_summary: dict[str, Any] = Field(default_factory=dict)
 

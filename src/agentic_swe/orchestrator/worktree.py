@@ -1,0 +1,149 @@
+"""Isolated git worktree manager for conflict-free parallel DAG execution (Phase 3)."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+from agentic_swe.tools.scrubber import build_safe_shell_env
+
+
+def _safe_slug(raw: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("_")[:48] or "node"
+
+
+class WorktreeHandle(BaseModel):
+    """Metadata describing an active isolated git worktree."""
+
+    node_id: str
+    branch_name: str
+    worktree_path: str
+    base_sha: str
+
+
+class MergeResult(BaseModel):
+    """Outcome of merging a worktree branch back into the main repository."""
+
+    ok: bool
+    branch_name: str
+    merged_sha: str | None = None
+    conflict: bool = False
+    conflict_files: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
+class WorktreeManager:
+    """Manages creation, merging, conflict rollback, and Windows-safe cleanup of git worktrees."""
+
+    def __init__(
+        self,
+        repo_root: str | Path,
+        *,
+        worktrees_root: str | Path,
+    ) -> None:
+        self.repo_root = Path(repo_root).resolve()
+        self.worktrees_root = Path(worktrees_root).resolve()
+
+    def _run_git(
+        self, args: list[str], *, cwd: Path | None = None, timeout_sec: float = 45.0
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(cwd or self.repo_root),
+            env=build_safe_shell_env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            check=False,
+        )
+
+    def create_worktree(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        base_sha: str,
+    ) -> WorktreeHandle:
+        """Create an isolated branch + git worktree checked out at `base_sha`."""
+        safe_run = _safe_slug(run_id)
+        safe_node = _safe_slug(node_id)
+        branch = f"agentic-swe/{safe_run}/{safe_node}"
+        wt_path = (self.worktrees_root / f"{safe_run}_{safe_node}").resolve()
+
+        self.worktrees_root.mkdir(parents=True, exist_ok=True)
+        if wt_path.exists():
+            self._run_git(["worktree", "remove", "--force", str(wt_path)])
+            shutil.rmtree(wt_path, ignore_errors=True)
+            self._run_git(["worktree", "prune"])
+
+        proc = self._run_git(["worktree", "add", "-B", branch, str(wt_path), base_sha])
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Failed to create git worktree for '{node_id}': {proc.stderr.strip()}"
+            )
+
+        return WorktreeHandle(
+            node_id=node_id,
+            branch_name=branch,
+            worktree_path=str(wt_path),
+            base_sha=base_sha,
+        )
+
+    def merge_branch(
+        self,
+        branch_name: str,
+        *,
+        message: str,
+    ) -> MergeResult:
+        """Merge a verified node branch into the main repository; abort cleanly on conflict."""
+        proc = self._run_git(
+            [
+                "-c",
+                "user.name=AgenticSWE",
+                "-c",
+                "user.email=agent@local",
+                "merge",
+                "--no-ff",
+                "-m",
+                message,
+                branch_name,
+            ]
+        )
+        if proc.returncode != 0:
+            unmerged = self._run_git(["diff", "--name-only", "--diff-filter=U"])
+            conflict_files = [
+                ln.strip() for ln in unmerged.stdout.splitlines() if ln.strip()
+            ]
+            # Always abort a dirty merge so main workspace stays completely clean
+            self._run_git(["merge", "--abort"])
+            return MergeResult(
+                ok=False,
+                branch_name=branch_name,
+                conflict=bool(conflict_files) or "CONFLICT" in (proc.stdout + proc.stderr),
+                conflict_files=conflict_files,
+                error=(proc.stderr.strip() or proc.stdout.strip() or "git merge failed"),
+            )
+
+        head_proc = self._run_git(["rev-parse", "HEAD"])
+        sha = head_proc.stdout.strip() if head_proc.returncode == 0 else None
+        return MergeResult(
+            ok=True,
+            branch_name=branch_name,
+            merged_sha=sha,
+        )
+
+    def remove_worktree(self, handle: WorktreeHandle, *, delete_branch: bool = True) -> None:
+        """Force-remove a git worktree directory and prune its branch metadata."""
+        wt_path = Path(handle.worktree_path)
+        self._run_git(["worktree", "remove", "--force", str(wt_path)])
+        if wt_path.exists():
+            shutil.rmtree(wt_path, ignore_errors=True)
+        self._run_git(["worktree", "prune"])
+        if delete_branch:
+            self._run_git(["branch", "-D", handle.branch_name])

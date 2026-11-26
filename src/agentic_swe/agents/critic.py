@@ -1,0 +1,210 @@
+"""Read-only Red-Team CriticAgent for fact-checked plan review and amendment arbitration.
+
+Implements ARCHITECTURE_v2.md §2.2 Decision Defense Line #3:
+- Uses strictly read-only repository tools (`read_file`, `list_dir`, `ripgrep_search`)
+  to verify claims against real source files (never invents issues without evidence).
+- Classifies findings into `Blocker / Major / Minor`; ONLY `Blocker` findings reject a plan.
+- Arbitrates Coder's `ContractAmendmentRequest` against real contract & test code.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from agentic_swe.agents.architect import ArchitectPlan
+from agentic_swe.agents.base_agent import AgentRunResult, BaseAgent, SteeringSignal
+from agentic_swe.core.llm_router import LLMRouter
+from agentic_swe.core.state import ContractAmendmentRequest, TaskNode
+from agentic_swe.tools.executor import BaseExecutor
+
+CriticSeverity = Literal["Blocker", "Major", "Minor"]
+
+CRITIC_SYSTEM_PROMPT = """\
+You are the Red-Team Critic Agent in a multi-agent software engineering system.
+You have READ-ONLY access to the repository (no writes, no shell execution).
+
+Your job when reviewing an Architect plan:
+1. Fact-check assumptions against the real codebase using `read_file`, `list_dir`, and `ripgrep_search`.
+2. Classify every concrete finding by severity:
+   - `Blocker`: Fatal architectural flaw, broken contract, impossible dependency, wrong existing symbol signature,
+     or security/boundary defect that MUST be fixed before coding starts.
+   - `Major`: Important edge case or design smell worth noting for Coder/Tester, but NOT blocking execution.
+   - `Minor`: Style or optimization suggestion.
+3. Set `approved: false` ONLY if there is at least one verified `Blocker` finding.
+4. Every finding MUST include `verified_evidence` citing what you actually checked in the repo or plan.
+5. Return ONLY a valid JSON object matching `CriticReview`.
+
+When arbitrating a `ContractAmendmentRequest`:
+- Inspect both the implementation and the locked test file with read tools.
+- Return `approved` ONLY if the locked test genuinely contradicts the specification or has a real bug;
+  return `rejected` if Coder is trying to weaken a valid assertion; return `escalate_human` if ambiguous.
+- Return ONLY a valid JSON object matching `CriticAmendmentVerdict`.
+"""
+
+
+class CriticFinding(BaseModel):
+    """Single fact-checked issue raised by CriticAgent."""
+
+    severity: CriticSeverity
+    node_id: str | None = None
+    location: str = ""
+    claim: str = Field(..., min_length=1)
+    verified_evidence: str = ""
+    recommendation: str = ""
+
+
+class CriticReview(BaseModel):
+    """Structured review emitted by CriticAgent during Architect vs Critic debate."""
+
+    approved: bool
+    summary: str = Field(..., min_length=1)
+    findings: list[CriticFinding] = Field(default_factory=list)
+
+    @property
+    def blockers(self) -> list[CriticFinding]:
+        return [f for f in self.findings if f.severity == "Blocker"]
+
+    @property
+    def has_blockers(self) -> bool:
+        return len(self.blockers) > 0
+
+
+class CriticAmendmentVerdict(BaseModel):
+    """Structured arbitration verdict for a Coder ContractAmendmentRequest."""
+
+    decision: Literal["approved", "rejected", "escalate_human"]
+    reason: str = Field(..., min_length=1)
+    verified_evidence: str = ""
+    note: str = ""
+
+
+def build_critic_review_prompt(
+    *,
+    goal: str,
+    plan: ArchitectPlan,
+    repo_map: str = "",
+    debate_round: int = 1,
+    prior_findings: list[CriticFinding] | None = None,
+) -> str:
+    sections: list[str] = [
+        f"# Red-Team Plan Review (Debate Round {debate_round})",
+        f"## Engineering Goal\n{goal.strip()}",
+        f"## Proposed ArchitectPlan\n```json\n{plan.model_dump_json(indent=2)}\n```",
+    ]
+    if repo_map:
+        sections.append(f"## Global Repo Map\n```\n{repo_map.strip()}\n```")
+    if prior_findings:
+        prev_lines = [
+            f"- [{f.severity}] ({f.node_id or 'global'}) {f.claim} -> {f.recommendation}"
+            for f in prior_findings
+        ]
+        sections.append(
+            "## Prior Debate Round Findings (verify whether addressed)\n" + "\n".join(prev_lines)
+        )
+    sections.append(
+        "## Output Requirement\n"
+        "Verify key facts using read tools as needed, then return ONLY valid JSON matching `CriticReview`."
+    )
+    return "\n\n".join(sections)
+
+
+def build_critic_arbitration_prompt(
+    *,
+    request: ContractAmendmentRequest,
+    node: TaskNode,
+    git_diff: str = "",
+) -> str:
+    sections: list[str] = [
+        f"# Contract Amendment Arbitration (`{request.request_id}`)",
+        f"## Task Node: `{node.id}` — {node.title}\n{node.description}",
+        "## Acceptance Criteria\n"
+        + ("\n".join(f"- {ac}" for ac in node.acceptance_criteria) or "- (none)"),
+        (
+            f"## Coder's Amendment Request\n"
+            f"- Target Test Files: {request.target_test_files}\n"
+            f"- Reason: {request.reason}\n"
+            f"- Proposed Change: {request.proposed_change}"
+        ),
+    ]
+    if git_diff:
+        sections.append(f"## Current Src Git Diff\n```diff\n{git_diff[:8_000]}\n```")
+    sections.append(
+        "## Output Requirement\n"
+        "Use `read_file` to inspect the target test file(s) and implementation, then return ONLY "
+        "valid JSON matching `CriticAmendmentVerdict`."
+    )
+    return "\n\n".join(sections)
+
+
+class CriticAgent:
+    """Thin role wrapper around BaseAgent for read-only red-team fact checking & arbitration."""
+
+    def __init__(
+        self,
+        *,
+        router: LLMRouter,
+        executor: BaseExecutor,
+        max_steps: int = 12,
+        system_prompt: str = CRITIC_SYSTEM_PROMPT,
+        model_override: str | None = None,
+    ) -> None:
+        self._agent = BaseAgent(
+            role="critic",
+            system_prompt=system_prompt,
+            router=router,
+            executor=executor,
+            max_steps=max_steps,
+            audit_after_shell=False,
+            model_override=model_override,
+        )
+
+    def review_plan(
+        self,
+        *,
+        goal: str,
+        plan: ArchitectPlan,
+        repo_map: str = "",
+        debate_round: int = 1,
+        prior_findings: list[CriticFinding] | None = None,
+        max_validation_retries: int = 2,
+        steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+    ) -> AgentRunResult[CriticReview]:
+        prompt = build_critic_review_prompt(
+            goal=goal,
+            plan=plan,
+            repo_map=repo_map,
+            debate_round=debate_round,
+            prior_findings=prior_findings,
+        )
+        return self._agent.run(
+            prompt,
+            node_id=f"critic_review_r{debate_round}",
+            output_model=CriticReview,
+            max_validation_retries=max_validation_retries,
+            steering_callback=steering_callback,
+        )
+
+    def arbitrate_amendment(
+        self,
+        *,
+        request: ContractAmendmentRequest,
+        node: TaskNode,
+        git_diff: str = "",
+        max_validation_retries: int = 2,
+        steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+    ) -> AgentRunResult[CriticAmendmentVerdict]:
+        prompt = build_critic_arbitration_prompt(
+            request=request,
+            node=node,
+            git_diff=git_diff,
+        )
+        return self._agent.run(
+            prompt,
+            node_id=f"critic_arbitrate_{node.id}",
+            output_model=CriticAmendmentVerdict,
+            max_validation_retries=max_validation_retries,
+            steering_callback=steering_callback,
+        )

@@ -1,5 +1,6 @@
-"""Local visualization dashboard for model billing, balance calibration, and cost telemetry."""
+"""Local visualization Cockpit & Billing Dashboard server package."""
 
+from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.dashboard.server import (
     DashboardApp,
     DashboardResponse,
@@ -8,6 +9,7 @@ from agentic_swe.dashboard.server import (
 )
 
 __all__ = [
+    "CockpitRuntime",
     "DashboardApp",
     "DashboardResponse",
     "DashboardServer",

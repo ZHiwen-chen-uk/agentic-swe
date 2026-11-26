@@ -79,9 +79,11 @@ def build_architect_task_prompt(
     *,
     goal: str,
     repo_overview: str = "",
+    repo_map: str = "",
     wiki_index: list[str] | None = None,
     completed_nodes: list[TaskNode] | None = None,
     replan_feedback: str = "",
+    critic_feedback: str = "",
     validation_errors: list[str] | None = None,
 ) -> str:
     """Build Layer 2 (Task Snapshot) prompt for Architect without mutating Static Prefix."""
@@ -89,6 +91,9 @@ def build_architect_task_prompt(
 
     if repo_overview:
         sections.append(f"## Repository Overview\n```\n{repo_overview.strip()}\n```")
+
+    if repo_map:
+        sections.append(f"## Global AST Repo Map\n```\n{repo_map.strip()}\n```")
 
     if wiki_index:
         sections.append(
@@ -108,6 +113,9 @@ def build_architect_task_prompt(
 
     if replan_feedback:
         sections.append(f"## REPLAN Context (Previous Attempt Tripped Circuit Breaker)\n{replan_feedback.strip()}")
+
+    if critic_feedback:
+        sections.append(f"## Red-Team Critic Blocker Findings (MUST ADDRESS)\n{critic_feedback.strip()}")
 
     if validation_errors:
         sections.append(
@@ -150,9 +158,11 @@ class ArchitectAgent:
         *,
         goal: str,
         repo_overview: str = "",
+        repo_map: str = "",
         wiki_index: list[str] | None = None,
         completed_nodes: list[TaskNode] | None = None,
         replan_feedback: str = "",
+        critic_feedback: str = "",
         validation_errors: list[str] | None = None,
         max_validation_retries: int = 2,
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
@@ -160,9 +170,11 @@ class ArchitectAgent:
         prompt = build_architect_task_prompt(
             goal=goal,
             repo_overview=repo_overview,
+            repo_map=repo_map,
             wiki_index=wiki_index,
             completed_nodes=completed_nodes,
             replan_feedback=replan_feedback,
+            critic_feedback=critic_feedback,
             validation_errors=validation_errors,
         )
         return self._agent.run(

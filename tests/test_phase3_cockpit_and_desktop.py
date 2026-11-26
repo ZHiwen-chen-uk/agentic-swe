@@ -1,0 +1,258 @@
+"""Tests for SteeringController, Phase 3 CockpitRuntime APIs, and Windows desktop launcher."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+
+from agentic_swe.config import AppConfig, ModelConfig
+from agentic_swe.core.billing import BillingCalibrationStore, BillingService
+from agentic_swe.core.cost_tracker import CostTracker
+from agentic_swe.core.llm_router import BaseLLMAdapter, LLMRequest, LLMResponse, LLMRouter, ToolCall
+from agentic_swe.core.steering import SteeringController
+from agentic_swe.dashboard.run_manager import CockpitRuntime
+from agentic_swe.dashboard.server import DashboardApp, DashboardServer
+from agentic_swe.desktop import find_windows_app_browser, launch_desktop_window
+from agentic_swe.knowledge.wiki_manager import WikiManager
+
+
+def test_steering_controller_pause_resume_hint_and_abort() -> None:
+    ctrl = SteeringController(block_on_pause=True)
+    ctrl.inject_hint("Use strict types")
+    sig1 = ctrl.poll(1)
+    assert sig1.action == "inject_hint"
+    assert sig1.hint == "Use strict types"
+
+    # Pause blocks polling thread until resumed
+    ctrl.pause()
+    unblocked = threading.Event()
+
+    def _worker() -> None:
+        sig = ctrl.poll(2)
+        if sig.action == "continue":
+            unblocked.set()
+
+    t = threading.Thread(target=_worker)
+    t.start()
+    time.sleep(0.15)
+    assert not unblocked.is_set()
+    ctrl.resume()
+    t.join(timeout=2.0)
+    assert unblocked.is_set()
+
+    # Abort triggers immediate abort signal
+    ctrl.abort("Stop now")
+    sig_abort = ctrl.poll(3)
+    assert sig_abort.action == "abort"
+    assert sig_abort.hint == "Stop now"
+
+
+class _CockpitMockAdapter(BaseLLMAdapter):
+    def __init__(self) -> None:
+        self._step: dict[str, int] = {}
+
+    def complete(
+        self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+    ) -> LLMResponse:
+        key = model.alias
+        self._step[key] = self._step.get(key, 0) + 1
+        step = self._step[key]
+        if key == "gemini-2.5-pro":  # architect
+            return LLMResponse(
+                content=json.dumps(
+                    {
+                        "summary": "Single node demo",
+                        "nodes": [
+                            {
+                                "id": "n_hi",
+                                "title": "Say hi",
+                                "description": "Create src/hi.py",
+                                "target_files": ["src/hi.py"],
+                                "test_files": ["tests/test_hi.py"],
+                            }
+                        ],
+                    }
+                )
+            )
+        if key == "claude-sonnet":  # coder
+            if step == 1:
+                return LLMResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="c1",
+                            name="create_file",
+                            arguments={"path": "src/hi.py", "content": "def hi() -> str:\n    return 'hi'\n"},
+                        )
+                    ]
+                )
+            return LLMResponse(content=json.dumps({"summary": "Done"}))
+        if key == "gemini-2.5-flash":  # tester
+            if step == 1:
+                return LLMResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="t1",
+                            name="create_file",
+                            arguments={
+                                "path": "tests/test_hi.py",
+                                "content": "from hi import hi\n\ndef test_hi():\n    assert hi() == 'hi'\n",
+                            },
+                        )
+                    ]
+                )
+            return LLMResponse(content=json.dumps({"passed": True, "summary": "hi passed"}))
+        return LLMResponse(content=json.dumps({"approved": True, "summary": "ok", "findings": []}))
+
+
+def test_cockpit_runtime_live_run_approval_steering_and_knowledge_api(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    cfg = AppConfig.load(project_root=project_root)
+    # Redirect runtime paths into tmp_path so tests never pollute real workspace
+    cfg.paths.workspace_root = tmp_path / "ws_runtime"
+    cfg.paths.log_dir = tmp_path / "ws_runtime" / "logs"
+    cfg.paths.rag_dir = tmp_path / "ws_runtime" / "rag"
+    cfg.paths.global_wiki_dir = tmp_path / "ws_runtime" / "global_wiki"
+    cfg.paths.ensure_dirs()
+
+    target_repo = tmp_path / "demo_repo"
+    target_repo.mkdir()
+    (target_repo / "src").mkdir()
+    (target_repo / "tests").mkdir()
+
+    wm = WikiManager(
+        project_wiki_dir=cfg.paths.workspace_root / "project_wiki",
+        global_wiki_dir=cfg.paths.global_wiki_dir,
+    )
+    prop = wm.propose_preference(
+        category="style", rule="Prefer concise docstrings", evidence="test", source_run_id="r0"
+    )
+
+    store = BillingCalibrationStore(cfg.paths.workspace_root / "billing_baselines.json")
+    billing = BillingService(cfg.registry, calibration_store=store, scan_roots=[cfg.paths.workspace_root])
+
+    adapter = _CockpitMockAdapter()
+
+    def _router_factory(app_cfg: AppConfig, tracker: CostTracker) -> LLMRouter:
+        return LLMRouter(
+            registry=app_cfg.registry,
+            cost_tracker=tracker,
+            adapters={"gemini": adapter, "anthropic": adapter, "openai": adapter},
+        )
+
+    runtime = CockpitRuntime(
+        app_config=cfg,
+        billing_service=billing,
+        wiki_manager=wm,
+        router_factory=_router_factory,
+    )
+    app = DashboardApp(billing, runtime=runtime)
+
+    # 1. Start live pipeline with require_approval=True (disabling critic for focused approval test)
+    r_start = app.handle(
+        "POST",
+        "/api/runs/start",
+        json.dumps(
+            {
+                "goal": "Create hi()",
+                "workspace_root": str(target_repo),
+                "enable_parallel": False,
+                "enable_critic": False,
+                "require_approval": True,
+                "enable_librarian": False,
+            }
+        ).encode("utf-8"),
+    )
+    assert r_start.status == 200
+    assert r_start.json()["ok"] is True
+
+    # 2. Wait until Cockpit pauses at live plan approval gate
+    deadline = time.time() + 10.0
+    waiting = False
+    while time.time() < deadline:
+        st = app.handle("GET", "/api/cockpit/status").json()
+        if st["steering"]["waiting_plan_approval"]:
+            waiting = True
+            break
+        time.sleep(0.05)
+    assert waiting is True
+
+    # 3. Inject live hint & approve plan via Cockpit API
+    r_hint = app.handle(
+        "POST",
+        "/api/steering",
+        json.dumps({"action": "inject_hint", "hint": "Keep it clean"}).encode("utf-8"),
+    )
+    assert r_hint.status == 200
+
+    r_app = app.handle(
+        "POST",
+        "/api/approvals/plan",
+        json.dumps({"decision": "approved", "note": "Ship it"}).encode("utf-8"),
+    )
+    assert r_app.status == 200
+
+    # 4. Wait until run finishes cleanly
+    deadline = time.time() + 20.0
+    final_status = None
+    while time.time() < deadline:
+        st = app.handle("GET", "/api/cockpit/status").json()
+        if not st["running"] and st["state"] is not None:
+            final_status = st["state"]["status"]
+            break
+        time.sleep(0.1)
+    assert final_status == "completed"
+    assert (target_repo / "src" / "hi.py").is_file()
+
+    # 5. Knowledge snapshot & human preference proposal approval API
+    r_know = app.handle("GET", f"/api/knowledge/snapshot?workspace={target_repo}")
+    assert r_know.status == 200
+    know = r_know.json()
+    assert "src/hi.py" in know["repo_map"]["included_files"]
+    assert len(know["wiki"]["pending_proposals"]) == 1
+
+    r_pref = app.handle(
+        "POST",
+        "/api/knowledge/preferences/resolve",
+        json.dumps({"proposal_id": prop.proposal_id, "approved": True}).encode("utf-8"),
+    )
+    assert r_pref.status == 200
+    assert "Prefer concise docstrings" in wm.read_user_preferences()
+
+
+def test_desktop_window_launcher_edge_app_mode(tmp_path: Path, monkeypatch) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    cfg = AppConfig.load(project_root=project_root)
+    store = BillingCalibrationStore(tmp_path / "billing_baselines.json")
+    billing = BillingService(cfg.registry, calibration_store=store, scan_roots=[tmp_path])
+    srv = DashboardServer(billing, host="127.0.0.1", port=0)
+
+    fake_edge = tmp_path / "msedge.exe"
+    fake_edge.write_bytes(b"")
+    launched_cmds: list[list[str]] = []
+
+    class _DummyProc:
+        def wait(self) -> int:
+            return 0
+
+    monkeypatch.setattr("agentic_swe.desktop.find_windows_app_browser", lambda: fake_edge)
+    monkeypatch.setattr(
+        "agentic_swe.desktop.subprocess.Popen",
+        lambda cmd: (launched_cmds.append(cmd), _DummyProc())[1],
+    )
+
+    mode = launch_desktop_window(
+        srv,
+        width=1280,
+        height=800,
+        profile_dir=tmp_path / "profile",
+        prefer_pywebview=False,
+    )
+    assert mode == "app_window:msedge.exe"
+    assert len(launched_cmds) == 1
+    assert any(arg.startswith("--app=http://127.0.0.1:") for arg in launched_cmds[0])
+    assert "--window-size=1280,800" in launched_cmds[0]
+
+    # Smoke-check real Windows Edge/Chrome discovery helper does not crash
+    _ = find_windows_app_browser()

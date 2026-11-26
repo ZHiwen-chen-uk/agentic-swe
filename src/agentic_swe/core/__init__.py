@@ -40,6 +40,7 @@ from agentic_swe.core.state import (
     CheckpointRecord,
     ContextRefs,
     ContractAmendmentRequest,
+    DebateRoundRecord,
     FileSliceRef,
     InterfaceContract,
     NodeFailureRecord,
@@ -47,6 +48,7 @@ from agentic_swe.core.state import (
     ReplanRecord,
     TaskNode,
 )
+from agentic_swe.core.steering import SteeringController
 
 __all__ = [
     "AccountBillingSummary",
@@ -65,6 +67,7 @@ __all__ = [
     "CostRecord",
     "CostTracker",
     "DailySpendPoint",
+    "DebateRoundRecord",
     "ErrorFingerprint",
     "EventBus",
     "EventType",
@@ -85,6 +88,7 @@ __all__ = [
     "ReplanRecord",
     "RetryableLLMError",
     "RoleUsageSummary",
+    "SteeringController",
     "TaskNode",
     "TokenUsage",
     "ToolCall",

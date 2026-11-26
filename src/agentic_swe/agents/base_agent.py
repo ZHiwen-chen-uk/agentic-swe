@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from agentic_swe.core.cost_tracker import BudgetExceededError
 from agentic_swe.core.llm_router import LLMMessage, LLMRequest, LLMRouter
+from agentic_swe.core.steering import SteeringSignal
 from agentic_swe.tools.executor import BaseExecutor
 
 T = TypeVar("T", bound=BaseModel)
@@ -23,13 +24,6 @@ AgentStatus = Literal[
     "paused",
     "aborted",
 ]
-
-
-class SteeringSignal(BaseModel):
-    """Real-time human-in-the-loop control signal (compatible with Phase 3 WebSocket UI)."""
-
-    action: Literal["continue", "inject_hint", "pause", "abort"] = "continue"
-    hint: str | None = None
 
 
 class ToolTrace(BaseModel):
