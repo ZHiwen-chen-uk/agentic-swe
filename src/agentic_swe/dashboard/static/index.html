@@ -314,11 +314,15 @@
       border-radius: 10px;
       overflow: hidden;
     }
+    .pixel-canvas-scroll {
+      max-height: 360px;
+      overflow-y: auto;
+      background: #1a110c;
+    }
     #pixelOfficeCanvas {
       display: block;
       width: 100%;
       height: auto;
-      aspect-ratio: 360 / 268;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
       cursor: pointer;
@@ -413,31 +417,6 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    /* Role Assignment Matrix Modal Styles */
-    .modal.wide { width: min(640px, 95vw); max-height: 90vh; overflow-y: auto; }
-    .role-matrix-row {
-      display: grid;
-      grid-template-columns: 1.25fr 1.15fr 1fr;
-      gap: 10px;
-      align-items: center;
-      padding: 10px 11px;
-      border-radius: 10px;
-      background: #0e1422;
-      border: 1px solid var(--border);
-      margin-bottom: 8px;
-    }
-    .role-matrix-row.critic-row { border-color: rgba(239,68,68,0.4); }
-    .role-badge-mini {
-      display: inline-block;
-      padding: 1px 6px;
-      border-radius: 999px;
-      font-size: 9px;
-      font-weight: 700;
-      margin-left: 4px;
-      background: rgba(91,140,255,0.16);
-      color: #9ec0ff;
-    }
-    .role-badge-mini.cubicle { background: rgba(245,158,11,0.16); color: #fde68a; }
     .preset-chips {
       display: flex;
       flex-wrap: wrap;
@@ -532,9 +511,9 @@
       to { stroke-dashoffset: 0; }
     }
 
-    .tier-exec { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .tier-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
-    .tier-support { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .tier-exec { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; }
+    .tier-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 7px; }
+    .tier-support { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; }
 
     .desk-card {
       position: relative;
@@ -913,20 +892,21 @@
         <div class="stage-head">
           <h2>🌾 像素工作室</h2>
           <div class="stage-actions">
-            <button class="mini-btn active" id="openAssignRolesBtn" title="批量为各职能岗位分配不同厂商模型">🎛 分配职能</button>
-            <button class="mini-btn" id="demoSimBtn" title="模拟红队辩论、开发闭环及按需小隔间弹出动画">▶ 演示</button>
-            <button class="mini-btn" id="toggleStageModeBtn" title="切换星露谷像素风 / 卡片模式">像素</button>
-            <button class="mini-btn" id="openAddAiBtn" title="接入更多厂商模型 (Opus / o3 / DeepSeek / Ollama)">＋ AI</button>
+            <button class="mini-btn" id="demoSimBtn" title="模拟红队辩论、多 Coder 并行及按需小隔间弹出动画">▶ 演示</button>
+            <button class="mini-btn active" id="toggleStageModeBtn" title="切换星露谷像素风 / 卡片模式">像素</button>
+            <button class="mini-btn" id="openAddAiBtn" title="新增复数并行工位或接入更多厂商模型">＋ AI</button>
           </div>
         </div>
 
-        <!-- Default Active: Clean 4-Seat Core Hi-Bit Studio Canvas (360x268) + On-Demand Pop-up Cubicles -->
+        <!-- Default Active: Auto-Expanding Hi-Bit Stardew Studio Canvas + On-Demand Pop-up Cubicles -->
         <div id="pixelStageContainer">
           <div class="pixel-stage-wrap">
-            <canvas id="pixelOfficeCanvas" width="360" height="268"></canvas>
+            <div class="pixel-canvas-scroll">
+              <canvas id="pixelOfficeCanvas" width="360" height="268"></canvas>
+            </div>
             <div class="pixel-hud-bar">
               <span class="pixel-hud-speech" id="pixelHudSpeech">🏡 工作室就绪 · 二楼：方案决策 ⚔ 红队反方</span>
-              <span class="pixel-hud-hint">点工位/分配职能</span>
+              <span class="pixel-hud-hint">点击工位换座</span>
             </div>
           </div>
 
@@ -1027,28 +1007,52 @@
 
   <!-- ==================== MODAL 2: ADD / ASSIGN EXTENSIBLE AI SLOT ==================== -->
   <div class="modal-backdrop" id="aiModal">
-    <div class="modal">
-      <h3 id="aiModalTitle">＋ 接入新 AI 模型 / 分配工位</h3>
-      <p class="hint">支持无缝接入 DeepSeek、OpenRouter、Ollama、vLLM、Kimi、GLM 或自定义 OpenAI 兼容端点，并即时挂载到右侧工位动画与左下角计费轮盘。</p>
+    <div class="modal" style="max-height:90vh;overflow-y:auto;">
+      <h3 id="aiModalTitle">＋ 新增并行工位 / 接入新模型</h3>
+      <p class="hint">点击画布任意工位即可直接切换模型；点击「＋ AI」可快速增配复数个并行工位（如 Coder #2、Coder #3）或接入新厂商端点，像素工作室将自动拓展楼层展示。</p>
       <div class="modal-error" id="aiModalError"></div>
 
       <div id="assignExistingSection" style="display:none;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--border);">
         <div class="form-row">
-          <label for="assignModelSelect">快速切换当前工位模型</label>
+          <label for="assignModelSelect">快速切换当前工位模型（按厂商分组）</label>
           <select id="assignModelSelect"></select>
         </div>
-        <button type="button" class="primary" id="confirmAssignBtn" style="width:100%;justify-content:center;">确认换座</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="primary" id="confirmAssignBtn" style="flex:1;justify-content:center;">确认换座</button>
+          <button type="button" class="danger" id="removeSeatBtn" style="display:none;">🗑 移除复数工位</button>
+        </div>
+      </div>
+
+      <div id="quickAddSeatSection" style="display:none;margin-bottom:14px;padding:10px 11px;border-radius:10px;background:#0e1524;border:1px solid #2b3f63;">
+        <div style="font-size:12px;font-weight:700;margin-bottom:8px;color:#dbeafe;">⚡ 从已有模型快速追加复数并行工位</div>
+        <div class="form-grid-2">
+          <div class="form-row" style="margin-bottom:8px;">
+            <label for="addSeatRoleSelect">追加到哪个职能池</label>
+            <select id="addSeatRoleSelect">
+              <option value="coder">核心开发 (coder · 并行 Worktree)</option>
+              <option value="tester">质量测试 (tester · 并行锁测)</option>
+              <option value="architect">方案决策官 (architect)</option>
+              <option value="critic">红队反方 · 异议官 (critic)</option>
+              <option value="librarian">记忆蒸馏 (librarian · 小隔间)</option>
+            </select>
+          </div>
+          <div class="form-row" style="margin-bottom:8px;">
+            <label for="addSeatModelSelect">分配给哪个模型</label>
+            <select id="addSeatModelSelect"></select>
+          </div>
+        </div>
+        <button type="button" class="primary" id="confirmAddSeatBtn" style="width:100%;justify-content:center;">＋ 立即追加并行工位（自动拓展画布）</button>
       </div>
 
       <form id="registerAiForm">
         <div class="form-row">
-          <label>一键填入主流厂商预设（可继续自定义）</label>
+          <label>或接入新厂商模型 · 一键填入预设（可继续自定义）</label>
           <div class="preset-chips" id="modelPresetChips"></div>
         </div>
         <div class="form-grid-2">
           <div class="form-row">
             <label for="regAlias">模型别名 *</label>
-            <input type="text" id="regAlias" required placeholder="例如 deepseek-r1" />
+            <input type="text" id="regAlias" required placeholder="例如 deepseek-v3" />
           </div>
           <div class="form-row">
             <label for="regProvider">Provider 协议 *</label>
@@ -1062,7 +1066,7 @@
         </div>
         <div class="form-row">
           <label for="regModelId">真实 Model ID *</label>
-          <input type="text" id="regModelId" required placeholder="例如 deepseek-reasoner / qwen2.5-coder:32b" />
+          <input type="text" id="regModelId" required placeholder="例如 deepseek-chat / qwen3-coder:30b" />
         </div>
         <div class="form-grid-2">
           <div class="form-row">
@@ -1079,29 +1083,31 @@
             <label for="regAssignRole">分配职能工位 (可选)</label>
             <select id="regAssignRole">
               <option value="">作为按需小隔间挂载</option>
-              <option value="architect">方案决策官 (architect)</option>
-              <option value="critic">红队反方 · 提反对意见 (critic)</option>
               <option value="coder">核心开发 (coder)</option>
               <option value="tester">质量测试 (tester)</option>
+              <option value="architect">方案决策官 (architect)</option>
+              <option value="critic">红队反方 · 提反对意见 (critic)</option>
               <option value="librarian">记忆蒸馏 (librarian)</option>
             </select>
           </div>
           <div class="form-row">
             <label for="regStationTitle">工位显示名称</label>
-            <input type="text" id="regStationTitle" placeholder="例如 DeepSeek 推理席" />
+            <input type="text" id="regStationTitle" placeholder="例如 DeepSeek 开发席" />
           </div>
         </div>
-        <div class="form-grid-2">
-          <div class="form-row">
-            <label for="regBillingUrl">官方计费页链接 (可选)</label>
-            <input type="url" id="regBillingUrl" placeholder="https://platform.deepseek.com/usage" />
-          </div>
-          <div class="form-row" style="justify-content:flex-end;display:flex;flex-direction:column;">
-            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--text);">
-              <input type="checkbox" id="regPersistYaml" checked style="width:auto;" />
-              同步写入 models.yaml
-            </label>
-          </div>
+        <div class="form-row">
+          <label for="regBillingUrl">官方计费页链接 (可选)</label>
+          <input type="url" id="regBillingUrl" placeholder="https://platform.deepseek.com/usage" />
+        </div>
+        <div class="form-grid-2" style="margin-bottom:4px;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:11px;color:var(--text);">
+            <input type="checkbox" id="regAppendSeat" checked style="width:auto;" />
+            追加为复数并行工位（不顶替原席）
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:11px;color:var(--text);">
+            <input type="checkbox" id="regPersistYaml" checked style="width:auto;" />
+            同步写入 models.yaml
+          </label>
         </div>
         <div class="modal-footer">
           <span></span>
@@ -1111,32 +1117,6 @@
           </div>
         </div>
       </form>
-    </div>
-  </div>
-
-  <!-- ==================== MODAL 4: ROLE ASSIGNMENT MATRIX (分配职能) ==================== -->
-  <div class="modal-backdrop" id="assignRolesModal">
-    <div class="modal wide">
-      <h3>🎛 分配 AI 职能与多厂商模型路由</h3>
-      <p class="hint">
-        自由将不同厂商的模型分配给各个核心与辅助岗位（支持独立设置<strong>主模型</strong>与<strong>降级备选模型</strong>）。勾选持久化后会自动写回 <code>models.yaml</code>，下次启动自动生效。
-      </p>
-      <div class="modal-error" id="assignRolesError"></div>
-      <div id="roleMatrixBody"></div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;padding:8px 10px;border-radius:8px;background:#0d1421;border:1px solid var(--border);">
-        <label style="display:flex;align-items:center;gap:7px;font-size:12px;cursor:pointer;">
-          <input type="checkbox" id="batchPersistYaml" checked style="width:auto;" />
-          <span>同步写入 <code id="yamlPathPreview">models.yaml</code> 持久化</span>
-        </label>
-        <button type="button" id="matrixAddModelBtn" class="mini-btn" style="padding:5px 10px;">＋ 新增其他厂商模型 (Opus / o3 / DeepSeek / Ollama...)</button>
-      </div>
-      <div class="modal-footer">
-        <span style="font-size:11px;color:var(--muted);" id="assignRolesSavedMsg"></span>
-        <div style="display:flex;gap:8px;">
-          <button type="button" id="cancelAssignRolesBtn">关闭</button>
-          <button type="button" class="primary" id="saveAssignRolesBtn">保存并应用全部职能</button>
-        </div>
-      </div>
     </div>
   </div>
 
@@ -1171,6 +1151,7 @@
     let demoTimer = null;
     let demoStepIdx = 0;
     let editingRole = null;
+    let editingStationId = null;
 
     const BRAND_COLORS = {
       claude: "#e07a5f",
@@ -1362,7 +1343,7 @@
       openQuickCalibrateModal();
     });
 
-    // === Clean 4-Seat Core Stardew Studio (360x268) + On-Demand Pop-up Cubicles ===
+    // === Auto-Expanding Multi-Seat Stardew Studio + On-Demand Pop-up Cubicles ===
     let stageViewMode = "pixel"; // "pixel" | "card"
     let pixelFrame = 0;
     let hoveredSlotId = null;
@@ -1371,44 +1352,161 @@
     let manualOpenCubicles = new Set(); // auxiliary roles manually peeked by user
 
     const PX_W = 360;
-    const PX_H = 268;
+    let PX_H = 268;
+    let dynamicLayout = {
+      slots: [],
+      execRows: 1,
+      engRows: 1,
+      balconyBottom: 124,
+      railingY: 128,
+      engStartY: 156,
+      totalH: 268,
+    };
 
-    const PIXEL_SLOTS = [
-      // 2nd Floor Executive Council: Architect (Decision Maker) ⚔ Critic (Red-Team Opposition)
-      { id: "exec_arch", role: "architect", x: 108, y: 100, w: 90, h: 52, tier: "executive", label: "方案决策" },
-      { id: "exec_crit", role: "critic", x: 252, y: 100, w: 90, h: 52, tier: "executive", label: "红队反方" },
-      // 1st Floor Core Engineering Loop: Coder ⇄ Tester
-      { id: "eng_coder", role: "coder", x: 108, y: 204, w: 90, h: 52, tier: "engineering", label: "核心开发" },
-      { id: "eng_test", role: "tester", x: 252, y: 204, w: 90, h: 52, tier: "engineering", label: "质量测试" },
-    ];
+    const SHORT_ROLE_LABELS = {
+      architect: "方案决策",
+      critic: "红队反方",
+      coder: "核心开发",
+      tester: "质量测试",
+      librarian: "记忆蒸馏",
+    };
 
-    function spawnPixelPacket(fromRole, toRole, color = "#fde047", isObjection = false) {
-      const a = PIXEL_SLOTS.find((s) => s.role === fromRole);
-      const b = PIXEL_SLOTS.find((s) => s.role === toRole);
+    function getStationLive(station) {
+      if (!station) return { state: "idle", text: "待命" };
+      return (
+        stationStates[station.station_id] ||
+        stationStates[station.role] ||
+        { state: "idle", text: "待命" }
+      );
+    }
+
+    // Dynamically lay out ANY number of executive & engineering plural seats across rows of up to 3 desks!
+    function computeDynamicStudioLayout() {
+      const stations = currentRoster?.stations || [];
+      const coreStations = stations.filter(
+        (s) => s.visibility === "core" || ["architect", "critic", "coder", "tester"].includes(s.role)
+      );
+
+      // Count how many seats exist per role (so plural roles show "#1", "#2", "#3" cleanly!)
+      const roleCounts = {};
+      for (const st of coreStations) {
+        roleCounts[st.role] = (roleCounts[st.role] || 0) + 1;
+      }
+      const roleSeen = {};
+      const makeLabel = (st) => {
+        roleSeen[st.role] = (roleSeen[st.role] || 0) + 1;
+        const base = SHORT_ROLE_LABELS[st.role] || st.title.slice(0, 4);
+        if ((roleCounts[st.role] || 1) > 1) {
+          const shortBase = base.length > 2 ? base.slice(-2) : base;
+          return `${shortBase} #${roleSeen[st.role]}`;
+        }
+        return base;
+      };
+
+      const execStations = coreStations
+        .filter((s) => s.tier === "executive")
+        .sort((a, b) => {
+          const ra = a.role === "architect" ? 0 : 1;
+          const rb = b.role === "architect" ? 0 : 1;
+          return ra !== rb ? ra - rb : (a.seat_index || 1) - (b.seat_index || 1);
+        });
+      const engStations = coreStations
+        .filter((s) => s.tier === "engineering")
+        .sort((a, b) => {
+          const ra = a.role === "coder" ? 0 : 1;
+          const rb = b.role === "coder" ? 0 : 1;
+          return ra !== rb ? ra - rb : (a.seat_index || 1) - (b.seat_index || 1);
+        });
+
+      const slots = [];
+      const ROW_H = 88;
+      const PER_ROW = 3;
+
+      const placeTierRows = (list, startY, tier) => {
+        const rows = Math.max(1, Math.ceil(list.length / PER_ROW));
+        for (let r = 0; r < rows; r++) {
+          const slice = list.slice(r * PER_ROW, (r + 1) * PER_ROW);
+          const n = slice.length;
+          const y = startY + r * ROW_H;
+          let xs = [180], w = 94;
+          if (n === 2) { xs = [108, 252]; w = 90; }
+          else if (n >= 3) { xs = [66, 180, 294]; w = 82; }
+          slice.forEach((st, idx) => {
+            slots.push({
+              id: st.station_id,
+              station_id: st.station_id,
+              role: st.role,
+              tier,
+              x: xs[idx],
+              y,
+              w,
+              h: 52,
+              row: r,
+              label: makeLabel(st),
+              station: st,
+            });
+          });
+        }
+        return rows;
+      };
+
+      const execRows = placeTierRows(execStations, 100, "executive");
+      const balconyBottom = 56 + execRows * 68 + (execRows - 1) * 20;
+      const railingY = balconyBottom + 4;
+      const engStartY = railingY + 76;
+      const engRows = placeTierRows(engStations, engStartY, "engineering");
+      const lastEngY = engStartY + (engRows - 1) * ROW_H;
+      const totalH = lastEngY + 64;
+
+      PX_H = totalH;
+      dynamicLayout = {
+        slots,
+        execRows,
+        engRows,
+        balconyBottom,
+        railingY,
+        engStartY,
+        totalH,
+      };
+
+      const canvas = document.getElementById("pixelOfficeCanvas");
+      if (canvas && canvas.height !== totalH) {
+        canvas.height = totalH;
+      }
+      return dynamicLayout;
+    }
+
+    function spawnPixelPacket(fromKey, toKey, color = "#fde047", isObjection = false) {
+      const slots = dynamicLayout.slots || [];
+      const a = slots.find((s) => s.station_id === fromKey || s.role === fromKey);
+      const b = slots.find((s) => s.station_id === toKey || s.role === toKey);
       if (!a) return;
       const pts = [{ x: a.x, y: a.y - 16 }];
+      const stairTopY = dynamicLayout.railingY - 4;
+      const stairBotY = dynamicLayout.railingY + 34;
       if (!b) {
-        // Packet heading out the bottom threshold into an on-demand Pop-up Cubicle!
-        pts.push({ x: 180, y: 238 }, { x: 180, y: PX_H - 4 });
+        // Packet heading out bottom threshold into an on-demand Pop-up Cubicle!
+        pts.push({ x: 180, y: PX_H - 26 }, { x: 180, y: PX_H - 4 });
         pixelPackets.push({ pts, seg: 0, t: 0, color, isObjection });
         return;
       }
       if (a.tier === "executive" && b.tier === "executive") {
-        pts.push({ x: (a.x + b.x) / 2, y: a.y - 24 });
+        pts.push({ x: (a.x + b.x) / 2, y: Math.min(a.y, b.y) - 24 });
       } else if (a.tier === "executive" && b.tier !== "executive") {
-        pts.push({ x: 180, y: 124 }, { x: 180, y: 162 }, { x: b.x, y: 162 });
+        pts.push({ x: 180, y: stairTopY }, { x: 180, y: stairBotY }, { x: b.x, y: stairBotY });
       } else if (a.tier !== "executive" && b.tier === "executive") {
-        pts.push({ x: a.x, y: 162 }, { x: 180, y: 162 }, { x: 180, y: 124 });
+        pts.push({ x: a.x, y: stairBotY }, { x: 180, y: stairBotY }, { x: 180, y: stairTopY });
       } else {
-        pts.push({ x: (a.x + b.x) / 2, y: a.y - 16 });
+        pts.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 16 });
       }
       pts.push({ x: b.x, y: b.y - 16 });
       pixelPackets.push({ pts, seg: 0, t: 0, color, isObjection });
     }
 
     function resolvePixelSlotBinding(slot) {
+      if (slot.station) return { station: slot.station, occupied: true };
       const stations = currentRoster?.stations || [];
-      const match = stations.find((s) => s.role === slot.role);
+      const match = stations.find((s) => s.station_id === slot.station_id || s.role === slot.role);
       if (match) return { station: match, occupied: true };
       return { station: null, occupied: false };
     }
@@ -1822,177 +1920,179 @@
       }
       px(0, 52, PX_W, 4, "rgba(0,0,0,0.22)"); // wall drop shadow
 
-      // ==================== 3. 2ND FLOOR EXECUTIVE COUNCIL BALCONY ====================
-      // Ornate Crimson & Gold Woven Council Rug (x=56..304, y=58..124)
-      px(56, 58, 248, 66, "#5e1723");
-      px(58, 60, 244, 62, "#8c2635");
-      px(62, 63, 236, 56, "#a63344");
-      // Gold filigree inner border & corner diamonds
-      px(64, 65, 232, 2, "#e9c46a");
-      px(64, 115, 232, 2, "#e9c46a");
-      px(64, 65, 2, 52, "#e9c46a");
-      px(294, 65, 2, 52, "#e9c46a");
-      [[68, 69], [286, 69], [68, 109], [286, 109]].forEach(([cx, cy]) => {
-        px(cx + 1, cy, 4, 4, "#fde68a");
-        px(cx + 2, cy + 1, 2, 2, "#8c2635");
-      });
-      // Rug gold fringe tassels left & right
-      for (let ty = 61; ty < 121; ty += 4) {
-        px(53, ty, 3, 2, "#e9c46a");
-        px(304, ty, 3, 2, "#e9c46a");
+      // ==================== 3. 2ND FLOOR EXECUTIVE COUNCIL BALCONY (AUTO-EXPANDABLE) ====================
+      const lay = dynamicLayout;
+      const execSlots = lay.slots.filter((s) => s.tier === "executive");
+      const engSlots = lay.slots.filter((s) => s.tier === "engineering");
+      const rugH = Math.max(66, lay.balconyBottom - 58);
+      const rugX = execSlots.length >= 3 ? 20 : 56;
+      const rugW = execSlots.length >= 3 ? 320 : 248;
+
+      // Ornate Crimson & Gold Woven Council Rug
+      px(rugX, 58, rugW, rugH, "#5e1723");
+      px(rugX + 2, 60, rugW - 4, rugH - 4, "#8c2635");
+      px(rugX + 6, 63, rugW - 12, rugH - 10, "#a63344");
+      px(rugX + 8, 65, rugW - 16, 2, "#e9c46a");
+      px(rugX + 8, 58 + rugH - 9, rugW - 16, 2, "#e9c46a");
+      px(rugX + 8, 65, 2, rugH - 14, "#e9c46a");
+      px(rugX + rugW - 10, 65, 2, rugH - 14, "#e9c46a");
+      for (let ty = 61; ty < 58 + rugH - 3; ty += 4) {
+        px(rugX - 3, ty, 3, 2, "#e9c46a");
+        px(rugX + rugW, ty, 3, 2, "#e9c46a");
       }
 
-      // Executive Council Center Debate Medallion (Architect ⚔ Critic)
-      const archLive = stationStates.architect?.state || "idle";
-      const critLive = stationStates.critic?.state || "idle";
-      const debateActive = archLive === "working" || critLive === "working" || critLive === "alert";
-      const mx = 180, my = 84;
-      if (debateActive) {
-        const isClash = critLive === "alert";
-        const bridgeCol = isClash ? "rgba(239,68,68,0.45)" : "rgba(253,224,71,0.35)";
-        // Pulsing debate bridge across council balcony
-        const dashOff = (f >> 1) % 8;
-        for (let bx = 136; bx <= 224; bx += 8) {
-          px(bx + (dashOff % 4), my, 5, 2, bridgeCol);
+      // Executive Council Center Debate Medallion (when 2 classic seats face each other on Row 0)
+      const archLive = execSlots.some((s) => s.role === "architect" && getStationLive(s.station).state === "working") ? "working" : "idle";
+      const critLiveState = execSlots.find((s) => s.role === "critic" && getStationLive(s.station).state === "alert")
+        ? "alert"
+        : (execSlots.some((s) => s.role === "critic" && getStationLive(s.station).state === "working") ? "working" : "idle");
+      const debateActive = archLive === "working" || critLiveState === "working" || critLiveState === "alert";
+      if (execSlots.length === 2) {
+        const mx = 180, my = 84;
+        if (debateActive) {
+          const isClash = critLiveState === "alert";
+          const bridgeCol = isClash ? "rgba(239,68,68,0.45)" : "rgba(253,224,71,0.35)";
+          const dashOff = (f >> 1) % 8;
+          for (let bx = 136; bx <= 224; bx += 8) px(bx + (dashOff % 4), my, 5, 2, bridgeCol);
+          px(mx - 12, my - 11, 24, 22, isClash ? "rgba(239,68,68,0.28)" : "rgba(253,224,71,0.22)");
         }
-        px(mx - 12, my - 11, 24, 22, isClash ? "rgba(239,68,68,0.28)" : "rgba(253,224,71,0.22)");
-      }
-      // Crossed pixel swords / balance badge on rug center
-      px(mx - 9, my - 8, 18, 16, "#5e1723");
-      px(mx - 8, my - 7, 16, 14, debateActive ? "#7f1d1d" : "#78202d");
-      drawPxLine(ctx, mx - 5, my - 4, mx + 5, my + 4, debateActive ? "#fde047" : "#e9c46a", 2);
-      drawPxLine(ctx, mx + 5, my - 4, mx - 5, my + 4, debateActive ? "#fca5a5" : "#e9c46a", 2);
-      px(mx - 1, my - 1, 2, 2, "#ffffff");
+        px(mx - 9, my - 8, 18, 16, "#5e1723");
+        px(mx - 8, my - 7, 16, 14, debateActive ? "#7f1d1d" : "#78202d");
+        drawPxLine(ctx, mx - 5, my - 4, mx + 5, my + 4, debateActive ? "#fde047" : "#e9c46a", 2);
+        drawPxLine(ctx, mx + 5, my - 4, mx - 5, my + 4, debateActive ? "#fca5a5" : "#e9c46a", 2);
+        px(mx - 1, my - 1, 2, 2, "#ffffff");
 
-      // Detailed Sleeping Stardew Orange Tabby Cat on teal cushion (left balcony)
-      const catBreath = (f >> 4) % 2;
-      px(10, 104, 38, 16, "rgba(0,0,0,0.22)");
-      px(12, 102, 34, 16, "#1d5d63"); // cushion outer
-      px(14, 104, 30, 12, "#2b8087"); // cushion top
-      px(16, 105, 26, 10, "#389ca3");
-      // Curled tabby body + dark orange stripes
-      px(19, 105 + catBreath, 20, 9 - catBreath, "#d97736");
-      px(21, 104 + catBreath, 16, 3, "#f29f58");
-      px(24, 105 + catBreath, 2, 6 - catBreath, "#a84c18"); // stripe 1
-      px(29, 105 + catBreath, 2, 6 - catBreath, "#a84c18"); // stripe 2
-      px(34, 106 + catBreath, 2, 5 - catBreath, "#a84c18"); // stripe 3
-      // Head, ears, tucked paws, closed sleeping eyes
-      px(16, 103, 9, 8, "#e68a45");
-      px(16, 101, 2, 2, "#c46224"); // left ear
-      px(23, 101, 2, 2, "#c46224"); // right ear
-      px(17, 102, 1, 1, "#f7b2a1"); // inner ear pink
-      px(18, 107, 2, 1, "#3b261c"); // eye L
-      px(22, 107, 2, 1, "#3b261c"); // eye R
-      px(20, 108, 1, 1, "#f4978e"); // pink nose
-      px(17, 111, 3, 2, "#fff5eb"); // white paw
-      // Animated curved tail
-      const twag = Math.round(Math.sin(f * 0.22) * 1.5);
-      px(38, 108, 4, 3, "#c46224");
-      px(41, 106 + twag, 3, 3, "#d97736");
-      // Floating pixel Zzz
-      if ((f >> 4) % 3 !== 2) {
-        const zy = 96 - ((f >> 2) % 5);
-        px(13, zy, 4, 1, "#fef08a");
-        px(15, zy + 1, 1, 1, "#fef08a");
-        px(14, zy + 2, 1, 1, "#fef08a");
-        px(13, zy + 3, 4, 1, "#fef08a");
+        // Detailed Sleeping Stardew Orange Tabby Cat on teal cushion (left balcony)
+        const catBreath = (f >> 4) % 2;
+        px(10, 104, 38, 16, "rgba(0,0,0,0.22)");
+        px(12, 102, 34, 16, "#1d5d63");
+        px(14, 104, 30, 12, "#2b8087");
+        px(16, 105, 26, 10, "#389ca3");
+        px(19, 105 + catBreath, 20, 9 - catBreath, "#d97736");
+        px(21, 104 + catBreath, 16, 3, "#f29f58");
+        px(24, 105 + catBreath, 2, 6 - catBreath, "#a84c18");
+        px(29, 105 + catBreath, 2, 6 - catBreath, "#a84c18");
+        px(34, 106 + catBreath, 2, 5 - catBreath, "#a84c18");
+        px(16, 103, 9, 8, "#e68a45");
+        px(16, 101, 2, 2, "#c46224");
+        px(23, 101, 2, 2, "#c46224");
+        px(17, 102, 1, 1, "#f7b2a1");
+        px(18, 107, 2, 1, "#3b261c");
+        px(22, 107, 2, 1, "#3b261c");
+        px(20, 108, 1, 1, "#f4978e");
+        px(17, 111, 3, 2, "#fff5eb");
+        const twag = Math.round(Math.sin(f * 0.22) * 1.5);
+        px(38, 108, 4, 3, "#c46224");
+        px(41, 106 + twag, 3, 3, "#d97736");
+        if ((f >> 4) % 3 !== 2) {
+          const zy = 96 - ((f >> 2) % 5);
+          px(13, zy, 4, 1, "#fef08a");
+          px(15, zy + 1, 1, 1, "#fef08a");
+          px(14, zy + 2, 1, 1, "#fef08a");
+          px(13, zy + 3, 4, 1, "#fef08a");
+        }
+        drawStardewPlant(ctx, 322, 92, f, 0);
       }
 
-      // Balcony Carved Railing + Grand Carpeted Central Stairs
-      px(0, 128, 154, 13, "#472a18");
-      px(0, 128, 154, 3, "#a87046");
-      px(0, 131, 154, 2, "#7c4e2e");
-      px(206, 128, 154, 13, "#472a18");
-      px(206, 128, 154, 3, "#a87046");
-      px(206, 131, 154, 2, "#7c4e2e");
+      // Dynamic Balcony Carved Railing + Grand Carpeted Central Stairs
+      const rY = lay.railingY;
+      px(0, rY, 154, 13, "#472a18");
+      px(0, rY, 154, 3, "#a87046");
+      px(0, rY + 3, 154, 2, "#7c4e2e");
+      px(206, rY, 154, 13, "#472a18");
+      px(206, rY, 154, 3, "#a87046");
+      px(206, rY + 3, 154, 2, "#7c4e2e");
       for (let rx = 10; rx < 148; rx += 14) {
-        px(rx, 133, 4, 8, "#7d5030");
-        px(rx + 1, 133, 1, 8, "#a87046");
+        px(rx, rY + 5, 4, 8, "#7d5030");
+        px(rx + 1, rY + 5, 1, 8, "#a87046");
       }
       for (let rx = 214; rx < 354; rx += 14) {
-        px(rx, 133, 4, 8, "#7d5030");
-        px(rx + 1, 133, 1, 8, "#a87046");
+        px(rx, rY + 5, 4, 8, "#7d5030");
+        px(rx + 1, rY + 5, 1, 8, "#a87046");
       }
-      // Brass stair finials
-      px(149, 125, 6, 6, "#e9c46a"); px(150, 126, 3, 2, "#fef08a");
-      px(205, 125, 6, 6, "#e9c46a"); px(206, 126, 3, 2, "#fef08a");
-      // Central Wooden Stairs with Crimson Runner & Brass Stair Rods
-      px(154, 126, 52, 28, "#54321c");
+      px(149, rY - 3, 6, 6, "#e9c46a"); px(150, rY - 2, 3, 2, "#fef08a");
+      px(205, rY - 3, 6, 6, "#e9c46a"); px(206, rY - 2, 3, 2, "#fef08a");
+      px(154, rY - 2, 52, 28, "#54321c");
       for (let st = 0; st < 5; st++) {
-        const sy = 127 + st * 5;
+        const sy = rY - 1 + st * 5;
         px(156, sy, 48, 4, "#9e6b43");
         px(156, sy + 4, 48, 1, "#4d2e19");
-        px(167, sy, 26, 4, "#9e2b3b"); // crimson runner
-        px(169, sy, 22, 1, "#e9c46a"); // brass stair rod
+        px(167, sy, 26, 4, "#9e2b3b");
+        px(169, sy, 22, 1, "#e9c46a");
       }
-      px(0, 141, 154, 4, "rgba(0,0,0,0.20)");
-      px(206, 141, 154, 4, "rgba(0,0,0,0.20)");
+      px(0, rY + 13, 154, 4, "rgba(0,0,0,0.20)");
+      px(206, rY + 13, 154, 4, "rgba(0,0,0,0.20)");
 
-      // ==================== 4. 1ST FLOOR CORE ENGINEERING HALL DECOR ====================
-      // Woven Emerald-Teal Stardew Runner Rug under Coder ⇄ Tester
-      px(52, 232, 256, 20, "#174347");
-      px(54, 234, 252, 16, "#236369");
-      px(57, 236, 246, 2, "#52b788");
-      px(57, 246, 246, 2, "#52b788");
-      for (let gx = 66; gx < 296; gx += 18) {
-        px(gx, 240, 4, 4, "#a7f3d0");
-        px(gx + 1, 241, 2, 2, "#236369");
-      }
-      for (let ty = 234; ty < 250; ty += 4) {
-        px(49, ty, 3, 2, "#a7f3d0");
-        px(308, ty, 3, 2, "#a7f3d0");
-      }
-
-      // Center Coder ⇄ Tester Deterministic Self-Healing Loop Emblem
-      const coderLive = stationStates.coder?.state || "idle";
-      const testLive = stationStates.tester?.state || "idle";
-      const loopActive = coderLive === "working" || testLive === "working" || testLive === "alert";
-      const lxLoop = 180, lyLoop = 190;
-      if (loopActive) {
-        const dashOff = (f >> 1) % 8;
-        const loopCol = testLive === "alert" ? "rgba(239,68,68,0.45)" : "rgba(56,189,248,0.42)";
-        for (let bx = 148; bx <= 212; bx += 8) px(bx + (dashOff % 4), lyLoop, 5, 2, loopCol);
-        px(lxLoop - 11, lyLoop - 9, 22, 18, "rgba(56,189,248,0.20)");
-      }
-      px(lxLoop - 9, lyLoop - 7, 18, 14, "#17373c");
-      px(lxLoop - 8, lyLoop - 6, 16, 12, loopActive ? "#1e4b52" : "#1f3e44");
-      // ⇄ pixel arrows
-      px(lxLoop - 5, lyLoop - 3, 10, 2, loopActive ? "#38bdf8" : "#74c69d");
-      px(lxLoop + 3, lyLoop - 4, 2, 4, loopActive ? "#38bdf8" : "#74c69d");
-      px(lxLoop - 5, lyLoop + 2, 10, 2, loopActive ? "#fde047" : "#74c69d");
-      px(lxLoop - 5, lyLoop + 1, 2, 4, loopActive ? "#fde047" : "#74c69d");
-
-      // Cozy 1st-Floor Left Mini Bookshelf (flanking Coder cleanly)
-      px(10, 174, 34, 60, "#382113");
-      px(12, 176, 30, 56, "#633c23");
-      px(8, 172, 38, 4, "#8c5834");
-      px(9, 172, 36, 1, "#b57a4e");
-      px(17, 166, 6, 6, "#38bdf8"); // mini globe
-      px(31, 168, 4, 4, "#f8fafc");
-      px(32, 165 + ((f >> 2) % 2), 2, 3, "#fde047"); // candle
-      const bookPal = ["#dc2626", "#2563eb", "#eab308", "#16a34a", "#9333ea", "#ea580c"];
-      for (let sh = 0; sh < 3; sh++) {
-        const sy = 180 + sh * 17;
-        px(14, sy, 26, 14, "#29180e");
-        px(14, sy + 13, 26, 2, "#805030");
-        for (let b = 0; b < 5; b++) {
-          const bh = 9 + ((b * 3 + sh) % 4);
-          px(15 + b * 5, sy + 13 - bh, 4, bh, bookPal[(b + sh * 2) % bookPal.length]);
-          px(15 + b * 5, sy + 13 - bh, 1, bh, "rgba(255,255,255,0.28)");
+      // ==================== 4. 1ST FLOOR ENGINEERING HALL (AUTO-EXPANDING MULTI-BAY) ====================
+      // Woven Emerald-Teal Stardew Runner Rug for EACH engineering row!
+      for (let er = 0; er < lay.engRows; er++) {
+        const rugY = lay.engStartY + er * 88 + 28;
+        const rX = engSlots.length >= 3 ? 18 : 52;
+        const rW = engSlots.length >= 3 ? 324 : 256;
+        px(rX, rugY, rW, 18, "#174347");
+        px(rX + 2, rugY + 2, rW - 4, 14, "#236369");
+        px(rX + 5, rugY + 4, rW - 10, 2, "#52b788");
+        px(rX + 5, rugY + 12, rW - 10, 2, "#52b788");
+        for (let gx = rX + 14; gx < rX + rW - 10; gx += 18) {
+          px(gx, rugY + 7, 4, 4, "#a7f3d0");
+          px(gx + 1, rugY + 8, 2, 2, "#236369");
+        }
+        for (let ty = rugY + 2; ty < rugY + 16; ty += 4) {
+          px(rX - 3, ty, 3, 2, "#a7f3d0");
+          px(rX + rW, ty, 3, 2, "#a7f3d0");
         }
       }
 
-      // Potted Stardew Plants (Right Balcony + 1st Floor Right Corner)
-      drawStardewPlant(ctx, 322, 92, f, 0);
-      drawStardewPlant(ctx, 322, 198, f, 2.4);
+      // Classic 2-seat side decor (bookshelf + plant + ⇄ loop emblem) when engineering has 2 seats
+      if (engSlots.length === 2) {
+        const coderLive = engSlots.some((s) => s.role === "coder" && getStationLive(s.station).state === "working");
+        const testAlert = engSlots.some((s) => s.role === "tester" && getStationLive(s.station).state === "alert");
+        const testLive = engSlots.some((s) => s.role === "tester" && getStationLive(s.station).state === "working");
+        const loopActive = coderLive || testLive || testAlert;
+        const lxLoop = 180, lyLoop = lay.engStartY - 14;
+        if (loopActive) {
+          const dashOff = (f >> 1) % 8;
+          const loopCol = testAlert ? "rgba(239,68,68,0.45)" : "rgba(56,189,248,0.42)";
+          for (let bx = 148; bx <= 212; bx += 8) px(bx + (dashOff % 4), lyLoop, 5, 2, loopCol);
+          px(lxLoop - 11, lyLoop - 9, 22, 18, "rgba(56,189,248,0.20)");
+        }
+        px(lxLoop - 9, lyLoop - 7, 18, 14, "#17373c");
+        px(lxLoop - 8, lyLoop - 6, 16, 12, loopActive ? "#1e4b52" : "#1f3e44");
+        px(lxLoop - 5, lyLoop - 3, 10, 2, loopActive ? "#38bdf8" : "#74c69d");
+        px(lxLoop + 3, lyLoop - 4, 2, 4, loopActive ? "#38bdf8" : "#74c69d");
+        px(lxLoop - 5, lyLoop + 2, 10, 2, loopActive ? "#fde047" : "#74c69d");
+        px(lxLoop - 5, lyLoop + 1, 2, 4, loopActive ? "#fde047" : "#74c69d");
+
+        // Cozy Left Mini Bookshelf & Right Plant flanking classic 2-seat row
+        const bTop = lay.engStartY - 30;
+        px(10, bTop, 34, 60, "#382113");
+        px(12, bTop + 2, 30, 56, "#633c23");
+        px(8, bTop - 2, 38, 4, "#8c5834");
+        px(9, bTop - 2, 36, 1, "#b57a4e");
+        px(17, bTop - 8, 6, 6, "#38bdf8");
+        px(31, bTop - 6, 4, 4, "#f8fafc");
+        px(32, bTop - 9 + ((f >> 2) % 2), 2, 3, "#fde047");
+        const bookPal = ["#dc2626", "#2563eb", "#eab308", "#16a34a", "#9333ea", "#ea580c"];
+        for (let sh = 0; sh < 3; sh++) {
+          const sy = bTop + 6 + sh * 17;
+          px(14, sy, 26, 14, "#29180e");
+          px(14, sy + 13, 26, 2, "#805030");
+          for (let b = 0; b < 5; b++) {
+            const bh = 9 + ((b * 3 + sh) % 4);
+            px(15 + b * 5, sy + 13 - bh, 4, bh, bookPal[(b + sh * 2) % bookPal.length]);
+            px(15 + b * 5, sy + 13 - bh, 1, bh, "rgba(255,255,255,0.28)");
+          }
+        }
+        drawStardewPlant(ctx, 322, lay.engStartY - 6, f, 2.4);
+      }
 
       // ==================== 6. DRAW WORKSTATION DESKS + ANIMATED COMPANY LOGOS ====================
       let activeBubble = null;
-      for (const slot of PIXEL_SLOTS) {
+      for (const slot of lay.slots) {
         const { station, occupied } = resolvePixelSlotBinding(slot);
         const isExec = slot.tier === "executive";
         const isCritic = slot.role === "critic";
-        const live = station ? (stationStates[station.role] || { state: "idle", text: "待命" }) : { state: "idle", text: "预留扩展" };
+        const live = getStationLive(station);
         const working = live.state === "working";
         const done = live.state === "done";
         const alert = live.state === "alert";
@@ -2217,7 +2317,7 @@
       const rect = canvas.getBoundingClientRect();
       const vx = ((e.clientX - rect.left) / rect.width) * PX_W;
       const vy = ((e.clientY - rect.top) / rect.height) * PX_H;
-      for (const slot of PIXEL_SLOTS) {
+      for (const slot of (dynamicLayout.slots || [])) {
         if (vx >= slot.x - slot.w / 2 && vx <= slot.x + slot.w / 2 && vy >= slot.y - 42 && vy <= slot.y + 26) {
           return slot;
         }
@@ -2236,7 +2336,7 @@
         const hit = findPixelSlotAtEvent(e);
         if (!hit) return;
         const { station, occupied } = resolvePixelSlotBinding(hit);
-        if (occupied && station) openStationModal(station.role);
+        if (occupied && station) openStationModal(station.role, station.station_id);
         else openAddAiModal();
       });
     }
@@ -2256,14 +2356,14 @@
     }
 
     function isCubicleVisible(station) {
-      const live = stationStates[station.role];
+      const live = getStationLive(station);
       const activeByState = Boolean(live && live.state && live.state !== "idle");
-      return activeByState || manualOpenCubicles.has(station.role);
+      return activeByState || manualOpenCubicles.has(station.station_id) || manualOpenCubicles.has(station.role);
     }
 
-    function toggleAuxCubicle(role) {
-      if (manualOpenCubicles.has(role)) manualOpenCubicles.delete(role);
-      else manualOpenCubicles.add(role);
+    function toggleAuxCubicle(stationId) {
+      if (manualOpenCubicles.has(stationId)) manualOpenCubicles.delete(stationId);
+      else manualOpenCubicles.add(stationId);
       renderWorkstationFloor();
     }
 
@@ -2366,26 +2466,26 @@
       // Update quiet standby dock pills (lets user manually peek/hide any auxiliary cubicle)
       dockPills.innerHTML = auxList.map((st) => {
         const open = isCubicleVisible(st);
-        const live = stationStates[st.role] || { state: "idle", text: "待命" };
+        const live = getStationLive(st);
         const dotCol = BRAND_COLORS[st.brand] || "#5b8cff";
-        return `<button type="button" class="aux-peek-btn ${open ? "open" : ""}" onclick="toggleAuxCubicle('${escapeHtml(st.role)}')" title="${escapeHtml(st.subtitle)}">
+        return `<button type="button" class="aux-peek-btn ${open ? "open" : ""}" onclick="toggleAuxCubicle('${escapeHtml(st.station_id)}')" title="${escapeHtml(st.subtitle)}">
           <i class="dot-sq" style="background:${dotCol};margin-right:3px;"></i>${escapeHtml(st.title)}${live.state !== "idle" ? " · 活跃" : ""}
         </button>`;
       }).join("") + `<button type="button" class="aux-peek-btn" style="border-style:dashed;color:var(--cyan);" onclick="openAddAiModal()">＋ 扩展 AI</button>`;
 
-      // Reconcile popped-up cubicle DOM cards without tearing down canvases unnecessarily
-      const wantedIds = new Set(visibleAux.map((s) => s.role));
+      // Reconcile popped-up cubicle DOM cards keyed by station_id
+      const wantedIds = new Set(visibleAux.map((s) => s.station_id));
       Array.from(tray.children).forEach((el) => {
-        if (!wantedIds.has(el.dataset.role)) el.remove();
+        if (!wantedIds.has(el.dataset.stationId)) el.remove();
       });
 
       for (const st of visibleAux) {
-        const live = stationStates[st.role] || { state: "idle", text: "临时隔间就绪" };
-        let card = tray.querySelector(`.cubicle-pop[data-role="${CSS.escape(st.role)}"]`);
+        const live = getStationLive(st);
+        let card = tray.querySelector(`.cubicle-pop[data-station-id="${CSS.escape(st.station_id)}"]`);
         if (!card) {
           card = document.createElement("div");
           card.className = "cubicle-pop";
-          card.dataset.role = st.role;
+          card.dataset.stationId = st.station_id;
           card.innerHTML = `
             <div class="cubicle-head">
               <span>🚪 隔间 · ${escapeHtml(st.title)}</span>
@@ -2398,11 +2498,13 @@
             <div class="cubicle-foot"></div>
           `;
           card.querySelector(".cubicle-close").addEventListener("click", () => {
+            manualOpenCubicles.delete(st.station_id);
             manualOpenCubicles.delete(st.role);
+            if (stationStates[st.station_id]) stationStates[st.station_id] = { state: "idle", text: "待命" };
             if (stationStates[st.role]) stationStates[st.role] = { state: "idle", text: "待命" };
             renderWorkstationFloor();
           });
-          card.querySelector(".cubicle-canvas").addEventListener("click", () => openStationModal(st.role));
+          card.querySelector(".cubicle-canvas").addEventListener("click", () => openStationModal(st.role, st.station_id));
           tray.appendChild(card);
         }
         const foot = card.querySelector(".cubicle-foot");
@@ -2413,9 +2515,9 @@
     function drawAllVisibleAuxCubicles() {
       const tray = document.getElementById("auxCubiclesTray");
       if (!tray || !tray.children.length) return;
-      const auxMap = Object.fromEntries(getAuxiliaryStations().map((s) => [s.role, s]));
+      const auxMap = Object.fromEntries(getAuxiliaryStations().map((s) => [s.station_id, s]));
       Array.from(tray.children).forEach((card) => {
-        const st = auxMap[card.dataset.role];
+        const st = auxMap[card.dataset.stationId];
         const c = card.querySelector("canvas");
         if (st && c) drawAuxCubicleCanvas(c, st);
       });
@@ -2432,22 +2534,25 @@
 
     function renderWorkstationFloor() {
       if (!currentRoster) return;
+      computeDynamicStudioLayout();
       const stations = currentRoster.stations || [];
-      const coreStations = stations.filter((s) => ["architect", "critic", "coder", "tester"].includes(s.role));
+      const coreStations = stations.filter(
+        (s) => s.visibility === "core" || ["architect", "critic", "coder", "tester"].includes(s.role)
+      );
       const execList = stations
         .filter((s) => s.tier === "executive")
         .sort((a, b) => (a.role === "architect" ? -1 : b.role === "architect" ? 1 : 0));
       const engList = stations.filter((s) => s.tier === "engineering");
       const suppList = stations.filter((s) => s.tier === "support");
 
-      // Legend shows core 4 seats cleanly; aux roles live in the on-demand cubicle bar above
+      // Legend shows all core seats (including plural Coder #1/#2/#3 seats!) cleanly
       const legendEl = document.getElementById("pixelLegendBar");
       if (legendEl) {
         legendEl.innerHTML = coreStations.map((st) => {
-          const live = stationStates[st.role] || { state: "idle", text: "待命" };
+          const live = getStationLive(st);
           const col = BRAND_COLORS[st.brand] || "#5b8cff";
           return `
-            <span class="pixel-chip ${escapeHtml(live.state)}" onclick="openStationModal('${escapeHtml(st.role)}')" title="${escapeHtml(st.subtitle)}">
+            <span class="pixel-chip ${escapeHtml(live.state)}" onclick="openStationModal('${escapeHtml(st.role)}','${escapeHtml(st.station_id)}')" title="${escapeHtml(st.subtitle)}">
               <i class="dot-sq" style="background:${col};"></i>
               <span>${escapeHtml(st.title)}</span>
               <span style="opacity:0.7;font-family:var(--mono);">${escapeHtml(st.model_alias)}</span>
@@ -2460,14 +2565,14 @@
       drawAllVisibleAuxCubicles();
 
       function renderDesk(st, isExec = false) {
-        const live = stationStates[st.role] || { state: "idle", text: "待命中" };
+        const live = getStationLive(st);
         const color = BRAND_COLORS[st.brand] || "#5b8cff";
         const dots = live.state === "working" ? `<span class="typing-dots"><i></i><i></i><i></i></span>` : "";
         const criticCls = st.role === "critic" ? "critic-seat" : "";
         return `
           <div class="desk-card ${isExec ? "executive" : ""} ${criticCls} ${escapeHtml(live.state)}"
                style="--desk-color:${color};"
-               onclick="openStationModal('${escapeHtml(st.role)}')"
+               onclick="openStationModal('${escapeHtml(st.role)}','${escapeHtml(st.station_id)}')"
                title="点击切换该工位模型 · ${escapeHtml(st.subtitle)}">
             <div class="avatar-ring">${renderBrandIcon(st.brand, isExec ? 22 : 19)}</div>
             <div class="desk-title">${escapeHtml(st.title)}</div>
@@ -2481,23 +2586,24 @@
       document.getElementById("tierEngineering").innerHTML = engList.map((s) => renderDesk(s, false)).join("");
 
       const extSlotHtml = `
-        <div class="desk-card ext-slot" onclick="openAddAiModal()" title="预留扩展接口：点击接入新 AI 模型">
+        <div class="desk-card ext-slot" onclick="openAddAiModal()" title="预留扩展接口：点击追加并行工位或接入新 AI 模型">
           <div style="font-size:18px;color:var(--cyan);margin-bottom:3px;">＋</div>
           <div class="desk-title" style="color:var(--cyan);">预留 AI 工位</div>
-          <div class="desk-model">DeepSeek / Ollama / Custom</div>
+          <div class="desk-model">追加复数工位 / 新厂商</div>
         </div>
       `;
       document.getElementById("tierSupport").innerHTML =
         suppList.map((s) => renderDesk(s, false)).join("") + extSlotHtml;
 
       // Animate SVG energy conduits based on active stations
-      const execActive = (stationStates.critic?.state === "working") || (stationStates.architect?.state === "working");
-      const coderActive = stationStates.coder?.state === "working";
-      const testerActive = stationStates.tester?.state === "working";
-      const libActive = stationStates.librarian?.state === "working";
+      const anyActive = (role) => stations.some((s) => s.role === role && getStationLive(s).state === "working");
+      const execActive = anyActive("critic") || anyActive("architect");
+      const coderActive = anyActive("coder");
+      const testerActive = anyActive("tester");
+      const libActive = anyActive("librarian");
       document.getElementById("condExecLeft").classList.toggle("active", execActive || coderActive);
       document.getElementById("condExecMid").classList.toggle("active", execActive || testerActive);
-      document.getElementById("condExecRight").classList.toggle("active", execActive || stationStates.reviewer_fallback?.state === "working");
+      document.getElementById("condExecRight").classList.toggle("active", execActive || anyActive("reviewer_fallback"));
       document.getElementById("condSuppLeft").classList.toggle("active", libActive);
       document.getElementById("condSuppMid").classList.toggle("active", coderActive || testerActive);
       document.getElementById("condSuppRight").classList.toggle("active", false);
@@ -2506,6 +2612,8 @@
 
     function applyEventToStations(ev) {
       const et = ev.event_type || "";
+      const wid = ev.data?.worker_id || null;
+      const nodeLabel = ev.node_id ? ` [${ev.node_id}]` : "";
       if (et === "ARCHITECT_STARTED") {
         stationStates.architect = { state: "working", text: "起草 DAG 决策方案" };
       } else if (et === "ARCHITECT_PLAN_CREATED" || et === "DAG_VALIDATED") {
@@ -2523,31 +2631,35 @@
           spawnPixelPacket("critic", "architect", "#ef4444", true);
         }
       } else if (et === "CODER_STARTED") {
-        stationStates.coder = { state: "working", text: "编写 src/ 代码" };
+        stationStates[wid || "coder"] = { state: "working", text: `编写 src/ 代码${nodeLabel}` };
       } else if (et === "CODER_FINISHED") {
-        stationStates.coder = { state: "done", text: "提交 WIP 变更" };
-        spawnPixelPacket("coder", "tester", "#10a37f", false);
+        stationStates[wid || "coder"] = { state: "done", text: `提交 WIP 变更${nodeLabel}` };
+        spawnPixelPacket(wid || "coder", "tester", "#f1f5f9", false);
       } else if (et === "TESTER_STARTED") {
-        stationStates.tester = { state: "working", text: "运行锁定测试" };
+        stationStates[wid || "tester"] = { state: "working", text: `运行锁定测试${nodeLabel}` };
       } else if (et === "INTEGRATION_GATE_PASSED") {
-        stationStates.tester = { state: "done", text: "门禁通过 ✓" };
-        spawnPixelPacket("tester", "librarian", "#a78bfa", false);
+        stationStates[wid || "tester"] = { state: "done", text: `门禁通过 ✓${nodeLabel}` };
+        spawnPixelPacket(wid || "tester", "librarian", "#a78bfa", false);
       } else if (et === "INTEGRATION_GATE_FAILED" || et === "AUDIT_VIOLATION" || et === "CIRCUIT_BREAKER_TRIPPED") {
-        stationStates.tester = { state: "alert", text: "拦截/触发修复" };
+        stationStates[wid || "tester"] = { state: "alert", text: `拦截/触发修复${nodeLabel}` };
         stationStates.critic = { state: "working", text: "介入仲裁诊断" };
-        spawnPixelPacket("tester", "coder", "#ef4444", true);
+        spawnPixelPacket(wid || "tester", "coder", "#ef4444", true);
       } else if (et === "LIBRARIAN_DISTILLED") {
         stationStates.librarian = { state: "done", text: "Wiki/RAG 已更新" };
       } else if (et === "PIPELINE_COMPLETED") {
         stationStates.architect = { state: "done", text: "蓝图交付 ✓" };
         stationStates.critic = { state: "done", text: "红队验收 ✓" };
-        stationStates.coder = { state: "done", text: "Checkpoint ✓" };
-        stationStates.tester = { state: "done", text: "回归全绿 ✓" };
+        (currentRoster?.stations || []).filter((s) => s.role === "coder").forEach((s) => {
+          stationStates[s.station_id] = { state: "done", text: "Checkpoint ✓" };
+        });
+        (currentRoster?.stations || []).filter((s) => s.role === "tester").forEach((s) => {
+          stationStates[s.station_id] = { state: "done", text: "回归全绿 ✓" };
+        });
       }
       renderWorkstationFloor();
     }
 
-    // 1-Click Live Animation Demo (Showcasing Architect ⚔ Critic Red-Team Objection + Full Pipeline)
+    // 1-Click Live Animation Demo (Automatically showcases parallel execution across plural Coders!)
     const DEMO_SCRIPT = [
       {
         states: {
@@ -2583,10 +2695,11 @@
         packet: ["architect", "critic", "#60a5fa", false],
       },
       {
+        parallelCoders: true,
         states: {
           architect: { state: "done", text: "DAG 终版定案 ✓" },
           critic: { state: "done", text: "无 Blocker · 批准放行 ✓" },
-          coder: { state: "working", text: "Worktree 编码中" },
+          coder: { state: "working", text: "Worktree 并行编码中" },
           tester: { state: "idle", text: "等待 Diff" },
           reviewer_fallback: { state: "idle", text: "待命" },
           librarian: { state: "idle", text: "待命" },
@@ -2634,7 +2747,15 @@
       const tick = () => {
         const frameSpec = DEMO_SCRIPT[demoStepIdx];
         stationStates = JSON.parse(JSON.stringify(frameSpec.states));
-        if (frameSpec.packet) spawnPixelPacket(...frameSpec.packet);
+        if (frameSpec.parallelCoders) {
+          const coderSlots = (dynamicLayout.slots || []).filter((s) => s.role === "coder");
+          coderSlots.forEach((cs, idx) => {
+            stationStates[cs.station_id] = { state: "working", text: `Worktree #${idx + 1} 编码中` };
+            spawnPixelPacket("critic", cs.station_id, "#22c55e", false);
+          });
+        } else if (frameSpec.packet) {
+          spawnPixelPacket(...frameSpec.packet);
+        }
         renderWorkstationFloor();
         demoStepIdx = (demoStepIdx + 1) % DEMO_SCRIPT.length;
       };
@@ -2650,7 +2771,7 @@
       }
     }
 
-    // === Role Assignment Matrix Modal (🎛 分配职能) & Vendor Model Presets ===
+    // === Vendor-Grouped Model Options & Preset Chips ===
     const PROVIDER_GROUP_LABELS = {
       anthropic: "Anthropic (Claude)",
       openai: "OpenAI (GPT / o-series)",
@@ -2678,88 +2799,6 @@
       return html;
     }
 
-    function openAssignRolesModal() {
-      if (!currentRoster) return;
-      document.getElementById("assignRolesError").textContent = "";
-      document.getElementById("assignRolesSavedMsg").textContent = "";
-      const yamlPreview = document.getElementById("yamlPathPreview");
-      if (yamlPreview) {
-        const p = currentRoster.models_yaml_path || "models.yaml";
-        yamlPreview.textContent = p.split(/[\\/]/).pop() || "models.yaml";
-        yamlPreview.title = p;
-      }
-
-      const roles = currentRoster.roles || [];
-      const body = document.getElementById("roleMatrixBody");
-      body.innerHTML = roles.map((r) => {
-        const isCritic = r.role === "critic";
-        const isCubicle = r.visibility === "cubicle";
-        const firstFb = (r.fallbacks && r.fallbacks.length) ? r.fallbacks[0] : "";
-        return `
-          <div class="role-matrix-row ${isCritic ? "critic-row" : ""}" data-role="${escapeHtml(r.role)}">
-            <div>
-              <div style="font-size:12px;font-weight:700;">
-                ${escapeHtml(r.title)}
-                <span class="role-badge-mini ${isCubicle ? "cubicle" : ""}">${isCubicle ? "按需小隔间" : "主厅常驻"}</span>
-              </div>
-              <div style="font-size:10px;color:var(--muted);margin-top:3px;line-height:1.4;">${escapeHtml(r.description)}</div>
-            </div>
-            <div>
-              <label style="display:block;font-size:10px;color:var(--muted);margin-bottom:3px;">主模型 (Primary)</label>
-              <select class="matrix-primary-sel" data-role="${escapeHtml(r.role)}">
-                ${buildVendorGroupedModelOptions(r.primary, false)}
-              </select>
-            </div>
-            <div>
-              <label style="display:block;font-size:10px;color:var(--muted);margin-bottom:3px;">降级备选 (Fallback)</label>
-              <select class="matrix-fallback-sel" data-role="${escapeHtml(r.role)}">
-                ${buildVendorGroupedModelOptions(firstFb, true)}
-              </select>
-            </div>
-          </div>
-        `;
-      }).join("");
-      document.getElementById("assignRolesModal").classList.add("open");
-    }
-
-    document.getElementById("openAssignRolesBtn").addEventListener("click", openAssignRolesModal);
-    document.getElementById("cancelAssignRolesBtn").addEventListener("click", () => {
-      document.getElementById("assignRolesModal").classList.remove("open");
-    });
-    document.getElementById("matrixAddModelBtn").addEventListener("click", () => {
-      document.getElementById("assignRolesModal").classList.remove("open");
-      openAddAiModal();
-    });
-    document.getElementById("saveAssignRolesBtn").addEventListener("click", async () => {
-      const errEl = document.getElementById("assignRolesError");
-      const msgEl = document.getElementById("assignRolesSavedMsg");
-      errEl.textContent = "";
-      msgEl.textContent = "";
-      const assignments = {};
-      document.querySelectorAll(".role-matrix-row").forEach((row) => {
-        const rk = row.dataset.role;
-        const primary = row.querySelector(".matrix-primary-sel").value;
-        const fb = row.querySelector(".matrix-fallback-sel").value;
-        assignments[rk] = { primary, fallbacks: fb && fb !== primary ? [fb] : [] };
-      });
-      const persist = document.getElementById("batchPersistYaml").checked;
-      const resp = await fetch("/api/cockpit/roster/assign_batch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ assignments, persist }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        errEl.textContent = data.error || "保存失败";
-        return;
-      }
-      currentRoster = data.roster;
-      renderWorkstationFloor();
-      fetchBilling();
-      msgEl.textContent = data.saved_to ? `✓ 已应用并写入 models.yaml` : "✓ 已应用到当前会话";
-      setTimeout(() => document.getElementById("assignRolesModal").classList.remove("open"), 550);
-    });
-
     function renderModelPresetChips() {
       const box = document.getElementById("modelPresetChips");
       if (!box || !currentRoster) return;
@@ -2782,35 +2821,45 @@
       });
     }
 
-    // === Extensible AI Modal (Plug-in new AI or Swap Station Model) ===
+    // === Extensible AI Modal (Click Desk to Swap/Remove OR Click ＋AI to Add Plural Seat / New Model) ===
     function openAddAiModal() {
       editingRole = null;
+      editingStationId = null;
       renderModelPresetChips();
-      document.getElementById("aiModalTitle").textContent = "＋ 接入更多厂商模型 / 按需小隔间";
+      document.getElementById("aiModalTitle").textContent = "＋ 新增复数并行工位 / 接入新厂商模型";
       document.getElementById("assignExistingSection").style.display = "none";
+      document.getElementById("quickAddSeatSection").style.display = "block";
+      document.getElementById("addSeatModelSelect").innerHTML = buildVendorGroupedModelOptions("gpt-4o", false);
       document.getElementById("aiModalError").textContent = "";
       document.getElementById("aiModal").classList.add("open");
     }
 
-    function openStationModal(roleKey) {
+    function openStationModal(roleKey, stationId = null) {
       if (!currentRoster) return;
       renderModelPresetChips();
+      const stations = currentRoster.stations || [];
+      const st = (stationId ? stations.find((s) => s.station_id === stationId) : null)
+        || stations.find((s) => s.role === roleKey);
       const isAssignable = (currentRoster.available_roles || []).includes(roleKey);
       editingRole = isAssignable ? roleKey : null;
-      document.getElementById("aiModalTitle").textContent = isAssignable
-        ? `工位配置 · ${roleKey}`
-        : "＋ 接入新 AI 模型 / 扩展小隔间";
+      editingStationId = st ? st.station_id : stationId;
+      document.getElementById("aiModalTitle").textContent = st
+        ? `工位配置 · ${st.title}`
+        : `工位配置 · ${roleKey}`;
       document.getElementById("aiModalError").textContent = "";
+      document.getElementById("quickAddSeatSection").style.display = "none";
 
       const assignSec = document.getElementById("assignExistingSection");
+      const rmBtn = document.getElementById("removeSeatBtn");
       if (isAssignable) {
-        const st = (currentRoster.stations || []).find((s) => s.role === roleKey);
         const sel = document.getElementById("assignModelSelect");
         sel.innerHTML = buildVendorGroupedModelOptions(st ? st.model_alias : "", false);
         assignSec.style.display = "block";
+        rmBtn.style.display = (st && st.removable) ? "inline-flex" : "none";
         document.getElementById("regAssignRole").value = roleKey;
       } else {
         assignSec.style.display = "none";
+        rmBtn.style.display = "none";
         document.getElementById("regAssignRole").value = "";
       }
       document.getElementById("aiModal").classList.add("open");
@@ -2821,6 +2870,42 @@
       document.getElementById("aiModal").classList.remove("open");
     });
 
+    document.getElementById("confirmAddSeatBtn").addEventListener("click", async () => {
+      const role = document.getElementById("addSeatRoleSelect").value;
+      const model_alias = document.getElementById("addSeatModelSelect").value;
+      const resp = await fetch("/api/cockpit/roster/seat/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role, model_alias }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById("aiModalError").textContent = data.error || "追加复数工位失败";
+        return;
+      }
+      currentRoster = data.roster;
+      renderWorkstationFloor();
+      document.getElementById("aiModal").classList.remove("open");
+    });
+
+    document.getElementById("removeSeatBtn").addEventListener("click", async () => {
+      if (!editingStationId) return;
+      const resp = await fetch("/api/cockpit/roster/seat/remove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ station_id: editingStationId }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById("aiModalError").textContent = data.error || "移除工位失败";
+        return;
+      }
+      currentRoster = data.roster;
+      delete stationStates[editingStationId];
+      renderWorkstationFloor();
+      document.getElementById("aiModal").classList.remove("open");
+    });
+
     document.getElementById("confirmAssignBtn").addEventListener("click", async () => {
       if (!editingRole) return;
       const alias = document.getElementById("assignModelSelect").value;
@@ -2828,7 +2913,7 @@
       const resp = await fetch("/api/cockpit/roster/assign", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ role: editingRole, model_alias: alias, persist }),
+        body: JSON.stringify({ role: editingRole, model_alias: alias, persist, station_id: editingStationId }),
       });
       const data = await resp.json();
       if (!resp.ok) {
@@ -2853,6 +2938,7 @@
         station_title: document.getElementById("regStationTitle").value.trim(),
         billing_url: document.getElementById("regBillingUrl").value.trim() || null,
         persist: document.getElementById("regPersistYaml").checked,
+        append_seat: document.getElementById("regAppendSeat").checked,
       };
       const resp = await fetch("/api/cockpit/roster/register", {
         method: "POST",
@@ -2865,12 +2951,12 @@
         return;
       }
       currentRoster = data.roster;
-      // If added as standalone auxiliary cubicle, pop it open briefly so user sees it immediately!
       if (!payload.assign_role) manualOpenCubicles.add("ext_" + payload.alias);
       renderWorkstationFloor();
       fetchBilling();
       document.getElementById("registerAiForm").reset();
       document.getElementById("regPersistYaml").checked = true;
+      document.getElementById("regAppendSeat").checked = true;
       document.getElementById("aiModal").classList.remove("open");
     });
 

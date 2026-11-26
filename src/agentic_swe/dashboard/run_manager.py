@@ -145,6 +145,7 @@ class CockpitRuntime:
         self._recent_events: list[PipelineEvent] = []
         self._sse_queues: list[queue.Queue[PipelineEvent]] = []
         self._custom_stations: list[dict[str, Any]] = []
+        self._extra_role_seats: list[dict[str, Any]] = []
         self._recent_workspaces_file = app_config.paths.workspace_root / "recent_workspaces.json"
 
     # === Workspace Folder Picker & Browser ===
@@ -231,6 +232,8 @@ class CockpitRuntime:
             return {
                 "station_id": f"station_{role_key}",
                 "role": role_key,
+                "seat_index": 1,
+                "removable": False,
                 "tier": tier,
                 "visibility": visibility,
                 "title": title,
@@ -317,11 +320,67 @@ class CockpitRuntime:
                 }
             )
 
+        role_tier_vis = {
+            "architect": ("executive", "core", "方案决策官", "全局架构决策 · 并行方案池"),
+            "critic": ("executive", "core", "红队反方", "给决策层提反对意见 · 并行红队池"),
+            "coder": ("engineering", "core", "核心开发", "并行 Worktree 编码池 · 自动按 DAG 无冲突波次领单"),
+            "tester": ("engineering", "core", "质量测试", "并行契约测试池 · 确定性门禁校验"),
+            "librarian": ("support", "cubicle", "记忆蒸馏", "异步热 Wiki 与向量 RAG 池"),
+        }
         with self._lock:
+            for extra in self._extra_role_seats:
+                rk = extra["role"]
+                alias = extra["model_alias"]
+                m_cfg = reg.models.get(alias)
+                tier, vis, base_title, base_sub = role_tier_vis.get(
+                    rk, ("support", "cubicle", rk, "扩展并行工位")
+                )
+                seat_idx = int(extra.get("seat_index", 2))
+                stations.append(
+                    {
+                        "station_id": extra["station_id"],
+                        "role": rk,
+                        "seat_index": seat_idx,
+                        "removable": True,
+                        "tier": tier,
+                        "visibility": vis,
+                        "title": extra.get("title") or f"{base_title} #{seat_idx}",
+                        "subtitle": base_sub,
+                        "model_alias": alias,
+                        "model_id": m_cfg.model_id if m_cfg else "",
+                        "provider": m_cfg.provider if m_cfg else "custom",
+                        "brand": (
+                            infer_ai_brand(m_cfg.alias, m_cfg.provider, m_cfg.model_id)
+                            if m_cfg is not None
+                            else "custom"
+                        ),
+                        "fallbacks": [],
+                        "temperature": 0.1,
+                        "api_key_configured": (
+                            (m_cfg.is_local_free() or m_cfg.resolve_api_key() is not None)
+                            if m_cfg is not None
+                            else False
+                        ),
+                        "extensible": False,
+                    }
+                )
             for cs in self._custom_stations:
                 entry = dict(cs)
                 entry.setdefault("visibility", "cubicle")
+                entry.setdefault("seat_index", 1)
+                entry.setdefault("removable", True)
                 stations.append(entry)
+
+        worker_pools: dict[str, list[dict[str, str]]] = {}
+        for st in stations:
+            rk = st["role"]
+            if rk in reg.roles:
+                worker_pools.setdefault(rk, []).append(
+                    {
+                        "station_id": st["station_id"],
+                        "model_alias": st["model_alias"],
+                    }
+                )
 
         models_info = [
             {
@@ -379,6 +438,7 @@ class CockpitRuntime:
 
         return {
             "stations": stations,
+            "worker_pools": worker_pools,
             "models": models_info,
             "roles": roles_table,
             "available_roles": sorted(reg.roles.keys()),
@@ -413,6 +473,7 @@ class CockpitRuntime:
         input_price: float = 0.0,
         output_price: float = 0.0,
         persist: bool = False,
+        append_seat: bool = False,
     ) -> dict[str, Any]:
         """Dynamically register a new AI model endpoint into the registry & optional workstation slot."""
         cleaned_alias = alias.strip()
@@ -433,7 +494,11 @@ class CockpitRuntime:
 
         if assign_role:
             role_key = assign_role.strip()
-            if role_key in reg.roles:
+            if append_seat and role_key in reg.roles:
+                self._append_extra_seat_locked(
+                    role=role_key, model_alias=cleaned_alias, title=station_title.strip()
+                )
+            elif role_key in reg.roles:
                 old_primary = reg.roles[role_key].primary
                 fbs = [fb for fb in reg.roles[role_key].fallbacks if fb != cleaned_alias]
                 if old_primary and old_primary != cleaned_alias and old_primary not in fbs:
@@ -494,6 +559,58 @@ class CockpitRuntime:
         saved_path = self._persist_registry_if_requested(persist)
         return {"ok": True, "saved_to": saved_path, "roster": self.get_roster()}
 
+    def _append_extra_seat_locked(
+        self, *, role: str, model_alias: str, title: str = ""
+    ) -> dict[str, Any]:
+        with self._lock:
+            existing_indices = [
+                int(s.get("seat_index", 2)) for s in self._extra_role_seats if s["role"] == role
+            ]
+            next_idx = max(existing_indices, default=1) + 1
+            station_id = f"station_{role}_{next_idx}"
+            entry = {
+                "station_id": station_id,
+                "role": role,
+                "seat_index": next_idx,
+                "model_alias": model_alias,
+                "title": title,
+            }
+            self._extra_role_seats.append(entry)
+            return entry
+
+    def add_role_seat(
+        self, *, role: str, model_alias: str, title: str = ""
+    ) -> dict[str, Any]:
+        """Add a plural parallel worker seat to an existing role pool (e.g. Coder #2, Coder #3)."""
+        reg = self.app_config.registry
+        if role not in reg.roles:
+            raise ValueError(f"Unknown role '{role}'.")
+        if model_alias not in reg.models:
+            raise ValueError(f"Unknown model alias '{model_alias}'.")
+        seat = self._append_extra_seat_locked(
+            role=role, model_alias=model_alias, title=title.strip()
+        )
+        return {"ok": True, "seat": seat, "roster": self.get_roster()}
+
+    def remove_role_seat(self, *, station_id: str) -> dict[str, Any]:
+        """Remove an extra plural seat or custom cubicle station."""
+        cleaned = station_id.strip()
+        with self._lock:
+            before_extra = len(self._extra_role_seats)
+            self._extra_role_seats = [
+                s for s in self._extra_role_seats if s["station_id"] != cleaned
+            ]
+            before_custom = len(self._custom_stations)
+            self._custom_stations = [
+                s for s in self._custom_stations if s["station_id"] != cleaned
+            ]
+            removed = (len(self._extra_role_seats) < before_extra) or (
+                len(self._custom_stations) < before_custom
+            )
+        if not removed:
+            raise ValueError(f"Station '{cleaned}' is not a removable extra seat.")
+        return {"ok": True, "removed_station_id": cleaned, "roster": self.get_roster()}
+
     def assign_role_model(
         self,
         *,
@@ -501,13 +618,27 @@ class CockpitRuntime:
         model_alias: str,
         fallbacks: list[str] | None = None,
         persist: bool = False,
+        station_id: str | None = None,
     ) -> dict[str, Any]:
-        """Reassign an existing agent role workstation to another configured model."""
+        """Reassign an existing agent role (or a specific plural extra seat) to another model."""
         reg = self.app_config.registry
-        if role not in reg.roles:
-            raise ValueError(f"Unknown role '{role}'.")
         if model_alias not in reg.models:
             raise ValueError(f"Unknown model alias '{model_alias}'.")
+
+        # If targeting a specific plural extra seat (e.g. station_coder_2), update only that seat
+        if station_id:
+            updated_extra = False
+            with self._lock:
+                for extra in self._extra_role_seats:
+                    if extra["station_id"] == station_id:
+                        extra["model_alias"] = model_alias
+                        updated_extra = True
+                        break
+            if updated_extra:
+                return {"ok": True, "saved_to": None, "roster": self.get_roster()}
+
+        if role not in reg.roles:
+            raise ValueError(f"Unknown role '{role}'.")
         route = reg.roles[role]
         if fallbacks is not None:
             cleaned_fbs: list[str] = []
@@ -670,6 +801,9 @@ class CockpitRuntime:
             wiki_dirs=wiki_dirs,
             rag_store=JsonlRAGStore(rag_path),
         )
+        roster_snap = self.get_roster()
+        worker_pools = roster_snap.get("worker_pools") or {}
+        coder_pool_len = len(worker_pools.get("coder") or [])
         cfg = ParallelPipelineConfig(
             max_fix_rounds=self.app_config.orchestrator.max_fix_rounds,
             max_replans=self.app_config.orchestrator.max_replans,
@@ -677,8 +811,10 @@ class CockpitRuntime:
             enable_critic_review=enable_critic,
             enable_critic_arbitration=enable_critic,
             enable_parallel_worktrees=enable_parallel,
+            max_parallel_workers=min(8, max(2, coder_pool_len)),
             enable_librarian=enable_librarian,
             shell_timeout_sec=self.app_config.safety.shell_timeout_sec,
+            role_worker_pools=worker_pools,
         )
 
         pipeline = ParallelDAGPipeline(

@@ -99,6 +99,7 @@ class RegisterModelSlotRequest(BaseModel):
     input_price: float = Field(default=0.0, ge=0.0)
     output_price: float = Field(default=0.0, ge=0.0)
     persist: bool = False
+    append_seat: bool = False
 
 
 class AssignRoleModelRequest(BaseModel):
@@ -106,6 +107,17 @@ class AssignRoleModelRequest(BaseModel):
     model_alias: str = Field(..., min_length=1)
     fallbacks: list[str] | None = None
     persist: bool = False
+    station_id: str | None = None
+
+
+class AddRoleSeatRequest(BaseModel):
+    role: str = Field(..., min_length=1)
+    model_alias: str = Field(..., min_length=1)
+    title: str = ""
+
+
+class RemoveRoleSeatRequest(BaseModel):
+    station_id: str = Field(..., min_length=1)
 
 
 class BatchAssignRolesRequest(BaseModel):
@@ -288,6 +300,8 @@ class DashboardApp:
                 "/api/cockpit/roster/register",
                 "/api/cockpit/roster/assign",
                 "/api/cockpit/roster/assign_batch",
+                "/api/cockpit/roster/seat/add",
+                "/api/cockpit/roster/seat/remove",
                 "/api/workspace/pick",
             ):
                 return self._json_resp(
@@ -319,6 +333,7 @@ class DashboardApp:
                         input_price=req.input_price,
                         output_price=req.output_price,
                         persist=req.persist,
+                        append_seat=req.append_seat,
                     )
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:
@@ -332,7 +347,26 @@ class DashboardApp:
                         model_alias=req.model_alias,
                         fallbacks=req.fallbacks,
                         persist=req.persist,
+                        station_id=req.station_id,
                     )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/cockpit/roster/seat/add" and self.runtime is not None:
+                try:
+                    req = AddRoleSeatRequest.model_validate(raw_data)
+                    res = self.runtime.add_role_seat(
+                        role=req.role, model_alias=req.model_alias, title=req.title
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/cockpit/roster/seat/remove" and self.runtime is not None:
+                try:
+                    req = RemoveRoleSeatRequest.model_validate(raw_data)
+                    res = self.runtime.remove_role_seat(station_id=req.station_id)
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

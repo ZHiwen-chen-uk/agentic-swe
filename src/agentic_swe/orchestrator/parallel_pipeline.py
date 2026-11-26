@@ -69,6 +69,8 @@ class ParallelPipelineConfig(PipelineConfig):
     enable_librarian: bool = False
     wait_for_librarian: bool = True
     librarian_max_steps: int = Field(default=8, ge=1)
+    # Multi-seat worker pools per role: e.g. {"coder": [{"station_id": "station_coder", "model_alias": "claude-sonnet"}, ...]}
+    role_worker_pools: dict[str, list[dict[str, str]]] = Field(default_factory=dict)
 
 
 def select_conflict_free_wave(state: ProjectState, max_workers: int) -> list[str]:
@@ -134,6 +136,19 @@ class ParallelDAGPipeline(SerialPipeline):
         self.rag_jsonl_path = Path(rag_jsonl_path).resolve() if rag_jsonl_path is not None else None
         self.last_librarian_future: Future[LibrarianRunOutcome] | None = None
         self._merge_lock = threading.Lock()
+        self._dispatch_cursor = 0
+
+    def _effective_max_workers(self) -> int:
+        coder_pool = self.p3_config.role_worker_pools.get("coder") or []
+        return min(8, max(self.p3_config.max_parallel_workers, len(coder_pool), 1))
+
+    def _pick_pool_worker(self, role: str, slot_offset: int) -> tuple[str | None, str | None]:
+        """Select (station_id, model_alias) via round-robin from the role's multi-seat pool."""
+        pool = self.p3_config.role_worker_pools.get(role) or []
+        if not pool:
+            return f"station_{role}", None
+        entry = pool[slot_offset % len(pool)]
+        return entry.get("station_id") or f"station_{role}", entry.get("model_alias") or None
 
     # === Phase A Override: RepoMap + DAG Validation + Bounded Architect vs Critic Debate ===
 
@@ -647,7 +662,7 @@ class ParallelDAGPipeline(SerialPipeline):
                     wave = select_conflict_free_wave(
                         state,
                         max_workers=(
-                            self.p3_config.max_parallel_workers
+                            self._effective_max_workers()
                             if self.p3_config.enable_parallel_worktrees
                             else 1
                         ),
@@ -656,7 +671,11 @@ class ParallelDAGPipeline(SerialPipeline):
                         break
 
                     if len(wave) == 1 or not self.p3_config.enable_parallel_worktrees:
-                        # Single ready node -> run directly on main workspace with Critic arbitration hook
+                        # Single ready node -> dispatch to next worker in role pool
+                        slot_idx = self._dispatch_cursor
+                        self._dispatch_cursor += 1
+                        coder_wid, coder_model = self._pick_pool_worker("coder", slot_idx)
+                        tester_wid, tester_model = self._pick_pool_worker("tester", slot_idx)
                         orig_amend_cb = self.amendment_callback
                         self.amendment_callback = self._effective_amendment_callback(
                             self.workspace_root, tool_log_dir
@@ -671,6 +690,10 @@ class ParallelDAGPipeline(SerialPipeline):
                                 state_path=state_path,
                                 events_path=events_path,
                                 tool_log_dir=tool_log_dir,
+                                coder_model_override=coder_model,
+                                tester_model_override=tester_model,
+                                coder_worker_id=coder_wid,
+                                tester_worker_id=tester_wid,
                             )
                         finally:
                             self.amendment_callback = orig_amend_cb
@@ -755,7 +778,13 @@ class ParallelDAGPipeline(SerialPipeline):
         wave_base_sha = state.last_good_commit_sha or self._ensure_git_baseline(state, admin_exec)
         handles: dict[str, WorktreeHandle] = {}
 
+        wave_assignments: dict[str, tuple[str | None, str | None, str | None, str | None]] = {}
         for nid in wave_node_ids:
+            slot_idx = self._dispatch_cursor
+            self._dispatch_cursor += 1
+            c_wid, c_model = self._pick_pool_worker("coder", slot_idx)
+            t_wid, t_model = self._pick_pool_worker("tester", slot_idx)
+            wave_assignments[nid] = (c_wid, c_model, t_wid, t_model)
             handle = wt_manager.create_worktree(
                 run_id=state.run_id, node_id=nid, base_sha=wave_base_sha
             )
@@ -764,13 +793,23 @@ class ParallelDAGPipeline(SerialPipeline):
             event_bus.emit(
                 "WORKTREE_CREATED",
                 node_id=nid,
-                summary=f"Created isolated git worktree for '{nid}' on branch '{handle.branch_name}'.",
-                data=handle.model_dump(),
+                summary=(
+                    f"Created isolated git worktree for '{nid}' on branch '{handle.branch_name}' "
+                    f"(coder={c_wid}/{c_model or 'default'})."
+                ),
+                data={
+                    **handle.model_dump(),
+                    "coder_worker_id": c_wid,
+                    "coder_model": c_model,
+                    "tester_worker_id": t_wid,
+                    "tester_model": t_model,
+                },
             )
         state.save(state_path)
 
         def _run_worker(nid: str) -> tuple[str, PipelineResult | None, str | None, TaskNode]:
             handle = handles[nid]
+            c_wid, c_model, t_wid, t_model = wave_assignments[nid]
             wt_path = Path(handle.worktree_path)
             worker_node = state.nodes[nid].model_copy(deep=True)
             worker_state = ProjectState(
@@ -811,6 +850,10 @@ class ParallelDAGPipeline(SerialPipeline):
                 state_path=worker_run_dir / "state.json",
                 events_path=events_path,
                 tool_log_dir=tool_log_dir,
+                coder_model_override=c_model,
+                tester_model_override=t_model,
+                coder_worker_id=c_wid,
+                tester_worker_id=t_wid,
             )
             return nid, outcome, fb, worker_node
 

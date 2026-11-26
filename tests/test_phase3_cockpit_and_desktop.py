@@ -280,16 +280,17 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     )
     app = DashboardApp(billing, runtime=runtime)
 
-    # 1. Verify redesigned HTML includes Billing Wheel, Codex Composer, Pixel Studio, Cubicles, and Role Matrix
+    # 1. Verify redesigned HTML includes Billing Wheel, Codex Composer, Auto-Expanding Pixel Studio & Cubicles (without redundant role button)
     html = app.handle("GET", "/").text
     assert "billingWheelSvg" in html
     assert "composerInput" in html
     assert "headerPickFolderBtn" in html
     assert "pixelOfficeCanvas" in html
     assert "drawBrandLogoSprite" in html
-    assert 'width="360" height="268"' in html
-    assert "openAssignRolesBtn" in html
-    assert "assignRolesModal" in html
+    assert "computeDynamicStudioLayout" in html
+    assert "openAssignRolesBtn" not in html
+    assert "assignRolesModal" not in html
+    assert "confirmAddSeatBtn" in html
     assert "auxCubiclesTray" in html
     assert "tierExecutive" in html
     assert "tierEngineering" in html
@@ -362,6 +363,48 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     assert reloaded.registry.roles["architect"].primary == "claude-sonnet"
     assert reloaded.registry.roles["critic"].primary == "gpt-4o"
     assert reloaded.registry.roles["coder"].primary == "deepseek-r1"
+
+    # 4c. Plural seats: add Coder #2 (gpt-4o) & Coder #3 (claude-sonnet), swap #2 independently, then remove #3
+    r_add2 = app.handle(
+        "POST",
+        "/api/cockpit/roster/seat/add",
+        json.dumps({"role": "coder", "model_alias": "gpt-4o"}).encode("utf-8"),
+    )
+    assert r_add2.status == 200
+    r_add3 = app.handle(
+        "POST",
+        "/api/cockpit/roster/seat/add",
+        json.dumps({"role": "coder", "model_alias": "claude-sonnet"}).encode("utf-8"),
+    )
+    assert r_add3.status == 200
+    pools = r_add3.json()["roster"]["worker_pools"]
+    assert len(pools["coder"]) == 3
+    assert [w["model_alias"] for w in pools["coder"]] == ["deepseek-r1", "gpt-4o", "claude-sonnet"]
+
+    # Reassign only Coder #2 without changing Coder #1
+    r_swap2 = app.handle(
+        "POST",
+        "/api/cockpit/roster/assign",
+        json.dumps(
+            {"role": "coder", "station_id": "station_coder_2", "model_alias": "gemini-2.5-pro"}
+        ).encode("utf-8"),
+    )
+    assert r_swap2.status == 200
+    pools2 = r_swap2.json()["roster"]["worker_pools"]
+    assert [w["model_alias"] for w in pools2["coder"]] == [
+        "deepseek-r1",
+        "gemini-2.5-pro",
+        "claude-sonnet",
+    ]
+
+    # Remove Coder #3 cleanly
+    r_rm3 = app.handle(
+        "POST",
+        "/api/cockpit/roster/seat/remove",
+        json.dumps({"station_id": "station_coder_3"}).encode("utf-8"),
+    )
+    assert r_rm3.status == 200
+    assert len(r_rm3.json()["roster"]["worker_pools"]["coder"]) == 2
 
     # 5. Native folder picker & fallback directory browser APIs work cleanly
     r_pick = app.handle("POST", "/api/workspace/pick", b"{}")

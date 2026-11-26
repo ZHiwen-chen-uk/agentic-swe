@@ -660,6 +660,10 @@ class SerialPipeline:
         state_path: Path,
         events_path: Path,
         tool_log_dir: Path,
+        coder_model_override: str | None = None,
+        tester_model_override: str | None = None,
+        coder_worker_id: str | None = None,
+        tester_worker_id: str | None = None,
     ) -> tuple[PipelineResult | None, str | None]:
         """Run bounded Coder <-> Tester loop for a single node.
 
@@ -778,11 +782,16 @@ class SerialPipeline:
                 node_id=node.id,
                 role="coder",
                 summary=f"Coder round {round_num} started on {node.target_files}.",
+                data={
+                    "worker_id": coder_worker_id or "station_coder",
+                    "model_alias": coder_model_override,
+                },
             )
             coder = CoderAgent(
                 router=self.router,
                 executor=coder_executor,
                 max_steps=self.config.coder_max_steps,
+                model_override=coder_model_override,
             )
             coder_res = coder.implement(
                 node=node,
@@ -856,6 +865,8 @@ class SerialPipeline:
                     "status": coder_res.status,
                     "steps": coder_res.steps,
                     "tool_calls": coder_res.tool_calls_count,
+                    "worker_id": coder_worker_id or "station_coder",
+                    "model_alias": coder_model_override,
                 },
             )
 
@@ -990,11 +1001,16 @@ class SerialPipeline:
                 node_id=node.id,
                 role="tester",
                 summary=f"Tester round {round_num} started (locked_tests={effective_locked_tests}).",
+                data={
+                    "worker_id": tester_worker_id or "station_tester",
+                    "model_alias": tester_model_override,
+                },
             )
             tester = TesterAgent(
                 router=self.router,
                 executor=tester_executor,
                 max_steps=self.config.tester_max_steps,
+                model_override=tester_model_override,
             )
             tester_res = tester.verify(
                 node=node,
