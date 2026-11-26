@@ -18,6 +18,16 @@ from agentic_swe.knowledge.repo_map import (
     RepoMapResult,
     SymbolInfo,
 )
+from agentic_swe.knowledge.vector_rag import (
+    BaseEmbedder,
+    GeminiEmbedder,
+    LocalHashEmbedder,
+    OpenAIEmbedder,
+    ScoredRAGHit,
+    VectorRAGRecord,
+    VectorRAGStore,
+    cosine_similarity,
+)
 from agentic_swe.knowledge.wiki_manager import (
     PreferenceProposal,
     WikiFileInfo,
@@ -29,19 +39,26 @@ from agentic_swe.knowledge.wiki_manager import (
 )
 
 __all__ = [
+    "BaseEmbedder",
     "BaseRAGStore",
     "ContextPacker",
     "ContextPacket",
     "ContextSlice",
     "FileMapEntry",
+    "GeminiEmbedder",
     "InMemoryRAGStore",
     "JsonlRAGStore",
+    "LocalHashEmbedder",
+    "OpenAIEmbedder",
     "PreferenceProposal",
     "RAGEntry",
     "RepoMapBuilder",
     "RepoMapResult",
+    "ScoredRAGHit",
     "SymbolExtractor",
     "SymbolInfo",
+    "VectorRAGRecord",
+    "VectorRAGStore",
     "WikiFileInfo",
     "WikiManager",
     "WikiMetadata",
@@ -50,4 +67,5 @@ __all__ = [
     "WikiSectionUpdate",
     "WikiSnapshot",
     "compute_dependencies_hash",
+    "cosine_similarity",
 ]

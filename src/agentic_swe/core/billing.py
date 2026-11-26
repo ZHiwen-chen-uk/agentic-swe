@@ -601,7 +601,7 @@ class BillingService:
             agg["cache_savings_usd"] += savings
 
             cal_dt = calibrated_dt_map.get(acc_id)
-            if cal_dt is not None and tick_dt is not None and tick_dt >= cal_dt:
+            if cal_dt is not None and tick_dt is not None and tick_dt > cal_dt:
                 agg["spend_since_calibration_usd"] += tick.cost_usd
 
             # Per-model accumulation

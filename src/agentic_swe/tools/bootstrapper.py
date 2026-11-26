@@ -1,0 +1,144 @@
+"""Isolated virtual-environment EnvironmentBootstrapper for target workspaces."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+from agentic_swe.tools.scrubber import build_safe_shell_env, scrub_secrets
+
+
+class BootstrapResult(BaseModel):
+    """Result of creating/verifying an isolated target-project virtual environment."""
+
+    ok: bool
+    venv_path: str
+    python_exe: str
+    pip_exe: str
+    created: bool = False
+    installed_specs: list[str] = Field(default_factory=list)
+    output: str = ""
+    error: str | None = None
+
+
+class EnvironmentBootstrapper:
+    """Bootstraps an isolated venv for a target repository using a secret-free environment."""
+
+    def __init__(
+        self,
+        workspace_root: str | Path,
+        *,
+        venv_dir: str | Path | None = None,
+        base_python: str | Path | None = None,
+    ) -> None:
+        self.workspace_root = Path(workspace_root).resolve()
+        self.venv_dir = (
+            Path(venv_dir).resolve()
+            if venv_dir is not None
+            else (self.workspace_root / ".venv").resolve()
+        )
+        self.base_python = str(base_python or sys.executable)
+
+    def _bin_paths(self) -> tuple[Path, Path]:
+        if os.name == "nt":
+            scripts = self.venv_dir / "Scripts"
+            return scripts / "python.exe", scripts / "pip.exe"
+        bin_dir = self.venv_dir / "bin"
+        return bin_dir / "python", bin_dir / "pip"
+
+    def ensure_venv(
+        self,
+        *,
+        install_requirements: bool = False,
+        extra_packages: list[str] | None = None,
+        timeout_sec: float = 180.0,
+    ) -> BootstrapResult:
+        """Create venv if missing, then optionally install project requirements safely."""
+        py_exe, pip_exe = self._bin_paths()
+        created = False
+        logs: list[str] = []
+
+        if not py_exe.is_file():
+            self.venv_dir.parent.mkdir(parents=True, exist_ok=True)
+            proc = subprocess.run(
+                [self.base_python, "-m", "venv", str(self.venv_dir)],
+                cwd=str(self.workspace_root),
+                env=build_safe_shell_env(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec,
+                check=False,
+            )
+            if proc.returncode != 0:
+                return BootstrapResult(
+                    ok=False,
+                    venv_path=str(self.venv_dir),
+                    python_exe=str(py_exe),
+                    pip_exe=str(pip_exe),
+                    created=False,
+                    output=scrub_secrets(proc.stdout),
+                    error=scrub_secrets(proc.stderr.strip() or f"venv exited {proc.returncode}"),
+                )
+            created = True
+            logs.append(f"Created isolated venv at {self.venv_dir}")
+
+        installed: list[str] = []
+        safe_env = build_safe_shell_env(venv_path=self.venv_dir)
+
+        if install_requirements:
+            req_file = self.workspace_root / "requirements.txt"
+            pyproject = self.workspace_root / "pyproject.toml"
+            install_cmds: list[tuple[str, list[str]]] = []
+            if req_file.is_file():
+                install_cmds.append(
+                    ("requirements.txt", [str(py_exe), "-m", "pip", "install", "-r", str(req_file)])
+                )
+            elif pyproject.is_file():
+                install_cmds.append(
+                    ("pyproject.toml", [str(py_exe), "-m", "pip", "install", "-e", "."])
+                )
+            for pkg in extra_packages or []:
+                install_cmds.append((pkg, [str(py_exe), "-m", "pip", "install", pkg]))
+
+            for label, cmd in install_cmds:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=str(self.workspace_root),
+                    env=safe_env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout_sec,
+                    check=False,
+                )
+                combined = scrub_secrets((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+                if proc.returncode != 0:
+                    return BootstrapResult(
+                        ok=False,
+                        venv_path=str(self.venv_dir),
+                        python_exe=str(py_exe),
+                        pip_exe=str(pip_exe),
+                        created=created,
+                        installed_specs=installed,
+                        output="\n".join(logs),
+                        error=f"Failed installing '{label}': {combined[:600]}",
+                    )
+                installed.append(label)
+                logs.append(f"Installed {label}")
+
+        return BootstrapResult(
+            ok=True,
+            venv_path=str(self.venv_dir),
+            python_exe=str(py_exe),
+            pip_exe=str(pip_exe),
+            created=created,
+            installed_specs=installed,
+            output="\n".join(logs),
+        )

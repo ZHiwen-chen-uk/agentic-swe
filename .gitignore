@@ -21,6 +21,10 @@ env/
 *.pem
 logs/
 runs/
+.agent_workspace/
+.agent_logs/
+.agent_swe/
+billing_baselines.json
 state.json
 events.jsonl
 

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentic-swe"
-version = "0.3.0"
-description = "Self-built multi-agent software engineering collaboration system (Phase 3 Cockpit & Parallel DAG)"
+version = "1.0.0"
+description = "Self-built multi-agent software engineering collaboration system (v1.0 full runtime, eval harness & cloud sync)"
 readme = "docs/ARCHITECTURE_v2.md"
 requires-python = ">=3.11"
 dependencies = [
