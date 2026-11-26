@@ -906,7 +906,7 @@
             </div>
             <div class="pixel-hud-bar">
               <span class="pixel-hud-speech" id="pixelHudSpeech">🏡 工作室就绪 · 二楼：方案决策 ⚔ 红队反方</span>
-              <span class="pixel-hud-hint">点击工位换座</span>
+              <span class="pixel-hud-hint mono" id="pixelClockReadout" title="与本机现实时间实时同步（含日出/白天/黄昏/夜晚天色）">🕐 --:--</span>
             </div>
           </div>
 
@@ -1767,6 +1767,103 @@
       px(x + 8 + sw, y - 3, 4, 3, "#95d5b2");
     }
 
+    // === Real-Time Local Clock & Stardew Day/Night Atmosphere ===
+    function getRealTimeAtmosphere() {
+      const now = new Date();
+      const h = now.getHours();
+      const m = now.getMinutes();
+      const s = now.getSeconds();
+      const ms = now.getMilliseconds();
+      const hourFloat = h + m / 60 + s / 3600;
+      const hh = String(h).padStart(2, "0");
+      const mm = String(m).padStart(2, "0");
+
+      if (hourFloat >= 5.5 && hourFloat < 8.5) {
+        const prog = (hourFloat - 5.5) / 3.0;
+        return {
+          now, h, m, s, ms, hourFloat, timeText: `🌅 ${hh}:${mm}`,
+          phase: "dawn",
+          sky: ["#3a4b8a", "#7b5e96", "#d98477", "#f7c78a"],
+          pineDark: "#1c3842", pineLight: "#295259",
+          houseRoof: "#4a3346", houseLight: false,
+          cloudCol: "#ffe4d6", cloudShade: "#e8b4a8",
+          wallCol: "#593b2a", beamCol: "#351f14", wainscot: "#784e32",
+          planks: ["#945f38", "#8a5733", "#9b653d", "#82512f"],
+          lanternLit: hourFloat < 7.0,
+          sunProgress: prog * 0.25,
+          showStars: hourFloat < 6.4,
+          showMoon: false,
+          showSun: true,
+          sunCol: "#fde047",
+          sunBeam: "rgba(255, 222, 168, 0.14)",
+          ambientTint: "rgba(255, 196, 140, 0.06)",
+        };
+      }
+      if (hourFloat >= 8.5 && hourFloat < 17.0) {
+        const prog = (hourFloat - 8.5) / 8.5;
+        return {
+          now, h, m, s, ms, hourFloat, timeText: `☀️ ${hh}:${mm}`,
+          phase: "day",
+          sky: ["#3592e6", "#5bb4f7", "#8cd3fc", "#c7ecff"],
+          pineDark: "#1b593a", pineLight: "#2c784c",
+          houseRoof: "#9e3b33", houseLight: false,
+          cloudCol: "#ffffff", cloudShade: "#dbeafe",
+          wallCol: "#634330", beamCol: "#3b2417", wainscot: "#825638",
+          planks: ["#9e673d", "#945f37", "#a66d42", "#8b5833"],
+          lanternLit: false,
+          sunProgress: 0.15 + prog * 0.72,
+          showStars: false,
+          showMoon: false,
+          showSun: true,
+          sunCol: "#fef08a",
+          sunBeam: "rgba(255, 248, 214, 0.16)",
+          ambientTint: null,
+        };
+      }
+      if (hourFloat >= 17.0 && hourFloat < 19.5) {
+        const prog = (hourFloat - 17.0) / 2.5;
+        return {
+          now, h, m, s, ms, hourFloat, timeText: `🌇 ${hh}:${mm}`,
+          phase: "sunset",
+          sky: ["#2c235c", "#7c345d", "#d95d43", "#f6b74c"],
+          pineDark: "#1a1f36", pineLight: "#2b2540",
+          houseRoof: "#3d2236", houseLight: prog > 0.35,
+          cloudCol: "#ffd0a6", cloudShade: "#c96e6b",
+          wallCol: "#543526", beamCol: "#301c13", wainscot: "#73472d",
+          planks: ["#8c5631", "#824e2c", "#945b35", "#7a4929"],
+          lanternLit: true,
+          sunProgress: 0.78 + prog * 0.22,
+          showStars: prog > 0.65,
+          showMoon: false,
+          showSun: prog < 0.85,
+          sunCol: "#fb923c",
+          sunBeam: "rgba(251, 146, 60, 0.13)",
+          ambientTint: "rgba(234, 88, 12, 0.08)",
+        };
+      }
+      // Night (19:30 .. 05:30)
+      const nightElapsed = hourFloat >= 19.5 ? (hourFloat - 19.5) : (hourFloat + 4.5);
+      const moonProg = Math.max(0, Math.min(1, nightElapsed / 10.0));
+      return {
+        now, h, m, s, ms, hourFloat, timeText: `🌙 ${hh}:${mm}`,
+        phase: "night",
+        sky: ["#09132e", "#10214a", "#193369", "#22427d"],
+        pineDark: "#0b2233", pineLight: "#0f2d40",
+        houseRoof: "#14223b", houseLight: true,
+        cloudCol: null, cloudShade: null,
+        wallCol: "#472f22", beamCol: "#29170f", wainscot: "#664028",
+        planks: ["#80502e", "#764829", "#875431", "#6f4326"],
+        lanternLit: true,
+        sunProgress: moonProg,
+        showStars: true,
+        showMoon: true,
+        showSun: false,
+        sunCol: "#fde68a",
+        sunBeam: null,
+        ambientTint: "rgba(10, 18, 42, 0.16)",
+      };
+    }
+
     function drawPixelOffice() {
       const canvas = document.getElementById("pixelOfficeCanvas");
       if (!canvas) return;
@@ -1774,80 +1871,112 @@
       if (!ctx) return;
       ctx.imageSmoothingEnabled = false;
       const f = pixelFrame;
+      const atm = getRealTimeAtmosphere();
 
       const px = (x, y, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
 
-      // ==================== 1. COZY TIMBER & PLASTER BACK WALL (y=0..52) ====================
-      px(0, 0, PX_W, 52, "#4b3224");
-      // Top ceiling beam with highlight & shadow
-      px(0, 0, PX_W, 5, "#2b1910");
+      // ==================== 1. REAL-TIME COZY TIMBER & PLASTER BACK WALL (y=0..52) ====================
+      px(0, 0, PX_W, 52, atm.wallCol);
+      px(0, 0, PX_W, 5, atm.beamCol);
       px(0, 5, PX_W, 2, "#63402a");
       px(0, 7, PX_W, 1, "#24150d");
-      // Vertical timber studs & warm plaster panels
       for (let x = 0; x < PX_W; x += 45) {
         px(x, 7, 4, 30, "#3a2419");
         px(x + 1, 7, 1, 30, "#593927");
       }
       // Lower oak wainscoting paneling (y=36..52)
-      px(0, 36, PX_W, 16, "#69432a");
-      px(0, 35, PX_W, 2, "#9c6942"); // chair rail highlight
+      px(0, 36, PX_W, 16, atm.wainscot);
+      px(0, 35, PX_W, 2, "#9c6942");
       px(0, 37, PX_W, 1, "#452918");
       for (let x = 6; x < PX_W; x += 22) {
         px(x, 39, 16, 10, "#5b3923");
-        px(x + 1, 40, 14, 8, "#734b30");
+        px(x + 1, 40, 14, 8, atm.wainscot);
       }
-      px(0, 50, PX_W, 2, "#3a2214"); // baseboard
+      px(0, 50, PX_W, 2, "#3a2214");
 
-      // Large Starry Night Windows (Left & Right)
+      // Large Real-Time Sky Windows (Dawn / Day / Sunset / Night!)
       [[14, 9], [280, 9]].forEach(([wx, wy], wi) => {
-        px(wx - 2, wy - 1, 70, 34, "#3b2315"); // deep outer shadow
-        px(wx, wy, 66, 30, "#7c4e2e");         // oak frame
-        px(wx + 1, wy + 1, 64, 1, "#a66f45");  // top bevel
-        // 4-band night sky gradient
-        px(wx + 4, wy + 4, 58, 6, "#09132e");
-        px(wx + 4, wy + 10, 58, 6, "#10214a");
-        px(wx + 4, wy + 16, 58, 5, "#193369");
-        px(wx + 4, wy + 21, 58, 5, "#22427d");
-        // Twinkling multi-phase pixel stars
-        const stars = [[9, 7], [19, 11], [29, 6], [42, 13], [52, 7], [14, 16], [36, 9], [56, 15]];
-        stars.forEach(([sx, sy], si) => {
-          const phase = ((f >> 3) + si + wi * 2) % 5;
-          const col = phase === 0 ? "#ffffff" : (phase === 2 ? "#fde68a" : "#93c5fd");
-          px(wx + sx, wy + sy, phase === 0 ? 2 : 1, 1, col);
-        });
-        // Periodic shooting star in left window!
-        const shoot = f % 140;
-        if (wi === 0 && shoot < 16) {
-          const sx = wx + 48 - shoot * 2;
-          const sy = wy + 6 + Math.floor(shoot * 0.7);
-          px(sx, sy, 2, 1, "#ffffff");
-          px(sx + 2, sy - 1, 3, 1, "#fde68a");
-          px(sx + 5, sy - 2, 2, 1, "rgba(147,197,253,0.6)");
+        px(wx - 2, wy - 1, 70, 34, "#3b2315");
+        px(wx, wy, 66, 30, "#7c4e2e");
+        px(wx + 1, wy + 1, 64, 1, "#a66f45");
+        // 4-band real-time sky gradient
+        px(wx + 4, wy + 4, 58, 6, atm.sky[0]);
+        px(wx + 4, wy + 10, 58, 6, atm.sky[1]);
+        px(wx + 4, wy + 16, 58, 5, atm.sky[2]);
+        px(wx + 4, wy + 21, 58, 5, atm.sky[3]);
+
+        // Stars & periodic shooting star (night / dusk / early dawn)
+        if (atm.showStars) {
+          const stars = [[9, 7], [19, 11], [29, 6], [42, 13], [52, 7], [14, 16], [36, 9], [56, 15]];
+          stars.forEach(([sx, sy], si) => {
+            const phase = ((f >> 3) + si + wi * 2) % 5;
+            const col = phase === 0 ? "#ffffff" : (phase === 2 ? "#fde68a" : "#93c5fd");
+            px(wx + sx, wy + sy, phase === 0 ? 2 : 1, 1, col);
+          });
+          const shoot = f % 140;
+          if (wi === 0 && atm.phase === "night" && shoot < 16) {
+            const sx = wx + 48 - shoot * 2;
+            const sy = wy + 6 + Math.floor(shoot * 0.7);
+            px(sx, sy, 2, 1, "#ffffff");
+            px(sx + 2, sy - 1, 3, 1, "#fde68a");
+            px(sx + 5, sy - 2, 2, 1, "rgba(147,197,253,0.6)");
+          }
         }
+
+        // Real-time Sun or Crescent Moon arcing across Left Window
+        if (wi === 0 && atm.showSun) {
+          const sx = wx + 10 + Math.round(atm.sunProgress * 42);
+          const arcY = Math.round(Math.sin(atm.sunProgress * Math.PI) * 8);
+          const sy = wy + 15 - arcY;
+          px(sx - 4, sy - 4, 11, 11, "rgba(254,240,138,0.24)");
+          px(sx - 2, sy - 3, 7, 9, atm.sunCol);
+          px(sx - 3, sy - 2, 9, 7, atm.sunCol);
+          px(sx - 1, sy - 1, 5, 5, "#ffffff");
+        } else if (wi === 0 && atm.showMoon) {
+          const mxMoon = wx + 10 + Math.round(atm.sunProgress * 42);
+          const arcY = Math.round(Math.sin(atm.sunProgress * Math.PI) * 7);
+          const myMoon = wy + 13 - arcY;
+          px(mxMoon - 2, myMoon - 1, 9, 9, "rgba(253,230,138,0.16)");
+          px(mxMoon, myMoon, 5, 7, "#fde68a");
+          px(mxMoon - 1, myMoon + 1, 7, 5, "#fde68a");
+          px(mxMoon + 2, myMoon + 1, 5, 5, atm.sky[0]);
+        }
+
+        // Drifting fluffy Stardew clouds during dawn / day / sunset
+        if (atm.cloudCol) {
+          const drift1 = Math.floor((f * 0.14 + wi * 24) % 52);
+          const c1x = wx + 5 + drift1;
+          if (c1x + 12 < wx + 61) {
+            px(c1x + 2, wy + 7, 8, 3, atm.cloudCol);
+            px(c1x, wy + 9, 12, 3, atm.cloudCol);
+            px(c1x + 1, wy + 11, 10, 1, atm.cloudShade);
+          }
+          const drift2 = Math.floor((f * 0.09 + wi * 11 + 26) % 50);
+          const c2x = wx + 5 + drift2;
+          if (c2x + 10 < wx + 61) {
+            px(c2x + 2, wy + 13, 6, 2, atm.cloudCol);
+            px(c2x, wy + 14, 10, 2, atm.cloudShade);
+          }
+        }
+
+        // Distant pine silhouettes & Stardew farmhouse roof
         if (wi === 0) {
-          // Crescent Moon with subtle glow halo
-          px(wx + 46, wy + 6, 9, 9, "rgba(253,230,138,0.14)");
-          px(wx + 48, wy + 7, 5, 7, "#fde68a");
-          px(wx + 47, wy + 8, 7, 5, "#fde68a");
-          px(wx + 50, wy + 8, 5, 5, "#09132e");
+          px(wx + 6, wy + 21, 10, 5, atm.pineDark);
+          px(wx + 9, wy + 18, 4, 3, atm.pineDark);
+          px(wx + 22, wy + 22, 12, 4, atm.pineLight);
+          px(wx + 44, wy + 20, 14, 6, atm.pineDark);
+          px(wx + 48, wy + 17, 6, 3, atm.pineDark);
         } else {
-          // Distant stardew pine ridge + glowing farmhouse roof pixel
-          px(wx + 8, wy + 20, 8, 6, "#0b2233");
-          px(wx + 10, wy + 17, 4, 3, "#0b2233");
-          px(wx + 20, wy + 19, 10, 7, "#0f2d40");
-          px(wx + 22, wy + 16, 6, 3, "#0f2d40");
-          px(wx + 42, wy + 20, 12, 6, "#14223b");
-          px(wx + 46, wy + 22, 3, 2, "#fbbf24"); // tiny warm distant window!
+          px(wx + 8, wy + 20, 8, 6, atm.pineDark);
+          px(wx + 10, wy + 17, 4, 3, atm.pineDark);
+          px(wx + 20, wy + 19, 10, 7, atm.pineLight);
+          px(wx + 22, wy + 16, 6, 3, atm.pineLight);
+          px(wx + 42, wy + 20, 12, 6, atm.houseRoof);
+          px(wx + 44, wy + 18, 8, 2, atm.houseRoof);
+          px(wx + 46, wy + 22, 3, 2, atm.houseLight ? "#fbbf24" : "#334155");
         }
-        // Pine treeline bottom left window
-        if (wi === 0) {
-          px(wx + 6, wy + 21, 10, 5, "#0b2233");
-          px(wx + 9, wy + 18, 4, 3, "#0b2233");
-          px(wx + 22, wy + 22, 12, 4, "#0f2d40");
-          px(wx + 44, wy + 20, 14, 6, "#0b2233");
-          px(wx + 48, wy + 17, 6, 3, "#0b2233");
-        }
-        // Wooden muntins & sill ledge
+
+        // Wooden window muntins & sill ledge
         px(wx + 32, wy + 4, 2, 22, "#7c4e2e");
         px(wx + 4, wy + 15, 58, 2, "#7c4e2e");
         px(wx - 2, wy + 29, 70, 4, "#9c6942");
@@ -1855,7 +1984,6 @@
       });
 
       // Framed Blueprint & Red-Team Crest Wall Hangings flanking Clock
-      // Left Frame: Mini Architecture DAG Blueprint
       px(114, 12, 36, 22, "#593822");
       px(116, 14, 32, 18, "#102847");
       px(120, 18, 5, 4, "#38bdf8");
@@ -1864,7 +1992,7 @@
       px(140, 21, 5, 4, "#fde047");
       px(125, 19, 5, 1, "#93c5fd");
       px(135, 22, 5, 1, "#93c5fd");
-      // Right Frame: Red-Team Opposition Shield Tapestry
+
       px(210, 12, 36, 22, "#593822");
       px(212, 14, 32, 18, "#38151d");
       px(224, 17, 8, 9, "#e07a5f");
@@ -1872,39 +2000,48 @@
       px(226, 26, 4, 2, "#e07a5f");
       px(227, 19, 2, 4, "#b91c1c");
 
-      // Grand Stardew Pendulum Wall Clock (Center)
+      // Grand Stardew Real-Time Pendulum Wall Clock (Synced to Local System Clock!)
       px(166, 6, 28, 38, "#3b2214");
       px(168, 8, 24, 34, "#754829");
       px(169, 8, 22, 2, "#a36c43");
-      px(171, 10, 18, 17, "#f7e9cd"); // ivory face
-      px(179, 11, 2, 2, "#593822");   // 12 tick
-      px(179, 24, 2, 2, "#593822");   // 6 tick
-      px(172, 18, 2, 2, "#593822");   // 9 tick
-      px(186, 18, 2, 2, "#593822");   // 3 tick
-      const handAng = (f * 0.05) % (Math.PI * 2);
-      drawPxLine(ctx, 180, 18, 180 + Math.cos(handAng) * 5, 18 + Math.sin(handAng) * 5, "#b91c1c", 1);
-      drawPxLine(ctx, 180, 18, 180, 13, "#2b1910", 1);
+      px(171, 10, 18, 17, "#f7e9cd"); // ivory dial
+      px(179, 11, 2, 1, "#593822");   // 12
+      px(179, 25, 2, 1, "#593822");   // 6
+      px(172, 18, 1, 2, "#593822");   // 9
+      px(187, 18, 1, 2, "#593822");   // 3
+      const hourAng = (((atm.h % 12) + atm.m / 60) / 12) * Math.PI * 2 - Math.PI / 2;
+      const minAng = ((atm.m + atm.s / 60) / 60) * Math.PI * 2 - Math.PI / 2;
+      const secAng = (atm.s / 60) * Math.PI * 2 - Math.PI / 2;
+      // Hour hand (short, bold), Minute hand (longer), Second hand (red)
+      drawPxLine(ctx, 180, 18, 180 + Math.cos(hourAng) * 4.2, 18 + Math.sin(hourAng) * 4.2, "#2b1910", 2);
+      drawPxLine(ctx, 180, 18, 180 + Math.cos(minAng) * 6.4, 18 + Math.sin(minAng) * 6.4, "#3b2214", 1);
+      drawPxLine(ctx, 180, 18, 180 + Math.cos(secAng) * 6.8, 18 + Math.sin(secAng) * 6.8, "#dc2626", 1);
       px(179, 17, 2, 2, "#2b1910");
-      // Pendulum glass window + swinging gold pendulum
+      // Real 1Hz swinging golden pendulum synced to actual seconds
       px(173, 29, 14, 11, "#21130c");
-      const pendX = 180 + Math.round(Math.sin(f * 0.16) * 4);
+      const pendX = 180 + Math.round(Math.sin((atm.s + atm.ms / 1000) * Math.PI) * 4.5);
       drawPxLine(ctx, 180, 30, pendX, 37, "#d97706", 1);
       px(pendX - 2, 36, 4, 4, "#fde047");
 
-      // Warm Flickering Wall Sconce Lanterns
+      // Wall Sconce Lanterns (Automatically light up at sunset/night/early dawn, rest unlit in daytime!)
       [[95, 22], [265, 22]].forEach(([lx, ly]) => {
-        const fl = (f >> 2) % 3;
-        px(lx - 10, ly - 9, 20, 20, fl === 0 ? "rgba(245,158,11,0.10)" : "rgba(253,224,71,0.16)");
-        px(lx - 6, ly - 5, 12, 12, "rgba(253,224,71,0.18)");
         px(lx - 2, ly + 4, 4, 6, "#2c3748");
         px(lx - 4, ly - 3, 8, 8, "#475569");
-        px(lx - 3, ly - 2, 6, 6, "#f59e0b");
-        px(lx - 2, ly - 2 + (fl === 1 ? -1 : 0), 4, 4, "#fef08a");
-        px(lx - 1, ly - 1, 2, 2, "#ffffff");
+        if (atm.lanternLit) {
+          const fl = (f >> 2) % 3;
+          px(lx - 11, ly - 10, 22, 22, fl === 0 ? "rgba(245,158,11,0.12)" : "rgba(253,224,71,0.18)");
+          px(lx - 6, ly - 5, 12, 12, "rgba(253,224,71,0.20)");
+          px(lx - 3, ly - 2, 6, 6, "#f59e0b");
+          px(lx - 2, ly - 2 + (fl === 1 ? -1 : 0), 4, 4, "#fef08a");
+          px(lx - 1, ly - 1, 2, 2, "#ffffff");
+        } else {
+          px(lx - 3, ly - 2, 6, 6, "#64748b");
+          px(lx - 2, ly - 1, 4, 4, "#94a3b8");
+        }
       });
 
-      // ==================== 2. HONEY-OAK PLANK FLOOR (y=52..344) ====================
-      const plankShades = ["#855430", "#7c4d2c", "#8b5834", "#754828"];
+      // ==================== 2. REAL-TIME HONEY-OAK PLANK FLOOR (y=52..PX_H) ====================
+      const plankShades = atm.planks;
       for (let y = 52; y < PX_H; y += 8) {
         const row = Math.floor((y - 52) / 8);
         px(0, y, PX_W, 8, plankShades[row % plankShades.length]);
@@ -1914,11 +2051,19 @@
         for (let x = off; x < PX_W; x += 56) {
           px(x, y, 1, 7, "#59351d");
           px(x + 1, y + 1, 1, 6, "rgba(255,220,175,0.06)");
-          // Occasional subtle oak wood grain fleck
           px(x + 18, y + 3, 6, 1, "rgba(62,34,18,0.22)");
         }
       }
-      px(0, 52, PX_W, 4, "rgba(0,0,0,0.22)"); // wall drop shadow
+      px(0, 52, PX_W, 4, "rgba(0,0,0,0.20)");
+
+      // Warm Slanting Sunlight Shafts across balcony floor during dawn/day/sunset!
+      if (atm.sunBeam) {
+        [[18, 52], [284, 52]].forEach(([bx, by]) => {
+          for (let step = 0; step < 34; step += 2) {
+            px(bx + Math.floor(step * 0.45), by + step, 54 - Math.floor(step * 0.3), 2, atm.sunBeam);
+          }
+        });
+      }
 
       // ==================== 3. 2ND FLOOR EXECUTIVE COUNCIL BALCONY (AUTO-EXPANDABLE) ====================
       const lay = dynamicLayout;
@@ -2084,6 +2229,11 @@
           }
         }
         drawStardewPlant(ctx, 322, lay.engStartY - 6, f, 2.4);
+      }
+
+      // Subtle real-time ambient veil over timber floor & furniture (so glowing logos & monitors pop at night!)
+      if (atm.ambientTint) {
+        px(0, 52, PX_W, PX_H - 52, atm.ambientTint);
       }
 
       // ==================== 6. DRAW WORKSTATION DESKS + ANIMATED COMPANY LOGOS ====================
@@ -2302,7 +2452,9 @@
         px(sp.x, sp.y, 2, 2, sp.color);
       }
 
-      // Update Stardew Wooden Dialogue HUD Bar
+      // Update Stardew Wooden Dialogue HUD Bar + Live System Clock Readout
+      const clockEl = document.getElementById("pixelClockReadout");
+      if (clockEl) clockEl.textContent = atm.timeText;
       const hudEl = document.getElementById("pixelHudSpeech");
       if (hudEl && activeBubble) {
         hudEl.textContent = "💬 " + activeBubble;
@@ -2372,26 +2524,29 @@
       if (!ctx) return;
       ctx.imageSmoothingEnabled = false;
       const W = 176, H = 104, f = pixelFrame;
+      const atm = getRealTimeAtmosphere();
       const px = (x, y, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
-      const live = stationStates[station.role] || { state: "idle", text: "待命" };
+      const live = getStationLive(station);
       const working = live.state === "working";
       const alert = live.state === "alert";
       const done = live.state === "done";
 
-      // Cozy wooden cubicle walls & ceiling lamp beam
-      px(0, 0, W, 28, "#472f22");
-      px(0, 0, W, 4, "#29170f");
-      px(0, 24, W, 4, "#6e462c");
+      // Cozy wooden cubicle walls synced with real-time day/night tone
+      px(0, 0, W, 28, atm.wallCol);
+      px(0, 0, W, 4, atm.beamCol);
+      px(0, 24, W, 4, atm.wainscot);
       px(0, 24, W, 1, "#9c6942");
-      // Hanging warm ceiling bulb
+      // Hanging ceiling lamp (bright amber cone at night/sunset, subtle daylight cone in daytime)
       px(87, 4, 2, 6, "#334155");
-      px(84, 9, 8, 4, "#f59e0b");
-      px(86, 10, 4, 2, "#fef08a");
-      px(64, 13, 48, 26, working ? "rgba(253,224,71,0.12)" : "rgba(253,224,71,0.06)");
+      px(84, 9, 8, 4, atm.lanternLit ? "#f59e0b" : "#94a3b8");
+      px(86, 10, 4, 2, atm.lanternLit ? "#fef08a" : "#e2e8f0");
+      if (atm.lanternLit || working) {
+        px(64, 13, 48, 26, working ? "rgba(253,224,71,0.14)" : "rgba(253,224,71,0.08)");
+      }
 
-      // Honey-oak plank floor
+      // Real-time honey-oak plank floor
       for (let y = 28; y < H; y += 8) {
-        px(0, y, W, 8, ((y / 8) % 2 === 0) ? "#80502e" : "#744627");
+        px(0, y, W, 8, atm.planks[((y / 8) | 0) % atm.planks.length]);
         px(0, y + 7, W, 1, "#52301a");
       }
       // Small cubicle rug
