@@ -98,11 +98,19 @@ class RegisterModelSlotRequest(BaseModel):
     station_subtitle: str = ""
     input_price: float = Field(default=0.0, ge=0.0)
     output_price: float = Field(default=0.0, ge=0.0)
+    persist: bool = False
 
 
 class AssignRoleModelRequest(BaseModel):
     role: str = Field(..., min_length=1)
     model_alias: str = Field(..., min_length=1)
+    fallbacks: list[str] | None = None
+    persist: bool = False
+
+
+class BatchAssignRolesRequest(BaseModel):
+    assignments: dict[str, dict[str, Any]]
+    persist: bool = False
 
 
 class WorkspacePickRequest(BaseModel):
@@ -279,6 +287,7 @@ class DashboardApp:
                 "/api/knowledge/preferences/resolve",
                 "/api/cockpit/roster/register",
                 "/api/cockpit/roster/assign",
+                "/api/cockpit/roster/assign_batch",
                 "/api/workspace/pick",
             ):
                 return self._json_resp(
@@ -309,6 +318,7 @@ class DashboardApp:
                         station_subtitle=req.station_subtitle,
                         input_price=req.input_price,
                         output_price=req.output_price,
+                        persist=req.persist,
                     )
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:
@@ -318,7 +328,20 @@ class DashboardApp:
                 try:
                     req = AssignRoleModelRequest.model_validate(raw_data)
                     res = self.runtime.assign_role_model(
-                        role=req.role, model_alias=req.model_alias
+                        role=req.role,
+                        model_alias=req.model_alias,
+                        fallbacks=req.fallbacks,
+                        persist=req.persist,
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/cockpit/roster/assign_batch" and self.runtime is not None:
+                try:
+                    req = BatchAssignRolesRequest.model_validate(raw_data)
+                    res = self.runtime.assign_roles_batch(
+                        assignments=req.assignments, persist=req.persist
                     )
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:

@@ -280,29 +280,36 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     )
     app = DashboardApp(billing, runtime=runtime)
 
-    # 1. Verify redesigned HTML includes Billing Wheel, Codex Composer, Folder Picker, and Pixel AI Studio
+    # 1. Verify redesigned HTML includes Billing Wheel, Codex Composer, Pixel Studio, Cubicles, and Role Matrix
     html = app.handle("GET", "/").text
     assert "billingWheelSvg" in html
     assert "composerInput" in html
     assert "headerPickFolderBtn" in html
     assert "pixelOfficeCanvas" in html
     assert "drawBrandLogoSprite" in html
-    assert 'width="360" height="344"' in html
+    assert 'width="360" height="268"' in html
+    assert "openAssignRolesBtn" in html
+    assert "assignRolesModal" in html
+    assert "auxCubiclesTray" in html
     assert "tierExecutive" in html
     assert "tierEngineering" in html
     assert "预留 AI 工位" in html
 
-    # 2. Roster returns Executive Council (Critic red-team + Architect planner) + Engineering desks (with GPT)
+    # 2. Roster returns Executive Council + Core/Cubicle visibility + Roles table + Multi-vendor presets
     r_ros = app.handle("GET", "/api/cockpit/roster")
     assert r_ros.status == 200
-    stations = r_ros.json()["stations"]
+    ros_data = r_ros.json()
+    stations = ros_data["stations"]
     exec_stations = [s for s in stations if s["tier"] == "executive"]
     assert {s["role"] for s in exec_stations} == {"critic", "architect"}
     assert any(s["brand"] == "claude" for s in exec_stations)
     assert any(s["brand"] == "gemini" for s in stations)
     assert any(s["brand"] == "gpt" for s in stations)
+    assert any(s["role"] == "librarian" and s["visibility"] == "cubicle" for s in stations)
+    assert len(ros_data["roles"]) >= 5
+    assert len(ros_data["model_presets"]) >= 6
 
-    # 3. Dynamically register a brand-new extensible AI (DeepSeek) into a new slot
+    # 3. Dynamically register a brand-new extensible AI (DeepSeek) into an on-demand cubicle
     r_reg = app.handle(
         "POST",
         "/api/cockpit/roster/register",
@@ -331,6 +338,30 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     tester_st = next(s for s in r_asg.json()["roster"]["stations"] if s["role"] == "tester")
     assert tester_st["model_alias"] == "gpt-4o"
     assert tester_st["brand"] == "gpt"
+
+    # 4b. Batch role assignment + YAML persistence into an isolated temp models.yaml
+    temp_yaml = tmp_path / "models_test.yaml"
+    cfg.models_yaml_path = temp_yaml
+    r_batch = app.handle(
+        "POST",
+        "/api/cockpit/roster/assign_batch",
+        json.dumps(
+            {
+                "assignments": {
+                    "architect": {"primary": "claude-sonnet", "fallbacks": ["gemini-2.5-pro"]},
+                    "critic": {"primary": "gpt-4o", "fallbacks": ["claude-sonnet"]},
+                    "coder": {"primary": "deepseek-r1", "fallbacks": ["claude-sonnet"]},
+                },
+                "persist": True,
+            }
+        ).encode("utf-8"),
+    )
+    assert r_batch.status == 200
+    assert temp_yaml.is_file()
+    reloaded = AppConfig.load(project_root=project_root, models_yaml=temp_yaml)
+    assert reloaded.registry.roles["architect"].primary == "claude-sonnet"
+    assert reloaded.registry.roles["critic"].primary == "gpt-4o"
+    assert reloaded.registry.roles["coder"].primary == "deepseek-r1"
 
     # 5. Native folder picker & fallback directory browser APIs work cleanly
     r_pick = app.handle("POST", "/api/workspace/pick", b"{}")

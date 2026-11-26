@@ -216,6 +216,7 @@ class CockpitRuntime:
             tier: str,
             title: str,
             subtitle: str,
+            visibility: str = "core",
             preferred_brand_hint: str | None = None,
         ) -> dict[str, Any]:
             route = reg.roles.get(role_key)
@@ -231,6 +232,7 @@ class CockpitRuntime:
                 "station_id": f"station_{role_key}",
                 "role": role_key,
                 "tier": tier,
+                "visibility": visibility,
                 "title": title,
                 "subtitle": subtitle,
                 "model_alias": primary_alias or "unassigned",
@@ -238,6 +240,7 @@ class CockpitRuntime:
                 "provider": m_cfg.provider if m_cfg else "custom",
                 "brand": brand,
                 "fallbacks": fallbacks,
+                "temperature": route.temperature if route else 0.1,
                 "api_key_configured": (
                     (m_cfg.is_local_free() or m_cfg.resolve_api_key() is not None)
                     if m_cfg is not None
@@ -246,11 +249,12 @@ class CockpitRuntime:
                 "extensible": False,
             }
 
-        # Tier 1 (2nd-Floor Executive Council): Planner (Architect) vs Red-Team Opposition (Critic)
+        # Core 4 Seats (Always visible in Main Studio) + On-Demand Pop-up Cubicles (Hidden until active)
         stations: list[dict[str, Any]] = [
             _station_for_role(
                 "critic",
                 tier="executive",
+                visibility="core",
                 title="红队反方 · 异议官",
                 subtitle="给决策层提反对意见 · 只读源码查证 / Blocker 否决 / 申诉仲裁",
                 preferred_brand_hint="claude",
@@ -258,14 +262,15 @@ class CockpitRuntime:
             _station_for_role(
                 "architect",
                 tier="executive",
+                visibility="core",
                 title="方案决策官",
                 subtitle="全局架构决策 · DAG 任务拆解 · 接口契约制定",
                 preferred_brand_hint="gemini",
             ),
-            # Tier 2 (1st-Floor Engineering Hall): Functional desks by specialty
             _station_for_role(
                 "coder",
                 tier="engineering",
+                visibility="core",
                 title="核心开发",
                 subtitle="src/ 编码实现 · 缺陷自愈",
                 preferred_brand_hint="claude",
@@ -273,21 +278,23 @@ class CockpitRuntime:
             _station_for_role(
                 "tester",
                 tier="engineering",
+                visibility="core",
                 title="质量测试",
                 subtitle="tests/ 锁测 · 确定性门禁",
                 preferred_brand_hint="gpt",
             ),
-            # Tier 3 (Study & Extensible AI Bay)
+            # Auxiliary Pop-up Cubicle: hidden when idle, opens a mini Stardew cubicle when activated
             _station_for_role(
                 "librarian",
                 tier="support",
+                visibility="cubicle",
                 title="记忆蒸馏",
-                subtitle="热 Wiki · 向量 RAG",
+                subtitle="热 Wiki · 向量 RAG（用时弹出独立隔间）",
                 preferred_brand_hint="gemini",
             ),
         ]
 
-        # Include GPT standby / cross-model verification desk on Engineering Hall if gpt-4o isn't primary
+        # Include GPT standby / cross-model verification cubicle if gpt-4o isn't already a primary seat
         primaries = {s["model_alias"] for s in stations}
         if "gpt-4o" in reg.models and "gpt-4o" not in primaries:
             gpt_cfg = reg.models["gpt-4o"]
@@ -295,21 +302,26 @@ class CockpitRuntime:
                 {
                     "station_id": "station_gpt_reviewer",
                     "role": "reviewer_fallback",
-                    "tier": "engineering",
+                    "tier": "support",
+                    "visibility": "cubicle",
                     "title": "GPT 异构护航",
-                    "subtitle": "GPT Fallback · 跨模型复核与兜底",
+                    "subtitle": "GPT Fallback · 跨模型复核（用时弹出隔间）",
                     "model_alias": gpt_cfg.alias,
                     "model_id": gpt_cfg.model_id,
                     "provider": gpt_cfg.provider,
                     "brand": "gpt",
                     "fallbacks": [],
+                    "temperature": 0.1,
                     "api_key_configured": gpt_cfg.resolve_api_key() is not None,
                     "extensible": False,
                 }
             )
 
         with self._lock:
-            stations.extend(list(self._custom_stations))
+            for cs in self._custom_stations:
+                entry = dict(cs)
+                entry.setdefault("visibility", "cubicle")
+                stations.append(entry)
 
         models_info = [
             {
@@ -320,14 +332,58 @@ class CockpitRuntime:
                 "api_key_env": cfg.api_key_env,
                 "api_key_configured": cfg.is_local_free() or cfg.resolve_api_key() is not None,
                 "is_local_free": cfg.is_local_free(),
+                "input_price": cfg.pricing_per_1m.input,
+                "output_price": cfg.pricing_per_1m.output,
             }
             for alias, cfg in reg.models.items()
+        ]
+
+        role_meta = {
+            "architect": ("方案决策官 (architect)", "规划系统架构、拆解 DAG 节点与接口契约", "core"),
+            "critic": ("红队反方 · 提反对意见 (critic)", "只读查证源码、提 Blocker 反对意见、仲裁测试申诉", "core"),
+            "coder": ("核心开发 (coder)", "编写 src/ 业务代码、在熔断约束下定点修复缺陷", "core"),
+            "tester": ("质量测试 (tester)", "编写 tests/ 契约测试并执行确定性集成门禁", "core"),
+            "librarian": ("记忆蒸馏 (librarian)", "异步更新项目热 Wiki 与冷经验向量 RAG（按需隔间）", "cubicle"),
+        }
+        roles_table = []
+        ordered_roles = ["architect", "critic", "coder", "tester", "librarian"] + [
+            r for r in sorted(reg.roles.keys()) if r not in role_meta
+        ]
+        for rk in ordered_roles:
+            if rk not in reg.roles:
+                continue
+            route = reg.roles[rk]
+            title, desc, vis = role_meta.get(rk, (rk, "自定义 Agent 职能", "cubicle"))
+            roles_table.append(
+                {
+                    "role": rk,
+                    "title": title,
+                    "description": desc,
+                    "visibility": vis,
+                    "primary": route.primary,
+                    "fallbacks": list(route.fallbacks),
+                    "temperature": route.temperature,
+                }
+            )
+
+        model_presets = [
+            {"label": "Claude Opus 4", "alias": "claude-opus", "provider": "anthropic", "model_id": "claude-opus-4-20250514", "api_key_env": "ANTHROPIC_API_KEY", "base_url": "", "billing_url": "https://console.anthropic.com/settings/billing", "input_price": 15.0, "output_price": 75.0},
+            {"label": "Claude Haiku 3.5", "alias": "claude-haiku", "provider": "anthropic", "model_id": "claude-3-5-haiku-20241022", "api_key_env": "ANTHROPIC_API_KEY", "base_url": "", "billing_url": "https://console.anthropic.com/settings/billing", "input_price": 0.8, "output_price": 4.0},
+            {"label": "OpenAI o3", "alias": "openai-o3", "provider": "openai", "model_id": "o3", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 2.0, "output_price": 8.0},
+            {"label": "OpenAI GPT-4.1", "alias": "gpt-4.1", "provider": "openai", "model_id": "gpt-4.1", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 2.0, "output_price": 8.0},
+            {"label": "OpenAI GPT-4.1-mini", "alias": "gpt-4.1-mini", "provider": "openai", "model_id": "gpt-4.1-mini", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 0.4, "output_price": 1.6},
+            {"label": "DeepSeek R1", "alias": "deepseek-r1", "provider": "openai_compatible", "model_id": "deepseek-reasoner", "api_key_env": "DEEPSEEK_API_KEY", "base_url": "https://api.deepseek.com/v1", "billing_url": "https://platform.deepseek.com/usage", "input_price": 0.55, "output_price": 2.19},
+            {"label": "DeepSeek V3", "alias": "deepseek-v3", "provider": "openai_compatible", "model_id": "deepseek-chat", "api_key_env": "DEEPSEEK_API_KEY", "base_url": "https://api.deepseek.com/v1", "billing_url": "https://platform.deepseek.com/usage", "input_price": 0.27, "output_price": 1.10},
+            {"label": "Ollama Qwen3 Coder", "alias": "local-qwen3-coder", "provider": "openai_compatible", "model_id": "qwen3-coder:30b", "api_key_env": "LOCAL_LLM_API_KEY", "base_url": "http://127.0.0.1:11434/v1", "billing_url": "", "input_price": 0.0, "output_price": 0.0},
         ]
 
         return {
             "stations": stations,
             "models": models_info,
+            "roles": roles_table,
             "available_roles": sorted(reg.roles.keys()),
+            "models_yaml_path": str(self.app_config.models_yaml_path or ""),
+            "model_presets": model_presets,
             "extensible_providers": [
                 {"provider": "openai_compatible", "label": "OpenAI 兼容 (DeepSeek / OpenRouter / Ollama / vLLM / Kimi / GLM)"},
                 {"provider": "anthropic", "label": "Anthropic (Claude)"},
@@ -335,6 +391,12 @@ class CockpitRuntime:
                 {"provider": "gemini", "label": "Google Gemini"},
             ],
         }
+
+    def _persist_registry_if_requested(self, persist: bool) -> str | None:
+        if not persist or self.app_config.models_yaml_path is None:
+            return None
+        saved = self.app_config.registry.save_yaml(self.app_config.models_yaml_path)
+        return str(saved)
 
     def register_model_slot(
         self,
@@ -350,6 +412,7 @@ class CockpitRuntime:
         station_subtitle: str = "",
         input_price: float = 0.0,
         output_price: float = 0.0,
+        persist: bool = False,
     ) -> dict[str, Any]:
         """Dynamically register a new AI model endpoint into the registry & optional workstation slot."""
         cleaned_alias = alias.strip()
@@ -389,6 +452,7 @@ class CockpitRuntime:
                             "station_id": f"station_{role_key}",
                             "role": role_key,
                             "tier": "support",
+                            "visibility": "cubicle",
                             "title": station_title.strip() or f"扩展工位 · {role_key}",
                             "subtitle": station_subtitle.strip() or f"自定义 AI 节点 ({provider})",
                             "model_alias": cleaned_alias,
@@ -403,7 +467,6 @@ class CockpitRuntime:
                         }
                     )
         else:
-            # Add directly as a visible custom workstation card in the bottom extensible bay
             with self._lock:
                 self._custom_stations = [
                     s for s in self._custom_stations if s["model_alias"] != cleaned_alias
@@ -413,6 +476,7 @@ class CockpitRuntime:
                         "station_id": f"station_ext_{cleaned_alias}",
                         "role": f"ext_{cleaned_alias}",
                         "tier": "support",
+                        "visibility": "cubicle",
                         "title": station_title.strip() or cleaned_alias,
                         "subtitle": station_subtitle.strip() or f"已接入扩展 AI · {provider}",
                         "model_alias": cleaned_alias,
@@ -427,9 +491,17 @@ class CockpitRuntime:
                     }
                 )
 
-        return {"ok": True, "roster": self.get_roster()}
+        saved_path = self._persist_registry_if_requested(persist)
+        return {"ok": True, "saved_to": saved_path, "roster": self.get_roster()}
 
-    def assign_role_model(self, *, role: str, model_alias: str) -> dict[str, Any]:
+    def assign_role_model(
+        self,
+        *,
+        role: str,
+        model_alias: str,
+        fallbacks: list[str] | None = None,
+        persist: bool = False,
+    ) -> dict[str, Any]:
         """Reassign an existing agent role workstation to another configured model."""
         reg = self.app_config.registry
         if role not in reg.roles:
@@ -437,17 +509,73 @@ class CockpitRuntime:
         if model_alias not in reg.models:
             raise ValueError(f"Unknown model alias '{model_alias}'.")
         route = reg.roles[role]
-        old = route.primary
-        fbs = [fb for fb in route.fallbacks if fb != model_alias]
-        if old and old != model_alias and old not in fbs:
-            fbs.insert(0, old)
+        if fallbacks is not None:
+            cleaned_fbs: list[str] = []
+            for fb in fallbacks:
+                if fb and fb != model_alias:
+                    if fb not in reg.models:
+                        raise ValueError(f"Unknown fallback model alias '{fb}'.")
+                    if fb not in cleaned_fbs:
+                        cleaned_fbs.append(fb)
+            fbs = cleaned_fbs
+        else:
+            old = route.primary
+            fbs = [fb for fb in route.fallbacks if fb != model_alias]
+            if old and old != model_alias and old not in fbs:
+                fbs.insert(0, old)
         reg.roles[role] = RoleRouteConfig(
             primary=model_alias,
             fallbacks=fbs,
             temperature=route.temperature,
             max_tokens=route.max_tokens,
         )
-        return {"ok": True, "roster": self.get_roster()}
+        saved_path = self._persist_registry_if_requested(persist)
+        return {"ok": True, "saved_to": saved_path, "roster": self.get_roster()}
+
+    def assign_roles_batch(
+        self,
+        *,
+        assignments: dict[str, dict[str, Any]],
+        persist: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically update multiple role routes (primary + optional fallbacks) and optionally persist."""
+        reg = self.app_config.registry
+        staged: dict[str, RoleRouteConfig] = {}
+        for role, spec in assignments.items():
+            if role not in reg.roles:
+                raise ValueError(f"Unknown role '{role}'.")
+            primary = str(spec.get("primary") or "").strip()
+            if primary not in reg.models:
+                raise ValueError(f"Role '{role}' references unknown model '{primary}'.")
+            raw_fbs = spec.get("fallbacks")
+            route = reg.roles[role]
+            if isinstance(raw_fbs, list):
+                fbs: list[str] = []
+                for fb in raw_fbs:
+                    fb_s = str(fb).strip()
+                    if not fb_s or fb_s == primary:
+                        continue
+                    if fb_s not in reg.models:
+                        raise ValueError(f"Role '{role}' references unknown fallback '{fb_s}'.")
+                    if fb_s not in fbs:
+                        fbs.append(fb_s)
+            else:
+                fbs = [fb for fb in route.fallbacks if fb != primary]
+            temp = route.temperature
+            if spec.get("temperature") is not None:
+                temp = float(spec["temperature"])
+            staged[role] = RoleRouteConfig(
+                primary=primary,
+                fallbacks=fbs,
+                temperature=temp,
+                max_tokens=route.max_tokens,
+            )
+
+        for role, new_route in staged.items():
+            reg.roles[role] = new_route
+
+        saved_path = self._persist_registry_if_requested(persist)
+        return {"ok": True, "saved_to": saved_path, "roster": self.get_roster()}
 
     # === SSE Fanout ===
 

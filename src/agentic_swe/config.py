@@ -180,6 +180,38 @@ class ModelsRegistry(BaseModel):
                 chain.append(self.models[alias])
         return chain
 
+    def to_yaml_dict(self) -> dict[str, object]:
+        """Serialize registry cleanly into the standard models.yaml dictionary format."""
+        models_out: dict[str, object] = {}
+        for alias, cfg in self.models.items():
+            models_out[alias] = cfg.model_dump(exclude={"alias"}, exclude_none=True)
+        roles_out: dict[str, object] = {}
+        for role_name, route in self.roles.items():
+            roles_out[role_name] = route.model_dump(exclude_none=True)
+        return {
+            "defaults": self.defaults.model_dump(),
+            "models": models_out,
+            "roles": roles_out,
+        }
+
+    def save_yaml(self, path: str | Path) -> Path:
+        """Persist current models & role routes atomically to models.yaml."""
+        target = Path(path).resolve()
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        header = (
+            "# Agentic SWE Model Routing & Pricing Configuration\n"
+            "# Managed by Cockpit Role Assignment or manual edit.\n\n"
+        )
+        dumped = yaml.safe_dump(
+            self.to_yaml_dict(),
+            sort_keys=False,
+            allow_unicode=True,
+            default_flow_style=False,
+        )
+        tmp.write_text(header + dumped, encoding="utf-8")
+        tmp.replace(target)
+        return target
+
 
 class StoragePaths(BaseModel):
     """All runtime paths decoupled from source code."""
@@ -230,6 +262,7 @@ class AppConfig(BaseModel):
     safety: SafetySettings
     registry: ModelsRegistry
     orchestrator: OrchestratorSettings = Field(default_factory=OrchestratorSettings)
+    models_yaml_path: Path | None = None
 
     @classmethod
     def load(
@@ -287,4 +320,9 @@ class AppConfig(BaseModel):
             raw_yaml = yaml.safe_load(fh) or {}
 
         registry = ModelsRegistry.model_validate(raw_yaml)
-        return cls(paths=paths, safety=safety, registry=registry)
+        return cls(
+            paths=paths,
+            safety=safety,
+            registry=registry,
+            models_yaml_path=yaml_path,
+        )

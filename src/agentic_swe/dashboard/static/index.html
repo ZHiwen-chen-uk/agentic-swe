@@ -318,11 +318,143 @@
       display: block;
       width: 100%;
       height: auto;
-      aspect-ratio: 360 / 344;
+      aspect-ratio: 360 / 268;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
       cursor: pointer;
     }
+    /* On-Demand Pop-up Stardew Cubicles (Hidden when idle, spawned when active!) */
+    .aux-dock-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 7px;
+      padding: 5px 8px;
+      border-radius: 8px;
+      background: #111826;
+      border: 1px dashed #2a3b58;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .aux-dock-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .aux-peek-btn {
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid #2b3c5a;
+      background: #162033;
+      color: #b7c8e6;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .aux-peek-btn:hover { border-color: var(--accent); color: #ffffff; }
+    .aux-peek-btn.open { border-color: #f59e0b; background: rgba(245,158,11,0.16); color: #fde68a; }
+    .aux-cubicles-tray {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .aux-cubicles-tray:empty { display: none; }
+    .cubicle-pop {
+      background: #1a110c;
+      border: 2px solid #6b462b;
+      box-shadow: inset 0 0 0 1px #9c6942, 0 6px 18px rgba(0,0,0,0.45);
+      border-radius: 9px;
+      overflow: hidden;
+      animation: cubicleSlideIn 0.24s ease-out;
+    }
+    @keyframes cubicleSlideIn {
+      from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .cubicle-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 4px 7px;
+      background: #2b1c14;
+      border-bottom: 1px solid #593a24;
+      font-size: 10px;
+      color: #f3dfb8;
+      font-weight: 700;
+    }
+    .cubicle-close {
+      background: transparent;
+      border: none;
+      color: #b89872;
+      font-size: 11px;
+      cursor: pointer;
+      padding: 0 3px;
+    }
+    .cubicle-close:hover { color: #ffffff; }
+    .cubicle-canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 176 / 104;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      cursor: pointer;
+    }
+    .cubicle-foot {
+      padding: 4px 7px;
+      background: #21150f;
+      border-top: 1px solid #4a2f1d;
+      font-size: 10px;
+      color: #e6cca0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    /* Role Assignment Matrix Modal Styles */
+    .modal.wide { width: min(640px, 95vw); max-height: 90vh; overflow-y: auto; }
+    .role-matrix-row {
+      display: grid;
+      grid-template-columns: 1.25fr 1.15fr 1fr;
+      gap: 10px;
+      align-items: center;
+      padding: 10px 11px;
+      border-radius: 10px;
+      background: #0e1422;
+      border: 1px solid var(--border);
+      margin-bottom: 8px;
+    }
+    .role-matrix-row.critic-row { border-color: rgba(239,68,68,0.4); }
+    .role-badge-mini {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 9px;
+      font-weight: 700;
+      margin-left: 4px;
+      background: rgba(91,140,255,0.16);
+      color: #9ec0ff;
+    }
+    .role-badge-mini.cubicle { background: rgba(245,158,11,0.16); color: #fde68a; }
+    .preset-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .preset-chip {
+      padding: 4px 8px;
+      border-radius: 7px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #141e30;
+      border: 1px solid #2b3d5e;
+      color: #cfe0ff;
+      cursor: pointer;
+    }
+    .preset-chip:hover { border-color: var(--accent); background: #1a2842; color: #ffffff; }
     .pixel-hud-bar {
       display: flex;
       align-items: center;
@@ -779,22 +911,32 @@
     <aside class="secondary-col">
       <section class="stage-panel">
         <div class="stage-head">
-          <h2>🌾 AI 像素工作室</h2>
+          <h2>🌾 像素工作室</h2>
           <div class="stage-actions">
-            <button class="mini-btn active" id="toggleStageModeBtn" title="切换星露谷像素风 / 卡片模式">像素</button>
-            <button class="mini-btn" id="demoSimBtn" title="模拟 Claude / GPT / Gemini 协同工作动画">▶ 演示</button>
-            <button class="mini-btn" id="openAddAiBtn" title="接入新 AI 模型或自定义工位">＋ AI</button>
+            <button class="mini-btn active" id="openAssignRolesBtn" title="批量为各职能岗位分配不同厂商模型">🎛 分配职能</button>
+            <button class="mini-btn" id="demoSimBtn" title="模拟红队辩论、开发闭环及按需小隔间弹出动画">▶ 演示</button>
+            <button class="mini-btn" id="toggleStageModeBtn" title="切换星露谷像素风 / 卡片模式">像素</button>
+            <button class="mini-btn" id="openAddAiBtn" title="接入更多厂商模型 (Opus / o3 / DeepSeek / Ollama)">＋ AI</button>
           </div>
         </div>
 
-        <!-- Default Active: High-Detail Stardew Valley Pixel Logo Studio Canvas (360x344 Hi-Bit) -->
+        <!-- Default Active: Clean 4-Seat Core Hi-Bit Studio Canvas (360x268) + On-Demand Pop-up Cubicles -->
         <div id="pixelStageContainer">
           <div class="pixel-stage-wrap">
-            <canvas id="pixelOfficeCanvas" width="360" height="344"></canvas>
+            <canvas id="pixelOfficeCanvas" width="360" height="268"></canvas>
             <div class="pixel-hud-bar">
               <span class="pixel-hud-speech" id="pixelHudSpeech">🏡 工作室就绪 · 二楼：方案决策 ⚔ 红队反方</span>
-              <span class="pixel-hud-hint">点击工位换座</span>
+              <span class="pixel-hud-hint">点工位/分配职能</span>
             </div>
+          </div>
+
+          <!-- Dynamically spawned Stardew mini-cubicles ONLY when infrequent/aux roles are active! -->
+          <div class="aux-cubicles-tray" id="auxCubiclesTray"></div>
+
+          <!-- Quiet standby indicator bar for hidden auxiliary cubicles -->
+          <div class="aux-dock-bar" id="auxDockBar">
+            <span>🚪 按需小隔间</span>
+            <div class="aux-dock-pills" id="auxDockPills"></div>
           </div>
           <div class="pixel-legend" id="pixelLegendBar"></div>
         </div>
@@ -899,6 +1041,10 @@
       </div>
 
       <form id="registerAiForm">
+        <div class="form-row">
+          <label>一键填入主流厂商预设（可继续自定义）</label>
+          <div class="preset-chips" id="modelPresetChips"></div>
+        </div>
         <div class="form-grid-2">
           <div class="form-row">
             <label for="regAlias">模型别名 *</label>
@@ -909,7 +1055,7 @@
             <select id="regProvider">
               <option value="openai_compatible">openai_compatible</option>
               <option value="anthropic">anthropic (Claude)</option>
-              <option value="openai">openai (GPT)</option>
+              <option value="openai">openai (GPT / o-series)</option>
               <option value="gemini">gemini (Gemini)</option>
             </select>
           </div>
@@ -932,7 +1078,7 @@
           <div class="form-row">
             <label for="regAssignRole">分配职能工位 (可选)</label>
             <select id="regAssignRole">
-              <option value="">作为独立扩展 AI 工位挂载</option>
+              <option value="">作为按需小隔间挂载</option>
               <option value="architect">方案决策官 (architect)</option>
               <option value="critic">红队反方 · 提反对意见 (critic)</option>
               <option value="coder">核心开发 (coder)</option>
@@ -945,9 +1091,17 @@
             <input type="text" id="regStationTitle" placeholder="例如 DeepSeek 推理席" />
           </div>
         </div>
-        <div class="form-row">
-          <label for="regBillingUrl">官方计费页链接 (可选)</label>
-          <input type="url" id="regBillingUrl" placeholder="https://platform.deepseek.com/usage" />
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="regBillingUrl">官方计费页链接 (可选)</label>
+            <input type="url" id="regBillingUrl" placeholder="https://platform.deepseek.com/usage" />
+          </div>
+          <div class="form-row" style="justify-content:flex-end;display:flex;flex-direction:column;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--text);">
+              <input type="checkbox" id="regPersistYaml" checked style="width:auto;" />
+              同步写入 models.yaml
+            </label>
+          </div>
         </div>
         <div class="modal-footer">
           <span></span>
@@ -957,6 +1111,32 @@
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 4: ROLE ASSIGNMENT MATRIX (分配职能) ==================== -->
+  <div class="modal-backdrop" id="assignRolesModal">
+    <div class="modal wide">
+      <h3>🎛 分配 AI 职能与多厂商模型路由</h3>
+      <p class="hint">
+        自由将不同厂商的模型分配给各个核心与辅助岗位（支持独立设置<strong>主模型</strong>与<strong>降级备选模型</strong>）。勾选持久化后会自动写回 <code>models.yaml</code>，下次启动自动生效。
+      </p>
+      <div class="modal-error" id="assignRolesError"></div>
+      <div id="roleMatrixBody"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;padding:8px 10px;border-radius:8px;background:#0d1421;border:1px solid var(--border);">
+        <label style="display:flex;align-items:center;gap:7px;font-size:12px;cursor:pointer;">
+          <input type="checkbox" id="batchPersistYaml" checked style="width:auto;" />
+          <span>同步写入 <code id="yamlPathPreview">models.yaml</code> 持久化</span>
+        </label>
+        <button type="button" id="matrixAddModelBtn" class="mini-btn" style="padding:5px 10px;">＋ 新增其他厂商模型 (Opus / o3 / DeepSeek / Ollama...)</button>
+      </div>
+      <div class="modal-footer">
+        <span style="font-size:11px;color:var(--muted);" id="assignRolesSavedMsg"></span>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="cancelAssignRolesBtn">关闭</button>
+          <button type="button" class="primary" id="saveAssignRolesBtn">保存并应用全部职能</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -994,7 +1174,7 @@
 
     const BRAND_COLORS = {
       claude: "#e07a5f",
-      gpt: "#10a37f",
+      gpt: "#f1f5f9",
       gemini: "#60a5fa",
       deepseek: "#38bdf8",
       local: "#a78bfa",
@@ -1051,17 +1231,18 @@
         </svg>`;
       }
       if (brand === "gpt") {
-        // OpenAI GPT emerald 6-petal rosette knot
+        // OpenAI GPT — Sleek Monochrome Black & White 6-Petal Blossom Knot
         return `<svg class="ai-icon-svg spin-slow" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none">
-          <g stroke="#10a37f" stroke-width="1.8" fill="none">
-            <circle cx="12" cy="7.2" r="4.1"/>
-            <circle cx="16.2" cy="9.6" r="4.1"/>
-            <circle cx="16.2" cy="14.4" r="4.1"/>
-            <circle cx="12" cy="16.8" r="4.1"/>
-            <circle cx="7.8" cy="14.4" r="4.1"/>
-            <circle cx="7.8" cy="9.6" r="4.1"/>
+          <circle cx="12" cy="12" r="11" fill="#090b10" stroke="#3b4454" stroke-width="1"/>
+          <g stroke="#ffffff" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" fill="none">
+            <path d="M12 5.2a3.3 3.3 0 0 1 3.1 2.2l1.6 2.8a3.3 3.3 0 0 1-1.2 4.5"/>
+            <path d="M17.9 8.6a3.3 3.3 0 0 1-.4 3.8l-1.6 2.8a3.3 3.3 0 0 1-4.5 1.2"/>
+            <path d="M17.9 15.4a3.3 3.3 0 0 1-3.5 1.6h-3.2a3.3 3.3 0 0 1-3.3-3.3"/>
+            <path d="M12 18.8a3.3 3.3 0 0 1-3.1-2.2l-1.6-2.8a3.3 3.3 0 0 1 1.2-4.5"/>
+            <path d="M6.1 15.4a3.3 3.3 0 0 1 .4-3.8l1.6-2.8a3.3 3.3 0 0 1 4.5-1.2"/>
+            <path d="M6.1 8.6a3.3 3.3 0 0 1 3.5-1.6h3.2a3.3 3.3 0 0 1 3.3 3.3"/>
           </g>
-          <circle cx="12" cy="12" r="2.2" fill="#0b101b"/>
+          <polygon points="12,9.7 14,10.85 14,13.15 12,14.3 10,13.15 10,10.85" fill="#090b10"/>
         </svg>`;
       }
       if (brand === "gemini") {
@@ -1133,7 +1314,7 @@
             const share = Number(acc.total_spend_usd || 0) / totalSp;
             if (share <= 0) continue;
             const len = share * circ;
-            const col = acc.provider === "anthropic" ? "#e07a5f" : (acc.provider === "openai" ? "#10a37f" : "#60a5fa");
+            const col = acc.provider === "anthropic" ? "#e07a5f" : (acc.provider === "openai" ? "#e2e8f0" : "#60a5fa");
             arcsHtml += `
               <circle cx="50" cy="50" r="${r}" fill="none" stroke="${col}" stroke-width="9"
                 stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}"
@@ -1145,7 +1326,7 @@
         } else {
           // Subtle standby triad arc (Claude / GPT / Gemini)
           const seg = circ / 3 - 4;
-          const colors = ["#e07a5f", "#10a37f", "#60a5fa"];
+          const colors = ["#e07a5f", "#e2e8f0", "#60a5fa"];
           colors.forEach((col, i) => {
             arcsHtml += `
               <circle cx="50" cy="50" r="${r}" fill="none" stroke="${col}" stroke-opacity="0.55" stroke-width="8"
@@ -1165,7 +1346,7 @@
       document.getElementById("wheelSaved").textContent = fmtUsd(snap.total_cache_savings_usd, 3);
 
       const dotsHtml = (snap.accounts || []).slice(0, 4).map((a) => {
-        const col = a.provider === "anthropic" ? "#e07a5f" : (a.provider === "openai" ? "#10a37f" : (a.provider === "gemini" ? "#60a5fa" : "#a78bfa"));
+        const col = a.provider === "anthropic" ? "#e07a5f" : (a.provider === "openai" ? "#e2e8f0" : (a.provider === "gemini" ? "#60a5fa" : "#a78bfa"));
         const shortName = a.account_id === "anthropic" ? "Claude" : (a.account_id === "openai" ? "GPT" : (a.account_id === "gemini" ? "Gemini" : a.account_id.slice(0, 6)));
         return `<span class="wheel-dot-chip"><i class="dot-sq" style="background:${col};"></i>${escapeHtml(shortName)}</span>`;
       }).join("");
@@ -1181,64 +1362,54 @@
       openQuickCalibrateModal();
     });
 
-    // === High-Detail 360x344 Stardew Valley Pixel Logo Studio + Card Toggle ===
+    // === Clean 4-Seat Core Stardew Studio (360x268) + On-Demand Pop-up Cubicles ===
     let stageViewMode = "pixel"; // "pixel" | "card"
     let pixelFrame = 0;
     let hoveredSlotId = null;
     let pixelPackets = []; // glowing scrolls & red-team objection bolts between desks
     let pixelSparks = [];  // rising pixel particles & debate sparks
+    let manualOpenCubicles = new Set(); // auxiliary roles manually peeked by user
 
     const PX_W = 360;
-    const PX_H = 344;
+    const PX_H = 268;
 
     const PIXEL_SLOTS = [
       // 2nd Floor Executive Council: Architect (Decision Maker) ⚔ Critic (Red-Team Opposition)
-      { id: "exec_arch", role: "architect", x: 110, y: 98, w: 82, h: 52, tier: "executive", label: "方案决策" },
-      { id: "exec_crit", role: "critic", x: 250, y: 98, w: 82, h: 52, tier: "executive", label: "红队反方" },
-      // 1st Floor Engineering Hall
-      { id: "eng_coder", role: "coder", x: 66, y: 196, w: 78, h: 50, tier: "engineering", label: "核心开发" },
-      { id: "eng_test", role: "tester", x: 180, y: 196, w: 78, h: 50, tier: "engineering", label: "质量测试" },
-      { id: "eng_gpt", role: "reviewer_fallback", x: 294, y: 196, w: 78, h: 50, tier: "engineering", label: "GPT 护航" },
-      // Ground Floor Study & Extensible AI Bay
-      { id: "sup_lib", role: "librarian", x: 122, y: 296, w: 80, h: 50, tier: "support", label: "记忆蒸馏" },
-      { id: "ext", role: "__ext__", x: 246, y: 296, w: 80, h: 50, tier: "ext", label: "预留扩展" },
+      { id: "exec_arch", role: "architect", x: 108, y: 100, w: 90, h: 52, tier: "executive", label: "方案决策" },
+      { id: "exec_crit", role: "critic", x: 252, y: 100, w: 90, h: 52, tier: "executive", label: "红队反方" },
+      // 1st Floor Core Engineering Loop: Coder ⇄ Tester
+      { id: "eng_coder", role: "coder", x: 108, y: 204, w: 90, h: 52, tier: "engineering", label: "核心开发" },
+      { id: "eng_test", role: "tester", x: 252, y: 204, w: 90, h: 52, tier: "engineering", label: "质量测试" },
     ];
 
     function spawnPixelPacket(fromRole, toRole, color = "#fde047", isObjection = false) {
       const a = PIXEL_SLOTS.find((s) => s.role === fromRole);
       const b = PIXEL_SLOTS.find((s) => s.role === toRole);
-      if (!a || !b) return;
-      const pts = [];
-      pts.push({ x: a.x, y: a.y - 14 });
+      if (!a) return;
+      const pts = [{ x: a.x, y: a.y - 16 }];
+      if (!b) {
+        // Packet heading out the bottom threshold into an on-demand Pop-up Cubicle!
+        pts.push({ x: 180, y: 238 }, { x: 180, y: PX_H - 4 });
+        pixelPackets.push({ pts, seg: 0, t: 0, color, isObjection });
+        return;
+      }
       if (a.tier === "executive" && b.tier === "executive") {
-        // Direct high-arc debate packet across 2nd floor council
         pts.push({ x: (a.x + b.x) / 2, y: a.y - 24 });
       } else if (a.tier === "executive" && b.tier !== "executive") {
-        pts.push({ x: 180, y: 122 }, { x: 180, y: 158 }, { x: b.x, y: 158 });
+        pts.push({ x: 180, y: 124 }, { x: 180, y: 162 }, { x: b.x, y: 162 });
       } else if (a.tier !== "executive" && b.tier === "executive") {
-        pts.push({ x: a.x, y: 158 }, { x: 180, y: 158 }, { x: 180, y: 122 });
-      } else if (a.tier !== b.tier) {
-        pts.push({ x: a.x, y: 248 }, { x: b.x, y: 248 });
+        pts.push({ x: a.x, y: 162 }, { x: 180, y: 162 }, { x: 180, y: 124 });
+      } else {
+        pts.push({ x: (a.x + b.x) / 2, y: a.y - 16 });
       }
-      pts.push({ x: b.x, y: b.y - 14 });
+      pts.push({ x: b.x, y: b.y - 16 });
       pixelPackets.push({ pts, seg: 0, t: 0, color, isObjection });
     }
 
     function resolvePixelSlotBinding(slot) {
       const stations = currentRoster?.stations || [];
-      if (slot.id === "ext") {
-        const customSt = stations.find((s) => s.extensible);
-        if (customSt) return { station: customSt, occupied: true };
-        return { station: null, occupied: false };
-      }
       const match = stations.find((s) => s.role === slot.role);
       if (match) return { station: match, occupied: true };
-      if (slot.id === "eng_gpt") {
-        const extra = stations.find(
-          (s) => s.tier === "engineering" && !["coder", "tester", "architect"].includes(s.role)
-        );
-        if (extra) return { station: extra, occupied: true };
-      }
       return { station: null, occupied: false };
     }
 
@@ -1325,30 +1496,54 @@
           }
         }
       } else if (brand === "gpt") {
-        // OpenAI GPT — High-Detail Rotating Emerald 6-Petal Interlocking Rosette Logo
-        const rot = working ? (f * 0.07) : (f * 0.015);
+        // OpenAI GPT — Sleek Monochrome Black & White Emblem (Obsidian Disc + Pure White Blossom)
+        const rot = working ? (f * 0.065) : (f * 0.012);
+        const discR = 13;
+        // Crisp monochrome dark-obsidian circular badge with subtle silver rim
+        for (let dy = -discR; dy <= discR; dy++) {
+          for (let dx = -discR; dx <= discR; dx++) {
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= discR * discR) {
+              const isRim = d2 >= (discR - 1.35) * (discR - 1.35);
+              px(lx + dx, ly + dy, 1, 1, isRim ? (working ? "#e2e8f0" : "#525b6b") : "#090b10");
+            }
+          }
+        }
+        // Clean 6-fold pure-white OpenAI blossom petals (outer rounded lobes + tangent spokes)
         const petals = 6;
-        const offsetR = 5.4;
-        const petalR = 5.2;
-        // Dark emerald shadow ring pass
         for (let i = 0; i < petals; i++) {
           const a = rot + (i * Math.PI * 2) / petals;
-          drawPxRing(ctx, lx + Math.cos(a) * offsetR, ly + Math.sin(a) * offsetR + 1, petalR, "#064e3b", 2, 20);
+          const nextA = a + Math.PI / 3;
+          // Outer lobe arc centered cleanly along radial vector
+          const lcx = lx + Math.cos(a) * 5.6;
+          const lcy = ly + Math.sin(a) * 5.6;
+          const lr = 4.0;
+          for (let s = -4; s <= 4; s++) {
+            const pa = a + (s / 4) * 1.45;
+            px(lcx + Math.cos(pa) * lr, lcy + Math.sin(pa) * lr, 2, 2, "#ffffff");
+          }
+          // Clean tangent spoke connecting inner hexagon vertex to outer petal
+          const hx = lx + Math.cos(a + 0.52) * 3.6;
+          const hy = ly + Math.sin(a + 0.52) * 3.6;
+          const tx = lx + Math.cos(nextA - 0.18) * 9.0;
+          const ty = ly + Math.sin(nextA - 0.18) * 9.0;
+          drawPxLine(ctx, hx, hy, tx, ty, "#f8fafc", 1);
         }
-        // Main OpenAI emerald rings
-        for (let i = 0; i < petals; i++) {
-          const a = rot + (i * Math.PI * 2) / petals;
-          const pcx = lx + Math.cos(a) * offsetR;
-          const pcy = ly + Math.sin(a) * offsetR;
-          drawPxRing(ctx, pcx, pcy, petalR, "#10a37f", 2, 22);
-          // Specular emerald highlight on outer arc
-          px(pcx + Math.cos(a - 0.35) * petalR, pcy + Math.sin(a - 0.35) * petalR, 2, 2, "#6ee7b7");
+        // Punch razor-sharp pure-black center hexagon negative space
+        for (let dy = -3; dy <= 3; dy++) {
+          for (let dx = -3; dx <= 3; dx++) {
+            if (Math.abs(dx) + Math.abs(dy) <= 4) {
+              px(lx + dx, ly + dy, 1, 1, "#090b10");
+            }
+          }
         }
-        // Crisp dark hexagonal inner cutout + glinting emerald rim
-        px(lx - 3, ly - 3, 6, 6, "#08241e");
-        px(lx - 2, ly - 4, 4, 8, "#08241e");
-        px(lx - 4, ly - 2, 8, 4, "#08241e");
-        drawPxRing(ctx, lx, ly, 4, working ? "#6ee7b7" : "#34d399", 1, 16);
+        // Subtle monochrome white spark glints when actively working
+        if (working) {
+          for (let k = 0; k < 2; k++) {
+            const oa = f * 0.22 + k * Math.PI;
+            px(lx + Math.cos(oa) * 15, ly + Math.sin(oa) * 15, 2, 2, "#ffffff");
+          }
+        }
       } else if (brand === "gemini") {
         // Google Gemini — High-Detail Pixel Gradient 4-Point Concave Sparkle Logo
         const pulse = working ? Math.sin(f * 0.38) * 1.4 : Math.sin(f * 0.1) * 0.5;
@@ -1733,71 +1928,63 @@
       px(0, 141, 154, 4, "rgba(0,0,0,0.20)");
       px(206, 141, 154, 4, "rgba(0,0,0,0.20)");
 
-      // ==================== 4. 1ST FLOOR ENGINEERING HALL DECOR ====================
-      // Woven Emerald-Teal Stardew Runner Rug
-      px(22, 224, 316, 16, "#174347");
-      px(24, 226, 312, 12, "#236369");
-      px(27, 228, 306, 2, "#52b788");
-      px(27, 234, 306, 2, "#52b788");
-      for (let gx = 36; gx < 326; gx += 18) {
-        px(gx, 230, 4, 4, "#a7f3d0");
-        px(gx + 1, 231, 2, 2, "#236369");
+      // ==================== 4. 1ST FLOOR CORE ENGINEERING HALL DECOR ====================
+      // Woven Emerald-Teal Stardew Runner Rug under Coder ⇄ Tester
+      px(52, 232, 256, 20, "#174347");
+      px(54, 234, 252, 16, "#236369");
+      px(57, 236, 246, 2, "#52b788");
+      px(57, 246, 246, 2, "#52b788");
+      for (let gx = 66; gx < 296; gx += 18) {
+        px(gx, 240, 4, 4, "#a7f3d0");
+        px(gx + 1, 241, 2, 2, "#236369");
       }
-      for (let ty = 226; ty < 238; ty += 3) {
-        px(19, ty, 3, 2, "#a7f3d0");
-        px(338, ty, 3, 2, "#a7f3d0");
+      for (let ty = 234; ty < 250; ty += 4) {
+        px(49, ty, 3, 2, "#a7f3d0");
+        px(308, ty, 3, 2, "#a7f3d0");
       }
 
-      // Potted Stardew Plants (Right Balcony + 1st Floor Corners)
-      drawStardewPlant(ctx, 322, 92, f, 0);
-      drawStardewPlant(ctx, 6, 146, f, 2.1);
-      drawStardewPlant(ctx, 334, 146, f, 4.2);
+      // Center Coder ⇄ Tester Deterministic Self-Healing Loop Emblem
+      const coderLive = stationStates.coder?.state || "idle";
+      const testLive = stationStates.tester?.state || "idle";
+      const loopActive = coderLive === "working" || testLive === "working" || testLive === "alert";
+      const lxLoop = 180, lyLoop = 190;
+      if (loopActive) {
+        const dashOff = (f >> 1) % 8;
+        const loopCol = testLive === "alert" ? "rgba(239,68,68,0.45)" : "rgba(56,189,248,0.42)";
+        for (let bx = 148; bx <= 212; bx += 8) px(bx + (dashOff % 4), lyLoop, 5, 2, loopCol);
+        px(lxLoop - 11, lyLoop - 9, 22, 18, "rgba(56,189,248,0.20)");
+      }
+      px(lxLoop - 9, lyLoop - 7, 18, 14, "#17373c");
+      px(lxLoop - 8, lyLoop - 6, 16, 12, loopActive ? "#1e4b52" : "#1f3e44");
+      // ⇄ pixel arrows
+      px(lxLoop - 5, lyLoop - 3, 10, 2, loopActive ? "#38bdf8" : "#74c69d");
+      px(lxLoop + 3, lyLoop - 4, 2, 4, loopActive ? "#38bdf8" : "#74c69d");
+      px(lxLoop - 5, lyLoop + 2, 10, 2, loopActive ? "#fde047" : "#74c69d");
+      px(lxLoop - 5, lyLoop + 1, 2, 4, loopActive ? "#fde047" : "#74c69d");
 
-      // ==================== 5. GROUND FLOOR STUDY & EXTENSIBLE BAY DECOR ====================
-      // Grand Stardew Wooden Bookshelf (bottom-left beside Librarian)
-      px(10, 250, 48, 78, "#382113");
-      px(12, 252, 44, 74, "#633c23");
-      px(8, 248, 52, 4, "#8c5834");
-      px(9, 248, 50, 1, "#b57a4e");
-      // Tiny golden globe & candle on top of bookshelf
-      px(18, 240, 8, 8, "#38bdf8");
-      px(20, 242, 4, 3, "#34d399");
-      px(21, 247, 2, 2, "#d97706");
-      px(42, 243, 4, 5, "#f8fafc");
-      px(43, 240 + ((f >> 2) % 2), 2, 3, "#fde047");
-      // 4 Shelves filled with colorful hardcover books
-      const bookPal = ["#dc2626", "#2563eb", "#eab308", "#16a34a", "#9333ea", "#ea580c", "#0891b2", "#db2777"];
-      for (let sh = 0; sh < 4; sh++) {
-        const sy = 256 + sh * 17;
-        px(14, sy, 40, 14, "#29180e");
-        px(14, sy + 13, 40, 2, "#805030");
-        let bx = 15;
-        for (let b = 0; b < 7 && bx < 51; b++) {
-          const bw = (b + sh) % 3 === 0 ? 5 : 4;
+      // Cozy 1st-Floor Left Mini Bookshelf (flanking Coder cleanly)
+      px(10, 174, 34, 60, "#382113");
+      px(12, 176, 30, 56, "#633c23");
+      px(8, 172, 38, 4, "#8c5834");
+      px(9, 172, 36, 1, "#b57a4e");
+      px(17, 166, 6, 6, "#38bdf8"); // mini globe
+      px(31, 168, 4, 4, "#f8fafc");
+      px(32, 165 + ((f >> 2) % 2), 2, 3, "#fde047"); // candle
+      const bookPal = ["#dc2626", "#2563eb", "#eab308", "#16a34a", "#9333ea", "#ea580c"];
+      for (let sh = 0; sh < 3; sh++) {
+        const sy = 180 + sh * 17;
+        px(14, sy, 26, 14, "#29180e");
+        px(14, sy + 13, 26, 2, "#805030");
+        for (let b = 0; b < 5; b++) {
           const bh = 9 + ((b * 3 + sh) % 4);
-          const col = bookPal[(b + sh * 3) % bookPal.length];
-          px(bx, sy + 13 - bh, bw, bh, col);
-          px(bx, sy + 13 - bh, 1, bh, "rgba(255,255,255,0.28)");
-          px(bx, sy + 15 - bh, bw, 1, "rgba(253,230,138,0.45)");
-          bx += bw + 1;
+          px(15 + b * 5, sy + 13 - bh, 4, bh, bookPal[(b + sh * 2) % bookPal.length]);
+          px(15 + b * 5, sy + 13 - bh, 1, bh, "rgba(255,255,255,0.28)");
         }
       }
 
-      // Blueprint Drafting Rack (bottom-right beside Extensible AI Bay)
-      px(310, 258, 38, 66, "#3a2214");
-      px(312, 260, 34, 62, "#5e3920");
-      px(315, 264, 28, 30, "#0d2744"); // hanging cyan blueprint sheet
-      px(318, 268, 22, 1, "#38bdf8");
-      px(318, 272, 14, 1, "#38bdf8");
-      px(318, 276, 18, 1, "#60a5fa");
-      px(320, 282, 8, 8, "#38bdf8");
-      px(322, 284, 4, 4, "#0d2744");
-      // Rolled blueprint tubes in lower cubby
-      px(315, 298, 28, 20, "#29180e");
-      [[318, "#38bdf8"], [325, "#fde68a"], [332, "#a78bfa"], [338, "#34d399"]].forEach(([tx, tc]) => {
-        px(tx, 300, 4, 16, tc);
-        px(tx + 1, 300, 1, 16, "#ffffff");
-      });
+      // Potted Stardew Plants (Right Balcony + 1st Floor Right Corner)
+      drawStardewPlant(ctx, 322, 92, f, 0);
+      drawStardewPlant(ctx, 322, 198, f, 2.4);
 
       // ==================== 6. DRAW WORKSTATION DESKS + ANIMATED COMPANY LOGOS ====================
       let activeBubble = null;
@@ -2062,38 +2249,215 @@
       btn.textContent = stageViewMode === "pixel" ? "像素" : "卡片";
     });
 
-    // Crisp 15fps Hi-Bit animation heartbeat for smooth pixel logo motion
+    // === On-Demand Pop-up Stardew Mini-Cubicles (Hidden when idle, spawned when active!) ===
+    function getAuxiliaryStations() {
+      const stations = currentRoster?.stations || [];
+      return stations.filter((s) => s.visibility === "cubicle" || !["architect", "critic", "coder", "tester"].includes(s.role));
+    }
+
+    function isCubicleVisible(station) {
+      const live = stationStates[station.role];
+      const activeByState = Boolean(live && live.state && live.state !== "idle");
+      return activeByState || manualOpenCubicles.has(station.role);
+    }
+
+    function toggleAuxCubicle(role) {
+      if (manualOpenCubicles.has(role)) manualOpenCubicles.delete(role);
+      else manualOpenCubicles.add(role);
+      renderWorkstationFloor();
+    }
+
+    function drawAuxCubicleCanvas(canvas, station) {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = false;
+      const W = 176, H = 104, f = pixelFrame;
+      const px = (x, y, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
+      const live = stationStates[station.role] || { state: "idle", text: "待命" };
+      const working = live.state === "working";
+      const alert = live.state === "alert";
+      const done = live.state === "done";
+
+      // Cozy wooden cubicle walls & ceiling lamp beam
+      px(0, 0, W, 28, "#472f22");
+      px(0, 0, W, 4, "#29170f");
+      px(0, 24, W, 4, "#6e462c");
+      px(0, 24, W, 1, "#9c6942");
+      // Hanging warm ceiling bulb
+      px(87, 4, 2, 6, "#334155");
+      px(84, 9, 8, 4, "#f59e0b");
+      px(86, 10, 4, 2, "#fef08a");
+      px(64, 13, 48, 26, working ? "rgba(253,224,71,0.12)" : "rgba(253,224,71,0.06)");
+
+      // Honey-oak plank floor
+      for (let y = 28; y < H; y += 8) {
+        px(0, y, W, 8, ((y / 8) % 2 === 0) ? "#80502e" : "#744627");
+        px(0, y + 7, W, 1, "#52301a");
+      }
+      // Small cubicle rug
+      const rugCol = station.brand === "gpt" ? "#1e293b" : (station.role === "librarian" ? "#3b235a" : "#164e63");
+      const rugTrim = station.brand === "gpt" ? "#e2e8f0" : (station.role === "librarian" ? "#c084fc" : "#38bdf8");
+      px(36, 36, 104, 58, rugCol);
+      px(38, 38, 100, 54, "rgba(0,0,0,0.18)");
+      px(39, 39, 98, 1, rugTrim);
+      px(39, 90, 98, 1, rugTrim);
+
+      // Left Specialty Corner Prop
+      if (station.role === "librarian") {
+        // Mini 3-shelf Stardew Bookcase
+        px(8, 32, 24, 46, "#382113");
+        px(10, 34, 20, 42, "#633c23");
+        for (let sh = 0; sh < 3; sh++) {
+          const sy = 37 + sh * 13;
+          px(11, sy, 18, 10, "#29180e");
+          ["#dc2626", "#2563eb", "#eab308", "#16a34a"].forEach((c, bi) => px(12 + bi * 4, sy + 2, 3, 8, c));
+        }
+      } else {
+        // Compact Stardew potted plant in cubicle corner
+        drawStardewPlant(ctx, 8, 52, f, station.role.length);
+      }
+
+      // Right Blueprint / Shield Wall Prop
+      px(144, 34, 24, 34, "#3a2214");
+      px(146, 36, 20, 30, station.brand === "gpt" ? "#0d1117" : "#0d2744");
+      px(149, 40, 14, 2, rugTrim);
+      px(149, 46, 10, 2, rugTrim);
+      px(149, 52, 12, 2, rugTrim);
+
+      // Hovering Animated Company Logo Spirit
+      drawBrandLogoSprite(ctx, station.brand, 88, 52, f, live.state);
+
+      // Compact Beveled Wooden Cubicle Desk
+      const dx = 46, dy = 68, dw = 84;
+      px(dx, dy, dw, 16, "#4d2e1b");
+      px(dx + 1, dy + 1, dw - 2, 7, "#8c5934");
+      px(dx + 1, dy + 1, dw - 2, 2, "#b57a4e");
+      px(dx + 2, dy + 8, dw - 4, 7, "#633a20");
+      px(dx + 4, dy + 16, 4, 6, "#361e11");
+      px(dx + dw - 8, dy + 16, 4, 6, "#361e11");
+
+      // Pixel Monitor + Live Code + Coffee Mug
+      const mx = 75, my = dy - 9;
+      px(mx, my, 26, 14, "#1e293b");
+      px(mx + 1, my + 1, 24, 12, working ? "#082032" : "#0f172a");
+      if (working) {
+        const sc = (f >> 1) % 4;
+        px(mx + 3, my + 3, 8 + (sc * 2), 1, "#34d399");
+        px(mx + 3, my + 6, 12 - sc, 1, "#60a5fa");
+        px(mx + 3, my + 9, 6 + (sc * 3), 1, "#fde047");
+      } else if (done) {
+        px(mx + 4, my + 6, 16, 1, "#22c55e");
+      } else if (alert) {
+        px(mx + 4, my + 6, 16, 2, "#ef4444");
+      }
+      // Coffee mug
+      px(dx + dw - 12, dy - 2, 5, 5, "#f8fafc");
+      if ((f >> 2) % 2 === 0) px(dx + dw - 10, dy - 5, 1, 2, "rgba(255,255,255,0.5)");
+    }
+
+    function syncAuxCubiclesDom() {
+      const auxList = getAuxiliaryStations();
+      const tray = document.getElementById("auxCubiclesTray");
+      const dockPills = document.getElementById("auxDockPills");
+      if (!tray || !dockPills) return;
+
+      const visibleAux = auxList.filter(isCubicleVisible);
+
+      // Update quiet standby dock pills (lets user manually peek/hide any auxiliary cubicle)
+      dockPills.innerHTML = auxList.map((st) => {
+        const open = isCubicleVisible(st);
+        const live = stationStates[st.role] || { state: "idle", text: "待命" };
+        const dotCol = BRAND_COLORS[st.brand] || "#5b8cff";
+        return `<button type="button" class="aux-peek-btn ${open ? "open" : ""}" onclick="toggleAuxCubicle('${escapeHtml(st.role)}')" title="${escapeHtml(st.subtitle)}">
+          <i class="dot-sq" style="background:${dotCol};margin-right:3px;"></i>${escapeHtml(st.title)}${live.state !== "idle" ? " · 活跃" : ""}
+        </button>`;
+      }).join("") + `<button type="button" class="aux-peek-btn" style="border-style:dashed;color:var(--cyan);" onclick="openAddAiModal()">＋ 扩展 AI</button>`;
+
+      // Reconcile popped-up cubicle DOM cards without tearing down canvases unnecessarily
+      const wantedIds = new Set(visibleAux.map((s) => s.role));
+      Array.from(tray.children).forEach((el) => {
+        if (!wantedIds.has(el.dataset.role)) el.remove();
+      });
+
+      for (const st of visibleAux) {
+        const live = stationStates[st.role] || { state: "idle", text: "临时隔间就绪" };
+        let card = tray.querySelector(`.cubicle-pop[data-role="${CSS.escape(st.role)}"]`);
+        if (!card) {
+          card = document.createElement("div");
+          card.className = "cubicle-pop";
+          card.dataset.role = st.role;
+          card.innerHTML = `
+            <div class="cubicle-head">
+              <span>🚪 隔间 · ${escapeHtml(st.title)}</span>
+              <div style="display:flex;align-items:center;gap:4px;">
+                <span class="mono" style="font-size:9px;opacity:0.8;">${escapeHtml(st.model_alias)}</span>
+                <button type="button" class="cubicle-close" title="收起小隔间">✕</button>
+              </div>
+            </div>
+            <canvas class="cubicle-canvas" width="176" height="104"></canvas>
+            <div class="cubicle-foot"></div>
+          `;
+          card.querySelector(".cubicle-close").addEventListener("click", () => {
+            manualOpenCubicles.delete(st.role);
+            if (stationStates[st.role]) stationStates[st.role] = { state: "idle", text: "待命" };
+            renderWorkstationFloor();
+          });
+          card.querySelector(".cubicle-canvas").addEventListener("click", () => openStationModal(st.role));
+          tray.appendChild(card);
+        }
+        const foot = card.querySelector(".cubicle-foot");
+        if (foot) foot.textContent = `💬 ${st.model_alias}: ${live.text}`;
+      }
+    }
+
+    function drawAllVisibleAuxCubicles() {
+      const tray = document.getElementById("auxCubiclesTray");
+      if (!tray || !tray.children.length) return;
+      const auxMap = Object.fromEntries(getAuxiliaryStations().map((s) => [s.role, s]));
+      Array.from(tray.children).forEach((card) => {
+        const st = auxMap[card.dataset.role];
+        const c = card.querySelector("canvas");
+        if (st && c) drawAuxCubicleCanvas(c, st);
+      });
+    }
+
+    // Crisp 15fps Hi-Bit animation heartbeat for main studio + any popped-up cubicles
     setInterval(() => {
       pixelFrame = (pixelFrame + 1) % 100000;
-      if (stageViewMode === "pixel") drawPixelOffice();
+      if (stageViewMode === "pixel") {
+        drawPixelOffice();
+        drawAllVisibleAuxCubicles();
+      }
     }, 66);
 
     function renderWorkstationFloor() {
       if (!currentRoster) return;
       const stations = currentRoster.stations || [];
-      // Place Architect (left) and Critic (right) consistently in card mode too
+      const coreStations = stations.filter((s) => ["architect", "critic", "coder", "tester"].includes(s.role));
       const execList = stations
         .filter((s) => s.tier === "executive")
         .sort((a, b) => (a.role === "architect" ? -1 : b.role === "architect" ? 1 : 0));
       const engList = stations.filter((s) => s.tier === "engineering");
       const suppList = stations.filter((s) => s.tier === "support");
 
-      // Render crisp legend strip under Pixel Studio
+      // Legend shows core 4 seats cleanly; aux roles live in the on-demand cubicle bar above
       const legendEl = document.getElementById("pixelLegendBar");
       if (legendEl) {
-        legendEl.innerHTML = stations.map((st) => {
+        legendEl.innerHTML = coreStations.map((st) => {
           const live = stationStates[st.role] || { state: "idle", text: "待命" };
           const col = BRAND_COLORS[st.brand] || "#5b8cff";
           return `
             <span class="pixel-chip ${escapeHtml(live.state)}" onclick="openStationModal('${escapeHtml(st.role)}')" title="${escapeHtml(st.subtitle)}">
               <i class="dot-sq" style="background:${col};"></i>
               <span>${escapeHtml(st.title)}</span>
-              <span style="opacity:0.65;font-family:var(--mono);">${escapeHtml(st.brand.toUpperCase())}</span>
+              <span style="opacity:0.7;font-family:var(--mono);">${escapeHtml(st.model_alias)}</span>
             </span>
           `;
-        }).join("") + `<span class="pixel-chip" style="border-style:dashed;color:var(--cyan);" onclick="openAddAiModal()">＋ 预留 AI 工位</span>`;
+        }).join("");
       }
+      syncAuxCubiclesDom();
       drawPixelOffice();
+      drawAllVisibleAuxCubicles();
 
       function renderDesk(st, isExec = false) {
         const live = stationStates[st.role] || { state: "idle", text: "待命中" };
@@ -2235,10 +2599,10 @@
           critic: { state: "done", text: "监控熔断指标" },
           coder: { state: "done", text: "提交 src/ Diff" },
           tester: { state: "working", text: "跑 Pytest & 门禁" },
-          reviewer_fallback: { state: "working", text: "GPT 跨模型双验" },
+          reviewer_fallback: { state: "working", text: "弹出小隔间 · GPT 双验" },
           librarian: { state: "idle", text: "待命" },
         },
-        packet: ["coder", "tester", "#10a37f", false],
+        packet: ["coder", "tester", "#f1f5f9", false],
       },
       {
         states: {
@@ -2246,8 +2610,8 @@
           critic: { state: "done", text: "主干验收 ✓" },
           coder: { state: "done", text: "Checkpoint ✓" },
           tester: { state: "done", text: "回归全绿 ✓" },
-          reviewer_fallback: { state: "done", text: "双验通过 ✓" },
-          librarian: { state: "working", text: "异步蒸馏 Wiki/RAG" },
+          reviewer_fallback: { state: "idle", text: "已收起" },
+          librarian: { state: "working", text: "弹出小隔间 · 蒸馏 Wiki" },
         },
         packet: ["tester", "librarian", "#a78bfa", false],
       },
@@ -2258,6 +2622,7 @@
         clearInterval(demoTimer);
         demoTimer = null;
         stationStates = {};
+        manualOpenCubicles.clear();
         btn.classList.remove("active");
         btn.textContent = "▶ 演示";
         renderWorkstationFloor();
@@ -2285,10 +2650,143 @@
       }
     }
 
+    // === Role Assignment Matrix Modal (🎛 分配职能) & Vendor Model Presets ===
+    const PROVIDER_GROUP_LABELS = {
+      anthropic: "Anthropic (Claude)",
+      openai: "OpenAI (GPT / o-series)",
+      gemini: "Google (Gemini)",
+      openai_compatible: "OpenAI 兼容 (DeepSeek / Ollama / OpenRouter / 自定义)",
+    };
+
+    function buildVendorGroupedModelOptions(selectedAlias, includeNone = false) {
+      const models = currentRoster?.models || [];
+      const groups = {};
+      for (const m of models) {
+        const g = PROVIDER_GROUP_LABELS[m.provider] || m.provider;
+        if (!groups[g]) groups[g] = [];
+        groups[g].push(m);
+      }
+      let html = includeNone ? `<option value="">（不设降级备选）</option>` : "";
+      for (const [label, list] of Object.entries(groups)) {
+        html += `<optgroup label="${escapeHtml(label)}">`;
+        for (const m of list) {
+          const keyBadge = m.api_key_configured ? "✓" : "未设Key";
+          html += `<option value="${escapeHtml(m.alias)}" ${m.alias === selectedAlias ? "selected" : ""}>${escapeHtml(m.alias)} · ${escapeHtml(m.model_id)} [${keyBadge}]</option>`;
+        }
+        html += "</optgroup>";
+      }
+      return html;
+    }
+
+    function openAssignRolesModal() {
+      if (!currentRoster) return;
+      document.getElementById("assignRolesError").textContent = "";
+      document.getElementById("assignRolesSavedMsg").textContent = "";
+      const yamlPreview = document.getElementById("yamlPathPreview");
+      if (yamlPreview) {
+        const p = currentRoster.models_yaml_path || "models.yaml";
+        yamlPreview.textContent = p.split(/[\\/]/).pop() || "models.yaml";
+        yamlPreview.title = p;
+      }
+
+      const roles = currentRoster.roles || [];
+      const body = document.getElementById("roleMatrixBody");
+      body.innerHTML = roles.map((r) => {
+        const isCritic = r.role === "critic";
+        const isCubicle = r.visibility === "cubicle";
+        const firstFb = (r.fallbacks && r.fallbacks.length) ? r.fallbacks[0] : "";
+        return `
+          <div class="role-matrix-row ${isCritic ? "critic-row" : ""}" data-role="${escapeHtml(r.role)}">
+            <div>
+              <div style="font-size:12px;font-weight:700;">
+                ${escapeHtml(r.title)}
+                <span class="role-badge-mini ${isCubicle ? "cubicle" : ""}">${isCubicle ? "按需小隔间" : "主厅常驻"}</span>
+              </div>
+              <div style="font-size:10px;color:var(--muted);margin-top:3px;line-height:1.4;">${escapeHtml(r.description)}</div>
+            </div>
+            <div>
+              <label style="display:block;font-size:10px;color:var(--muted);margin-bottom:3px;">主模型 (Primary)</label>
+              <select class="matrix-primary-sel" data-role="${escapeHtml(r.role)}">
+                ${buildVendorGroupedModelOptions(r.primary, false)}
+              </select>
+            </div>
+            <div>
+              <label style="display:block;font-size:10px;color:var(--muted);margin-bottom:3px;">降级备选 (Fallback)</label>
+              <select class="matrix-fallback-sel" data-role="${escapeHtml(r.role)}">
+                ${buildVendorGroupedModelOptions(firstFb, true)}
+              </select>
+            </div>
+          </div>
+        `;
+      }).join("");
+      document.getElementById("assignRolesModal").classList.add("open");
+    }
+
+    document.getElementById("openAssignRolesBtn").addEventListener("click", openAssignRolesModal);
+    document.getElementById("cancelAssignRolesBtn").addEventListener("click", () => {
+      document.getElementById("assignRolesModal").classList.remove("open");
+    });
+    document.getElementById("matrixAddModelBtn").addEventListener("click", () => {
+      document.getElementById("assignRolesModal").classList.remove("open");
+      openAddAiModal();
+    });
+    document.getElementById("saveAssignRolesBtn").addEventListener("click", async () => {
+      const errEl = document.getElementById("assignRolesError");
+      const msgEl = document.getElementById("assignRolesSavedMsg");
+      errEl.textContent = "";
+      msgEl.textContent = "";
+      const assignments = {};
+      document.querySelectorAll(".role-matrix-row").forEach((row) => {
+        const rk = row.dataset.role;
+        const primary = row.querySelector(".matrix-primary-sel").value;
+        const fb = row.querySelector(".matrix-fallback-sel").value;
+        assignments[rk] = { primary, fallbacks: fb && fb !== primary ? [fb] : [] };
+      });
+      const persist = document.getElementById("batchPersistYaml").checked;
+      const resp = await fetch("/api/cockpit/roster/assign_batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assignments, persist }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        errEl.textContent = data.error || "保存失败";
+        return;
+      }
+      currentRoster = data.roster;
+      renderWorkstationFloor();
+      fetchBilling();
+      msgEl.textContent = data.saved_to ? `✓ 已应用并写入 models.yaml` : "✓ 已应用到当前会话";
+      setTimeout(() => document.getElementById("assignRolesModal").classList.remove("open"), 550);
+    });
+
+    function renderModelPresetChips() {
+      const box = document.getElementById("modelPresetChips");
+      if (!box || !currentRoster) return;
+      const presets = currentRoster.model_presets || [];
+      box.innerHTML = presets.map((p, idx) => `
+        <button type="button" class="preset-chip" data-preset-idx="${idx}">${escapeHtml(p.label)}</button>
+      `).join("");
+      box.querySelectorAll(".preset-chip").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const p = presets[Number(btn.dataset.presetIdx)];
+          if (!p) return;
+          document.getElementById("regAlias").value = p.alias;
+          document.getElementById("regProvider").value = p.provider;
+          document.getElementById("regModelId").value = p.model_id;
+          document.getElementById("regBaseUrl").value = p.base_url || "";
+          document.getElementById("regKeyEnv").value = p.api_key_env || "";
+          document.getElementById("regStationTitle").value = p.label;
+          document.getElementById("regBillingUrl").value = p.billing_url || "";
+        });
+      });
+    }
+
     // === Extensible AI Modal (Plug-in new AI or Swap Station Model) ===
     function openAddAiModal() {
       editingRole = null;
-      document.getElementById("aiModalTitle").textContent = "＋ 接入新 AI 模型到预留工位";
+      renderModelPresetChips();
+      document.getElementById("aiModalTitle").textContent = "＋ 接入更多厂商模型 / 按需小隔间";
       document.getElementById("assignExistingSection").style.display = "none";
       document.getElementById("aiModalError").textContent = "";
       document.getElementById("aiModal").classList.add("open");
@@ -2296,20 +2794,19 @@
 
     function openStationModal(roleKey) {
       if (!currentRoster) return;
+      renderModelPresetChips();
       const isAssignable = (currentRoster.available_roles || []).includes(roleKey);
       editingRole = isAssignable ? roleKey : null;
       document.getElementById("aiModalTitle").textContent = isAssignable
         ? `工位配置 · ${roleKey}`
-        : "＋ 接入新 AI 模型 / 扩展工位";
+        : "＋ 接入新 AI 模型 / 扩展小隔间";
       document.getElementById("aiModalError").textContent = "";
 
       const assignSec = document.getElementById("assignExistingSection");
       if (isAssignable) {
         const st = (currentRoster.stations || []).find((s) => s.role === roleKey);
         const sel = document.getElementById("assignModelSelect");
-        sel.innerHTML = (currentRoster.models || []).map((m) =>
-          `<option value="${escapeHtml(m.alias)}" ${st && st.model_alias === m.alias ? "selected" : ""}>${escapeHtml(m.alias)} (${escapeHtml(m.provider)} · ${escapeHtml(m.model_id)})</option>`
-        ).join("");
+        sel.innerHTML = buildVendorGroupedModelOptions(st ? st.model_alias : "", false);
         assignSec.style.display = "block";
         document.getElementById("regAssignRole").value = roleKey;
       } else {
@@ -2327,10 +2824,11 @@
     document.getElementById("confirmAssignBtn").addEventListener("click", async () => {
       if (!editingRole) return;
       const alias = document.getElementById("assignModelSelect").value;
+      const persist = document.getElementById("regPersistYaml").checked;
       const resp = await fetch("/api/cockpit/roster/assign", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ role: editingRole, model_alias: alias }),
+        body: JSON.stringify({ role: editingRole, model_alias: alias, persist }),
       });
       const data = await resp.json();
       if (!resp.ok) {
@@ -2354,6 +2852,7 @@
         assign_role: document.getElementById("regAssignRole").value || null,
         station_title: document.getElementById("regStationTitle").value.trim(),
         billing_url: document.getElementById("regBillingUrl").value.trim() || null,
+        persist: document.getElementById("regPersistYaml").checked,
       };
       const resp = await fetch("/api/cockpit/roster/register", {
         method: "POST",
@@ -2366,9 +2865,12 @@
         return;
       }
       currentRoster = data.roster;
+      // If added as standalone auxiliary cubicle, pop it open briefly so user sees it immediately!
+      if (!payload.assign_role) manualOpenCubicles.add("ext_" + payload.alias);
       renderWorkstationFloor();
       fetchBilling();
       document.getElementById("registerAiForm").reset();
+      document.getElementById("regPersistYaml").checked = true;
       document.getElementById("aiModal").classList.remove("open");
     });
 
