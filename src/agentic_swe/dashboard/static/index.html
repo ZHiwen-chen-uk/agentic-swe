@@ -6,14 +6,20 @@
   <title>Agentic SWE Cockpit</title>
   <style>
     :root {
-      --bg: #0a0e17;
-      --surface: #111827;
-      --surface-2: #182235;
-      --border: #24324c;
-      --text: #e6edf7;
-      --muted: #8ea0bc;
+      --bg: #0b0e14;
+      --sidebar: #0e131d;
+      --surface: #131a27;
+      --surface-2: #192234;
+      --surface-3: #202c42;
+      --border: #243149;
+      --border-strong: #324464;
+      --text: #e8eef8;
+      --muted: #8b9bb8;
       --accent: #5b8cff;
       --accent-soft: rgba(91, 140, 255, 0.14);
+      --claude: #e07a5f;
+      --gpt: #10a37f;
+      --gemini: #60a5fa;
       --green: #22c55e;
       --green-soft: rgba(34, 197, 94, 0.15);
       --amber: #f59e0b;
@@ -21,403 +27,768 @@
       --red: #ef4444;
       --red-soft: rgba(239, 68, 68, 0.16);
       --cyan: #38bdf8;
-      --purple: #a78bfa;
       --radius: 12px;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     }
     * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; overflow: hidden; }
     body {
-      margin: 0;
       font-family: var(--sans);
-      background: radial-gradient(circle at top right, #141f38 0%, var(--bg) 52%);
+      background: var(--bg);
       color: var(--text);
-      min-height: 100vh;
     }
-    .topbar {
-      position: sticky; top: 0; z-index: 30;
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-      gap: 12px; padding: 12px 24px;
-      background: rgba(10, 14, 23, 0.92);
-      backdrop-filter: blur(10px);
-      border-bottom: 1px solid var(--border);
+
+    /* === 3-Column Native Desktop Shell === */
+    .app-shell {
+      display: grid;
+      grid-template-columns: 248px 1fr 376px;
+      height: 100vh;
+      width: 100vw;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
+    @media (max-width: 1120px) {
+      .app-shell { grid-template-columns: 220px 1fr 320px; }
+    }
+    @media (max-width: 880px) {
+      html, body { overflow: auto; }
+      .app-shell { grid-template-columns: 1fr; height: auto; }
+    }
+
+    /* === Left Sidebar + Bottom-Left Billing Dial === */
+    .sidebar {
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      min-height: 0;
+    }
+    .sidebar-brand {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 16px 14px 12px;
+      border-bottom: 1px solid rgba(36,49,73,0.6);
+    }
+    .brand-left { display: flex; align-items: center; gap: 10px; }
     .logo {
-      width: 34px; height: 34px; border-radius: 9px;
-      background: linear-gradient(135deg, #5b8cff, #22c55e);
+      width: 30px; height: 30px; border-radius: 8px;
+      background: linear-gradient(135deg, #5b8cff, #10a37f);
       display: grid; place-items: center;
-      font-weight: 800; color: #07101c; font-size: 14px;
+      font-weight: 800; color: #06101b; font-size: 13px;
     }
-    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; }
-    .brand small { display: block; font-size: 11px; color: var(--muted); }
-
-    .nav-tabs { display: flex; gap: 6px; background: var(--surface); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
-    .nav-tab {
-      background: transparent; border: none; color: var(--muted);
-      padding: 7px 14px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer;
+    .brand-left h1 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand-left small { display: block; font-size: 10px; color: var(--muted); }
+    .sse-dot {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--amber);
+      box-shadow: 0 0 8px rgba(245, 158, 11, 0.7);
     }
-    .nav-tab.active { background: var(--accent-soft); color: #b7d0ff; }
-    .nav-tab:hover:not(.active) { color: var(--text); }
+    .sse-dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(34, 197, 94, 0.7); }
 
-    .top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .container { max-width: 1380px; margin: 0 auto; padding: 20px 24px 48px; }
-    .tab-pane { display: none; }
-    .tab-pane.active { display: block; }
+    .sidebar-nav { padding: 12px 10px 8px; display: flex; flex-direction: column; gap: 4px; }
+    .nav-btn {
+      width: 100%; display: flex; align-items: center; gap: 9px;
+      padding: 9px 11px; border-radius: 9px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); font-size: 13px; font-weight: 600;
+      cursor: pointer; text-align: left; transition: all 0.15s;
+    }
+    .nav-btn:hover { background: rgba(255,255,255,0.04); color: var(--text); }
+    .nav-btn.active {
+      background: var(--surface-2); color: var(--text);
+      border-color: var(--border);
+    }
 
-    .pill {
+    .sidebar-section {
+      padding: 10px 12px; flex: 1; min-height: 0; overflow-y: auto;
+      border-top: 1px solid rgba(36,49,73,0.45);
+    }
+    .sidebar-label {
+      font-size: 11px; font-weight: 700; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.04em;
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 8px;
+    }
+    .ws-recent-item {
+      display: flex; align-items: center; gap: 7px; width: 100%;
+      padding: 6px 8px; border-radius: 7px; border: 1px solid transparent;
+      background: transparent; color: #b7c6e0; font-size: 12px;
+      cursor: pointer; text-align: left; margin-bottom: 3px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .ws-recent-item:hover { background: rgba(255,255,255,0.04); }
+    .ws-recent-item.active {
+      background: var(--accent-soft); border-color: rgba(91,140,255,0.35); color: #dce8ff;
+    }
+
+    /* Bottom-Left Billing Usage Wheel (轮盘) */
+    .billing-wheel-card {
+      margin: 10px;
+      padding: 12px;
+      border-radius: 14px;
+      background: linear-gradient(180deg, #141c2c 0%, #101624 100%);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: border-color 0.2s, transform 0.15s;
+    }
+    .billing-wheel-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+    .wheel-header {
+      display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;
+    }
+    .wheel-header span { font-size: 11px; font-weight: 700; color: var(--muted); }
+    .wheel-cal-btn {
+      padding: 2px 7px; font-size: 11px; border-radius: 6px;
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+      cursor: pointer;
+    }
+    .wheel-cal-btn:hover { border-color: var(--accent); color: #a9c4ff; }
+    .wheel-body { display: flex; align-items: center; gap: 11px; }
+    .wheel-svg-box { position: relative; width: 92px; height: 92px; flex-shrink: 0; }
+    .wheel-center {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; text-align: center; pointer-events: none;
+    }
+    .wheel-center .amt { font-family: var(--mono); font-size: 14px; font-weight: 800; line-height: 1.1; }
+    .wheel-center .sub { font-size: 9px; color: var(--muted); margin-top: 2px; }
+    .wheel-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+    .wheel-stat { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
+    .wheel-stat strong { font-family: var(--mono); color: var(--text); font-size: 11px; }
+    .wheel-dots { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+    .wheel-dot-chip {
+      display: inline-flex; align-items: center; gap: 4px; font-size: 10px;
+      padding: 2px 5px; border-radius: 5px; background: rgba(255,255,255,0.04); color: #c4d3ec;
+    }
+    .dot-sq { width: 6px; height: 6px; border-radius: 50%; }
+
+    /* === Center Main Column (Codex Workspace / Billing / Knowledge) === */
+    .main-col {
+      display: flex; flex-direction: column; height: 100vh; min-height: 0;
+      background: radial-gradient(circle at 50% -10%, rgba(45, 76, 145, 0.16), transparent 55%), var(--bg);
+    }
+    .main-pane { display: none; flex-direction: column; height: 100%; min-height: 0; }
+    .main-pane.active { display: flex; }
+
+    /* Codex Top Header */
+    .codex-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 20px; border-bottom: 1px solid var(--border);
+      background: rgba(11, 14, 20, 0.85); backdrop-filter: blur(8px);
+      flex-wrap: wrap;
+    }
+    .folder-pill-group { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 68%; }
+    .folder-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 12px; border-radius: 9px;
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
+      max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .folder-pill:hover { border-color: var(--accent); background: var(--surface-2); }
+    .folder-path-text { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Codex Chat & Execution Stream */
+    .codex-thread {
+      flex: 1; min-height: 0; overflow-y: auto;
+      padding: 20px 24px 16px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .welcome-hero {
+      margin: auto; max-width: 580px; text-align: center; padding: 20px 10px;
+    }
+    .welcome-badge {
       display: inline-flex; align-items: center; gap: 6px;
-      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      padding: 4px 11px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: var(--accent-soft); color: #9ec0ff; border: 1px solid rgba(91,140,255,0.3);
+      margin-bottom: 12px;
+    }
+    .welcome-hero h2 { margin: 0 0 8px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+    .welcome-hero p { margin: 0 0 20px; font-size: 13px; color: var(--muted); line-height: 1.6; }
+    .prompt-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; text-align: left; }
+    .prompt-chip {
+      padding: 11px 13px; border-radius: 10px;
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); font-size: 12px; cursor: pointer; line-height: 1.45;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .prompt-chip:hover { border-color: var(--accent); background: var(--surface-2); }
+    .prompt-chip small { display: block; color: var(--muted); margin-top: 3px; font-size: 11px; }
+
+    .chat-msg { display: flex; flex-direction: column; gap: 6px; max-width: 820px; width: 100%; margin: 0 auto; }
+    .chat-bubble {
+      padding: 12px 15px; border-radius: 12px; font-size: 13px; line-height: 1.55;
+      border: 1px solid var(--border); background: var(--surface);
+    }
+    .chat-bubble.user {
+      background: #17233b; border-color: rgba(91,140,255,0.4);
+      align-self: flex-end; max-width: 85%;
+    }
+    .chat-bubble.hint {
+      background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.4);
+      align-self: flex-end; max-width: 85%;
+    }
+    .chat-role { font-size: 11px; color: var(--muted); font-weight: 600; }
+    .chat-role.right { text-align: right; }
+
+    /* Inline DAG Card inside Thread */
+    .dag-card {
+      max-width: 820px; width: 100%; margin: 0 auto;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+    }
+    .dag-card-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      margin-bottom: 10px; flex-wrap: wrap;
+    }
+    .dag-node-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 9px 11px; border-radius: 9px; background: var(--surface-2);
+      border: 1px solid rgba(36,49,73,0.8); margin-bottom: 7px;
+      border-left: 3px solid var(--muted);
+    }
+    .dag-node-row.completed { border-left-color: var(--green); }
+    .dag-node-row.in_progress { border-left-color: var(--cyan); }
+    .dag-node-row.failed { border-left-color: var(--red); }
+
+    .approval-inline {
+      max-width: 820px; width: 100%; margin: 0 auto;
+      background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.5);
+      border-radius: 12px; padding: 13px 15px;
+    }
+
+    /* Codex Floating Bottom Composer */
+    .composer-dock {
+      padding: 10px 24px 18px;
+      background: linear-gradient(180deg, transparent 0%, var(--bg) 28%);
+    }
+    .composer-box {
+      max-width: 820px; margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      padding: 11px 13px 10px;
+      box-shadow: 0 12px 34px rgba(0,0,0,0.35);
+      transition: border-color 0.15s;
+    }
+    .composer-box:focus-within { border-color: var(--accent); }
+    .composer-textarea {
+      width: 100%; border: none; background: transparent; color: var(--text);
+      font-family: inherit; font-size: 14px; line-height: 1.5; resize: none;
+      min-height: 44px; max-height: 160px; outline: none; padding: 2px 4px;
+    }
+    .composer-toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; margin-top: 8px; padding-top: 8px;
+      border-top: 1px solid rgba(36,49,73,0.65);
+      flex-wrap: wrap;
+    }
+    .composer-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+    .composer-left label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+    .composer-right { display: flex; align-items: center; gap: 6px; }
+
+    /* === Right Secondary Column (次级栏: Animated AI Workstations + Live Log) === */
+    .secondary-col {
+      background: var(--sidebar);
+      border-left: 1px solid var(--border);
+      display: flex; flex-direction: column; height: 100vh; min-height: 0;
+    }
+    .stage-panel {
+      padding: 12px 14px 10px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .stage-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 10px;
+    }
+    .stage-head h2 { margin: 0; font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .stage-actions { display: flex; gap: 5px; }
+    .mini-btn {
+      padding: 4px 8px; font-size: 11px; font-weight: 600; border-radius: 7px;
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+      cursor: pointer;
+    }
+    .mini-btn:hover { border-color: var(--accent); color: #b7d0ff; }
+    .mini-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #9ec0ff; }
+
+    /* Animated Command Floor */
+    .ai-floor {
+      position: relative;
+      background:
+        radial-gradient(circle at 50% 8%, rgba(224,122,95,0.12), transparent 45%),
+        radial-gradient(circle at 50% 85%, rgba(96,165,250,0.08), transparent 50%),
+        #0b101b;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 10px;
+      overflow: hidden;
+    }
+    .floor-tier-lbl {
+      font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em;
+      color: #617494; text-align: center; margin-bottom: 6px;
+    }
+    .conduit-svg {
+      display: block; width: 100%; height: 24px; overflow: visible;
+    }
+    .conduit-line {
+      stroke: #263652; stroke-width: 1.5; fill: none;
+    }
+    .conduit-line.active {
+      stroke: #5b8cff; stroke-width: 2; stroke-dasharray: 5 5;
+      animation: flowPulse 0.9s linear infinite;
+    }
+    @keyframes flowPulse {
+      from { stroke-dashoffset: 20; }
+      to { stroke-dashoffset: 0; }
+    }
+
+    .tier-exec { display: flex; justify-content: center; }
+    .tier-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+    .tier-support { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+
+    .desk-card {
+      position: relative;
+      background: linear-gradient(180deg, #141c2d 0%, #101725 100%);
+      border: 1px solid #24334e;
+      border-radius: 11px;
+      padding: 8px 6px 7px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.2s, transform 0.15s, box-shadow 0.2s;
+    }
+    .desk-card:hover { border-color: #466396; transform: translateY(-1px); }
+    .desk-card.executive {
+      width: 224px; padding: 10px 12px;
+      border-color: rgba(224, 122, 95, 0.45);
+      background: linear-gradient(180deg, #1b1a29 0%, #121725 100%);
+      box-shadow: 0 6px 22px rgba(224, 122, 95, 0.1);
+    }
+    .desk-card.working {
+      border-color: var(--desk-color, var(--accent));
+      box-shadow: 0 0 18px color-mix(in srgb, var(--desk-color, #5b8cff) 35%, transparent);
+    }
+    .desk-card.done { border-color: rgba(34, 197, 94, 0.55); }
+    .desk-card.alert {
+      border-color: rgba(239, 68, 68, 0.75);
+      animation: deskShake 0.4s ease-in-out 2;
+    }
+    .desk-card.ext-slot {
+      border: 1px dashed #39507a;
+      background: rgba(20, 29, 46, 0.45);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      min-height: 90px;
+    }
+    .desk-card.ext-slot:hover { border-color: var(--cyan); background: rgba(56, 189, 248, 0.08); }
+
+    @keyframes deskShake {
+      0%, 100% { transform: translateX(0); }
+      25% { transform: translateX(-3px); }
+      75% { transform: translateX(3px); }
+    }
+
+    .avatar-ring {
+      width: 36px; height: 36px; border-radius: 50%; margin: 0 auto 5px;
+      display: grid; place-items: center;
+      background: #0b101b; border: 1.5px solid #2b3c5c;
+      position: relative;
+    }
+    .desk-card.executive .avatar-ring { width: 42px; height: 42px; }
+    .desk-card.working .avatar-ring {
+      border-color: var(--desk-color, var(--accent));
+      animation: pulseHalo 1.5s ease-in-out infinite;
+    }
+    .desk-card.working .ai-icon-svg.spin-slow { animation: spinSlow 4.5s linear infinite; }
+    .desk-card.working .ai-icon-svg.bob { animation: bobFloat 1.2s ease-in-out infinite; }
+    @keyframes pulseHalo {
+      0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--desk-color, #5b8cff) 45%, transparent); }
+      50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--desk-color, #5b8cff) 0%, transparent); }
+    }
+    @keyframes spinSlow { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes bobFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
+
+    .desk-title { font-size: 11px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .desk-model { font-family: var(--mono); font-size: 9px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+    .desk-bubble {
+      margin-top: 5px; font-size: 10px; padding: 2px 6px; border-radius: 999px;
+      background: rgba(255,255,255,0.04); color: var(--muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .desk-card.working .desk-bubble {
+      background: color-mix(in srgb, var(--desk-color, #5b8cff) 20%, transparent);
+      color: #edf4ff;
+    }
+    .desk-card.done .desk-bubble { background: var(--green-soft); color: var(--green); }
+    .desk-card.alert .desk-bubble { background: var(--red-soft); color: var(--red); }
+
+    .typing-dots { display: inline-flex; gap: 2px; vertical-align: middle; margin-left: 3px; }
+    .typing-dots i {
+      width: 3px; height: 3px; border-radius: 50%; background: currentColor;
+      animation: dotBlink 1.1s infinite ease-in-out;
+    }
+    .typing-dots i:nth-child(2) { animation-delay: 0.2s; }
+    .typing-dots i:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes dotBlink { 0%, 80%, 100% { opacity: 0.2; } 40% { opacity: 1; } }
+
+    .loop-badge {
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      font-size: 10px; color: var(--muted); margin: 5px 0 3px;
+    }
+    .loop-badge.active { color: var(--cyan); font-weight: 700; }
+
+    /* Live Event Timeline (Bottom of Secondary Column) */
+    .log-panel {
+      flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px 14px 12px;
+    }
+    .event-feed {
+      flex: 1; min-height: 0; overflow-y: auto;
+      font-family: var(--mono); font-size: 11px;
+      background: #090d16; border: 1px solid var(--border); border-radius: 10px; padding: 8px;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .ev-row { display: grid; grid-template-columns: 54px 1fr; gap: 6px; line-height: 1.35; }
+    .ev-time { color: #5f7191; }
+    .ev-tag { font-weight: 700; color: #93c5fd; margin-right: 4px; }
+    .ev-tag.ok { color: var(--green); }
+    .ev-tag.err { color: var(--red); }
+    .ev-tag.warn { color: var(--amber); }
+
+    /* === Common Controls & Secondary Full Views (Billing / Knowledge) === */
+    .scroll-pane { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px 40px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
       border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
     }
     .pill.healthy, .pill.completed { background: var(--green-soft); color: var(--green); border-color: rgba(34,197,94,0.35); }
     .pill.warning, .pill.waiting_for_approval, .pill.paused { background: var(--amber-soft); color: var(--amber); border-color: rgba(245,158,11,0.35); }
     .pill.critical, .pill.failed, .pill.escalated, .pill.aborted { background: var(--red-soft); color: var(--red); border-color: rgba(239,68,68,0.35); }
     .pill.free, .pill.running, .pill.in_progress, .pill.planning { background: var(--accent-soft); color: var(--cyan); border-color: rgba(56,189,248,0.35); }
-    .pill.uncalibrated, .pill.pending { background: rgba(142,160,188,0.12); color: var(--muted); }
 
     button, .btn-link {
-      font-family: inherit; font-size: 13px; font-weight: 600;
-      padding: 8px 13px; border-radius: 8px;
+      font-family: inherit; font-size: 12px; font-weight: 600;
+      padding: 7px 12px; border-radius: 8px;
       border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
       cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
-      transition: background 0.15s, border-color 0.15s;
     }
-    button:hover, .btn-link:hover { background: #22304a; border-color: #3a4f75; }
-    button.primary { background: var(--accent); border-color: var(--accent); color: #08101c; }
-    button.primary:hover { background: #739eff; }
+    button:hover, .btn-link:hover { background: var(--surface-3); border-color: var(--border-strong); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #07101d; }
+    button.primary:hover { background: #779fff; }
     button.success { background: var(--green); border-color: var(--green); color: #06140c; }
     button.warn { background: var(--amber); border-color: var(--amber); color: #191003; }
     button.danger { color: var(--red); border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.08); }
-    button.danger:hover { background: var(--red-soft); }
 
-    .panel {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius); padding: 16px 18px; margin-bottom: 16px;
-    }
-    .panel-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-    .panel-header h2, .panel-header h3 { margin: 0; font-size: 15px; font-weight: 700; }
-
-    input[type="text"], input[type="number"], input[type="url"], textarea {
-      width: 100%; padding: 9px 11px; border-radius: 8px;
-      border: 1px solid var(--border); background: #0c1220; color: var(--text);
-      font-family: inherit; font-size: 13px;
-    }
-    input:focus, textarea:focus { outline: none; border-color: var(--accent); }
-    .mono { font-family: var(--mono); }
-
-    /* Mission Control Layout */
-    .launch-grid { display: grid; grid-template-columns: 1fr 1.6fr auto; gap: 10px; align-items: end; }
-    @media (max-width: 960px) { .launch-grid { grid-template-columns: 1fr; } }
-    .field-lbl { display: block; font-size: 11px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
-    .toggle-row { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--muted); }
-    .toggle-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-
-    .steering-bar {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-      padding: 12px 14px; border-radius: 10px;
-      background: var(--surface-2); border: 1px solid var(--border);
-    }
-    .steering-bar input { flex: 1; min-width: 220px; }
-
-    .approval-banner {
-      background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45);
-      border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; display: none;
-    }
-    .approval-banner.visible { display: block; }
-
-    .mission-split { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
-    @media (max-width: 1020px) { .mission-split { grid-template-columns: 1fr; } }
-
-    .dag-list { display: flex; flex-direction: column; gap: 10px; }
-    .dag-node {
-      background: var(--surface-2); border: 1px solid var(--border);
-      border-radius: 10px; padding: 12px 14px;
-    }
-    .dag-node.completed { border-left: 4px solid var(--green); }
-    .dag-node.in_progress { border-left: 4px solid var(--cyan); }
-    .dag-node.failed { border-left: 4px solid var(--red); }
-    .dag-node.pending { border-left: 4px solid var(--muted); }
-    .dag-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .dag-meta { font-size: 12px; color: var(--muted); margin-top: 6px; display: flex; flex-wrap: wrap; gap: 8px; }
-
-    .event-feed {
-      height: 440px; overflow-y: auto; font-family: var(--mono); font-size: 12px;
-      background: #090d16; border: 1px solid var(--border); border-radius: 10px; padding: 10px;
-      display: flex; flex-direction: column; gap: 6px;
-    }
-    .ev-row { display: grid; grid-template-columns: 74px 175px 1fr; gap: 8px; padding: 4px 6px; border-radius: 6px; }
-    .ev-row:hover { background: rgba(255,255,255,0.03); }
-    .ev-time { color: #64748b; }
-    .ev-type { font-weight: 700; color: #93c5fd; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .ev-type.err { color: var(--red); }
-    .ev-type.ok { color: var(--green); }
-    .ev-type.warn { color: var(--amber); }
-    .ev-msg { color: #d5e0f2; word-break: break-word; }
-
-    /* Billing Tab */
-    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
-    .kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 15px 17px; }
-    .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-    .kpi-value { font-size: 24px; font-weight: 700; font-family: var(--mono); }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; margin-bottom: 16px; }
+    .kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: 11px; padding: 13px 14px; }
+    .kpi-label { font-size: 11px; color: var(--muted); margin-bottom: 5px; }
+    .kpi-value { font-size: 21px; font-weight: 700; font-family: var(--mono); }
     .kpi-value.green { color: var(--green); }
     .kpi-value.cyan { color: var(--cyan); }
-    .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 5px; }
+    .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
 
-    .accounts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 14px; margin-bottom: 20px; }
-    .account-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-    .account-card.warning { border-color: rgba(245, 158, 11, 0.55); }
-    .account-card.critical { border-color: rgba(239, 68, 68, 0.65); }
-    .acc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-    .acc-title { margin: 0; font-size: 15px; font-weight: 700; }
-    .acc-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
-    .key-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
-    .key-dot.ok { background: var(--green); }
-    .key-dot.missing { background: var(--amber); }
-    .balance-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; }
-    .balance-row { display: flex; justify-content: space-between; align-items: baseline; }
-    .balance-big { font-size: 22px; font-weight: 700; font-family: var(--mono); }
-    .balance-sub { font-size: 12px; color: var(--muted); }
-    .bar-track { height: 7px; background: #0c1220; border-radius: 999px; overflow: hidden; margin-top: 9px; }
+    .accounts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .account-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .account-card.warning { border-color: rgba(245,158,11,0.55); }
+    .account-card.critical { border-color: rgba(239,68,68,0.65); }
+    .balance-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; }
+    .bar-track { height: 6px; background: #0b101b; border-radius: 999px; overflow: hidden; margin-top: 8px; }
     .bar-fill { height: 100%; border-radius: 999px; }
     .bar-fill.healthy { background: linear-gradient(90deg, #16a34a, #22c55e); }
     .bar-fill.warning { background: linear-gradient(90deg, #d97706, #f59e0b); }
     .bar-fill.critical { background: linear-gradient(90deg, #dc2626, #ef4444); }
     .bar-fill.free { background: linear-gradient(90deg, #0284c7, #38bdf8); }
-    .mini-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font-size: 11px; }
-    .mini-stat { background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.05); border-radius: 7px; padding: 7px; }
-    .mini-stat .lbl { color: var(--muted); }
-    .mini-stat .val { font-family: var(--mono); font-weight: 600; margin-top: 2px; font-size: 12px; }
-    .model-tags { display: flex; flex-wrap: wrap; gap: 5px; }
-    .model-tag { font-family: var(--mono); font-size: 11px; color: #c7d6ee; background: #0c1220; border: 1px solid var(--border); padding: 2px 7px; border-radius: 5px; }
-    .acc-actions { display: flex; gap: 8px; margin-top: auto; }
-    .acc-actions .btn-link, .acc-actions button { flex: 1; justify-content: center; }
-
-    .analytics-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px; margin-bottom: 20px; }
-    @media (max-width: 960px) { .analytics-grid { grid-template-columns: 1fr; } }
-    .hbar-list { display: flex; flex-direction: column; gap: 9px; }
-    .hbar-top { display: flex; justify-content: space-between; font-size: 12px; font-family: var(--mono); margin-bottom: 4px; }
-    .hbar-track { height: 7px; border-radius: 999px; background: #0c1220; overflow: hidden; }
-    .hbar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #5b8cff, #38bdf8); }
-
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+    .mono { font-family: var(--mono); }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid rgba(36,50,76,0.65); }
-    th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
-    .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 20px 0; }
-    pre.codebox {
-      background: #090d16; border: 1px solid var(--border); border-radius: 10px;
-      padding: 12px; font-family: var(--mono); font-size: 12px; color: #d5e0f2;
-      max-height: 440px; overflow: auto; white-space: pre-wrap; margin: 0;
-    }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid rgba(36,49,73,0.65); }
+    th { color: var(--muted); font-size: 11px; }
+    pre.codebox { background: #090d16; border: 1px solid var(--border); border-radius: 10px; padding: 12px; font-family: var(--mono); font-size: 12px; max-height: 380px; overflow: auto; white-space: pre-wrap; margin: 0; }
+    .empty { color: var(--muted); font-size: 12px; text-align: center; padding: 16px 0; }
 
-    /* Modal */
-    .modal-backdrop { position: fixed; inset: 0; background: rgba(4,8,15,0.72); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 60; }
+    /* Modals */
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(4,7,14,0.75); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 80; }
     .modal-backdrop.open { display: flex; }
-    .modal { width: 100%; max-width: 460px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+    .modal { width: 100%; max-width: 470px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.55); }
     .modal h3 { margin: 0 0 6px; font-size: 16px; }
     .modal .hint { margin: 0 0 14px; font-size: 12px; color: var(--muted); line-height: 1.5; }
-    .form-row { margin-bottom: 12px; }
+    .form-row { margin-bottom: 11px; }
+    .form-row label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+    .form-row input, .form-row select {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: #0b101b; color: var(--text);
+      font-family: var(--mono); font-size: 12px;
+    }
     .form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .modal-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; }
+    .modal-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; gap: 8px; }
     .modal-error { color: var(--red); font-size: 12px; min-height: 16px; margin-bottom: 6px; }
+    .dir-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 9px; background: #0b101b; padding: 6px; margin-top: 8px; }
+    .dir-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: none; background: transparent; color: var(--text); border-radius: 6px; cursor: pointer; text-align: left; font-size: 12px; }
+    .dir-item:hover { background: var(--surface-2); }
   </style>
 </head>
 <body>
-  <div class="topbar">
-    <div class="brand">
-      <div class="logo">AS</div>
-      <div>
-        <h1>Agentic SWE Cockpit</h1>
-        <small>多 Agent 协作指挥台 · 并行 Worktree · 红队审查 · 模型计费</small>
-      </div>
-    </div>
-
-    <div class="nav-tabs">
-      <button class="nav-tab active" data-tab="mission">指挥台 Mission</button>
-      <button class="nav-tab" data-tab="billing">模型计费 Billing</button>
-      <button class="nav-tab" data-tab="knowledge">知识库 RepoMap & Wiki</button>
-    </div>
-
-    <div class="top-right">
-      <span class="pill" id="ssePill">SSE 连接中...</span>
-      <span class="pill" id="runStatePill">空闲</span>
-      <button id="globalRefreshBtn">刷新</button>
-    </div>
-  </div>
-
-  <div class="container">
-    <!-- TAB 1: MISSION CONTROL -->
-    <div id="tab-mission" class="tab-pane active">
-      <div class="panel">
-        <div class="panel-header">
-          <h2>启动多 Agent 协作任务</h2>
-          <span style="font-size:12px;color:var(--muted);" id="launchFeedback"></span>
-        </div>
-        <div class="launch-grid">
+  <div class="app-shell">
+    <!-- ==================== LEFT SIDEBAR ==================== -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-left">
+          <div class="logo">AS</div>
           <div>
-            <label class="field-lbl" for="wsInput">目标项目仓库路径 (Workspace)</label>
-            <input type="text" id="wsInput" class="mono" placeholder="D:\agent_workspace\demo_repo" />
+            <h1>Agentic SWE</h1>
+            <small>Multi-Agent Cockpit v1.0</small>
           </div>
-          <div>
-            <label class="field-lbl" for="goalInput">研发目标 (Engineering Goal)</label>
-            <input type="text" id="goalInput" placeholder="例如：在 src/ 实现任务调度器并补齐 tests/ 单元测试" />
-          </div>
-          <button class="primary" id="startRunBtn" style="height:37px;">▶ 启动流水线</button>
         </div>
-        <div class="toggle-row">
-          <label><input type="checkbox" id="optParallel" checked /> git worktree 并行 DAG</label>
-          <label><input type="checkbox" id="optCritic" checked /> Critic 只读红队审查与申诉仲裁</label>
-          <label><input type="checkbox" id="optApproval" /> 方案人工审批 (WAIT_FOR_APPROVAL)</label>
-          <label><input type="checkbox" id="optLibrarian" /> 验收后异步 Librarian 蒸馏 Wiki</label>
-        </div>
+        <div class="sse-dot" id="sseDot" title="SSE 实时连接状态"></div>
       </div>
 
-      <div class="panel">
-        <div class="panel-header">
-          <h3>实时热干预控制 (Hot Steering)</h3>
-          <span style="font-size:12px;color:var(--muted);" id="steeringStatusText">正常执行</span>
+      <nav class="sidebar-nav">
+        <button class="nav-btn active" data-view="codex">💬 工作台 Codex</button>
+        <button class="nav-btn" data-view="billing">💳 计费中心 Billing</button>
+        <button class="nav-btn" data-view="knowledge">🗺️ 知识库 RepoMap & Wiki</button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="sidebar-label">
+          <span>项目工作区</span>
+          <button class="wheel-cal-btn" id="sidebarPickFolderBtn">＋ 选择</button>
         </div>
-        <div class="steering-bar">
-          <button class="warn" id="btnPause">⏸ PAUSE</button>
-          <button class="success" id="btnResume">▶ RESUME</button>
-          <input type="text" id="hintInput" placeholder="输入实时引导提示词 (INJECT_HINT)，立即注入 Agent 下一轮上下文..." />
-          <button class="primary" id="btnInjectHint">发送提示</button>
-          <button class="danger" id="btnAbort">⏹ ABORT</button>
-        </div>
+        <div id="recentWsList"></div>
       </div>
 
-      <div class="approval-banner" id="approvalBanner"></div>
-
-      <div class="mission-split">
-        <div class="panel" style="margin-bottom:0;">
-          <div class="panel-header">
-            <h3>DAG 任务图与红队辩论状态</h3>
-            <span style="font-size:12px;color:var(--muted);" id="dagSummaryMeta">暂无活动任务</span>
-          </div>
-          <div id="debateSummary" style="margin-bottom:10px;"></div>
-          <div class="dag-list" id="dagList"><div class="empty">启动任务后将实时展示 DAG 节点、依赖关系、修复轮次与绑定 Git SHA。</div></div>
+      <!-- BOTTOM-LEFT BILLING USAGE DIAL (用量轮盘) -->
+      <div class="billing-wheel-card" id="billingWheelCard" title="点击查看完整模型计费与校准中心">
+        <div class="wheel-header">
+          <span>BILLING 用量轮盘</span>
+          <button class="wheel-cal-btn" id="quickCalBtn" type="button">⚙ 校准</button>
         </div>
-
-        <div class="panel" style="margin-bottom:0;">
-          <div class="panel-header">
-            <h3>实时事件流 (SSE / events.jsonl)</h3>
-            <button id="clearFeedBtn" style="padding:4px 9px;font-size:11px;">清空视图</button>
-          </div>
-          <div class="event-feed" id="eventFeed"></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- TAB 2: BILLING & USAGE -->
-    <div id="tab-billing" class="tab-pane">
-      <section class="kpi-grid" id="kpiGrid"></section>
-
-      <div class="panel-header" style="margin:8px 0 12px;">
-        <h2>已配置模型账户余额与官方计费入口</h2>
-        <span style="font-size:12px;color:var(--muted);" id="ledgerCount">扫描账本中...</span>
-      </div>
-      <section class="accounts-grid" id="accountsGrid"></section>
-
-      <section class="analytics-grid">
-        <div class="panel" style="margin-bottom:0;">
-          <div class="panel-header">
-            <h3>近 14 天每日消耗趋势 (USD)</h3>
-            <span style="font-size:12px;color:var(--muted);" id="dailyTotalHint"></span>
-          </div>
-          <div id="dailyChart"></div>
-        </div>
-        <div class="panel" style="margin-bottom:0;">
-          <div class="panel-header">
-            <h3>消耗占比</h3>
-            <div style="display:flex;gap:6px;">
-              <button id="tabRole" class="primary" style="padding:4px 10px;font-size:12px;">按角色</button>
-              <button id="tabModel" style="padding:4px 10px;font-size:12px;">按模型</button>
+        <div class="wheel-body">
+          <div class="wheel-svg-box">
+            <svg viewBox="0 0 100 100" width="92" height="92" id="billingWheelSvg">
+              <circle cx="50" cy="50" r="40" fill="none" stroke="#1e2a40" stroke-width="9"></circle>
+            </svg>
+            <div class="wheel-center">
+              <div class="amt" id="wheelMainAmt">--</div>
+              <div class="sub" id="wheelSubLbl">待校准</div>
             </div>
           </div>
-          <div id="breakdownPanel"></div>
+          <div class="wheel-meta">
+            <div class="wheel-stat"><span>今日</span><strong id="wheelToday">$0.00</strong></div>
+            <div class="wheel-stat"><span>本月</span><strong id="wheelMonth">$0.00</strong></div>
+            <div class="wheel-stat"><span>缓存省</span><strong id="wheelSaved">$0.00</strong></div>
+            <div class="wheel-dots" id="wheelProviderDots"></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ==================== CENTER MAIN WORKSPACE ==================== -->
+    <main class="main-col">
+      <!-- VIEW 1: CODEX STYLE WORKSPACE -->
+      <section class="main-pane active" id="view-codex">
+        <header class="codex-header">
+          <div class="folder-pill-group">
+            <button class="folder-pill" id="headerPickFolderBtn" title="点击打开 Windows 文件夹选择器">
+              <span>📁</span>
+              <span class="folder-path-text" id="activeFolderLabel">选择项目文件夹...</span>
+            </button>
+            <button class="mini-btn" id="browseFolderBtn" title="在窗口内浏览目录">📂 浏览</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="pill" id="runStatePill">空闲</span>
+            <span class="pill mono" id="ckptPill" style="display:none;">SHA --</span>
+          </div>
+        </header>
+
+        <div class="codex-thread" id="codexThread">
+          <div class="welcome-hero" id="welcomeHero">
+            <div class="welcome-badge">✦ Codex 风格多 Agent 协作工作台</div>
+            <h2>今天想协作构建什么？</h2>
+            <p>
+              在上方选择目标项目文件夹，在下方输入框直接下达研发目标。右侧指挥大厅将实时呈现 Claude 决策层与各职能 AI 工位的协同状态；运行中继续输入将实时注入热干预提示词。
+            </p>
+            <div class="prompt-chips">
+              <button class="prompt-chip" data-prompt="在 src/ 实现一个带完整类型注解的缓存模块，并在 tests/ 补充边界与异常单元测试">
+                ⚡ 新建模块与契约测试
+                <small>Architect 拆解 DAG → Coder 实现 → Tester 锁测</small>
+              </button>
+              <button class="prompt-chip" data-prompt="排查当前仓库失败的测试用例，定位根因并在不削弱测试断言的前提下修复 src/ 代码">
+                🩺 定点修 Bug 与自愈闭环
+                <small>触发归一化报错指纹与确定性 IntegrationGate</small>
+              </button>
+            </div>
+          </div>
+          <div id="chatMessages" style="display:flex;flex-direction:column;gap:12px;"></div>
+          <div id="inlineApprovalSlot"></div>
+          <div id="inlineDagSlot"></div>
+        </div>
+
+        <div class="composer-dock">
+          <div class="composer-box">
+            <textarea
+              id="composerInput"
+              class="composer-textarea"
+              rows="2"
+              placeholder="输入研发目标，按 Enter 启动多 Agent 协作（Shift+Enter 换行）..."
+            ></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-left">
+                <label><input type="checkbox" id="optParallel" checked /> Worktree 并行</label>
+                <label><input type="checkbox" id="optCritic" checked /> Critic 红队</label>
+                <label><input type="checkbox" id="optApproval" /> 人工审批</label>
+                <label><input type="checkbox" id="optLibrarian" /> Librarian 蒸馏</label>
+              </div>
+              <div class="composer-right">
+                <span id="liveSteerBtns" style="display:none;gap:5px;align-items:center;">
+                  <button class="warn" id="btnPause" style="padding:5px 9px;">⏸ 暂停</button>
+                  <button class="success" id="btnResume" style="padding:5px 9px;">▶ 恢复</button>
+                  <button class="danger" id="btnAbort" style="padding:5px 9px;">⏹ 中止</button>
+                </span>
+                <button class="primary" id="composerSendBtn">▶ 发送启动</button>
+              </div>
+            </div>
+          </div>
+          <div style="max-width:820px;margin:6px auto 0;font-size:11px;color:var(--muted);display:flex;justify-content:space-between;">
+            <span id="composerHintLine">就绪 · 点击左上角 📁 可随时切换项目目录</span>
+            <span id="steeringStateHint"></span>
+          </div>
         </div>
       </section>
 
-      <div class="panel">
-        <div class="panel-header">
-          <h3>最近 LLM 计费流水 (COST_TICK)</h3>
-          <span style="font-size:12px;color:var(--muted);">自动汇总所有 events.jsonl</span>
-        </div>
-        <div style="overflow-x:auto;">
-          <table>
-            <thead>
-              <tr><th>时间 (UTC)</th><th>Run / Node</th><th>角色</th><th>模型</th><th>Input / Cache / Output</th><th>耗时</th><th>费用</th></tr>
-            </thead>
-            <tbody id="ticksBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <!-- TAB 3: KNOWLEDGE (REPO MAP & WIKI) -->
-    <div id="tab-knowledge" class="tab-pane">
-      <div class="mission-split">
-        <div class="panel" style="margin-bottom:0;">
-          <div class="panel-header">
-            <h3>多语言 AST Repo Map</h3>
-            <button id="refreshKnowledgeBtn" style="padding:5px 10px;font-size:12px;">重新扫描</button>
+      <!-- VIEW 2: FULL BILLING CENTER -->
+      <section class="main-pane" id="view-billing">
+        <header class="codex-header">
+          <strong>💳 模型计费、余额校准与官方控制台直达</strong>
+          <button class="mini-btn" id="refreshBillingBtn">立即刷新</button>
+        </header>
+        <div class="scroll-pane">
+          <section class="kpi-grid" id="kpiGrid"></section>
+          <section class="accounts-grid" id="accountsGrid"></section>
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <strong>近 14 天每日消费趋势 (USD)</strong>
+              <span class="mono" style="font-size:12px;color:var(--muted);" id="dailyTotalHint"></span>
+            </div>
+            <div id="dailyChart"></div>
           </div>
-          <div style="font-size:12px;color:var(--muted);margin-bottom:8px;" id="repoMapMeta"></div>
-          <pre class="codebox" id="repoMapBox">点击「重新扫描」加载当前仓库的 AST 符号导航图...</pre>
+          <div class="panel" style="overflow-x:auto;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <strong>最近 LLM 计费流水 (COST_TICK)</strong>
+              <span style="font-size:11px;color:var(--muted);" id="ledgerFilesHint"></span>
+            </div>
+            <table>
+              <thead>
+                <tr><th>时间</th><th>Run / Node</th><th>角色</th><th>模型</th><th>In / Cache / Out</th><th>费用</th></tr>
+              </thead>
+              <tbody id="ticksBody"></tbody>
+            </table>
+          </div>
         </div>
+      </section>
 
-        <div style="display:flex;flex-direction:column;gap:16px;">
-          <div class="panel" style="margin-bottom:0;">
-            <div class="panel-header">
-              <h3>项目热 Wiki (commit_sha 防过期)</h3>
-              <span style="font-size:12px;color:var(--muted);" id="wikiDirMeta"></span>
+      <!-- VIEW 3: KNOWLEDGE CENTER -->
+      <section class="main-pane" id="view-knowledge">
+        <header class="codex-header">
+          <strong>🗺️ 多语言 AST Repo Map & 热 Wiki 记忆中心</strong>
+          <button class="mini-btn" id="refreshKnowledgeBtn">重新扫描</button>
+        </header>
+        <div class="scroll-pane">
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+              <strong>AST Repo Map</strong>
+              <span style="font-size:11px;color:var(--muted);" id="repoMapMeta"></span>
+            </div>
+            <pre class="codebox" id="repoMapBox">加载中...</pre>
+          </div>
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+              <strong>项目热 Wiki（commit_sha 过期检测）</strong>
+              <span style="font-size:11px;color:var(--muted);" id="wikiDirMeta"></span>
             </div>
             <div id="wikiFilesList"></div>
           </div>
-
-          <div class="panel" style="margin-bottom:0;">
-            <div class="panel-header">
-              <h3>全局个人偏好待确认提案 (user_preferences.md)</h3>
-              <span style="font-size:12px;color:var(--muted);">Librarian 提案需人工确认后写入</span>
-            </div>
+          <div class="panel">
+            <strong style="display:block;margin-bottom:8px;">全局个人偏好待确认提案 (user_preferences.md)</strong>
             <div id="proposalsList"></div>
           </div>
         </div>
-      </div>
-    </div>
+      </section>
+    </main>
+
+    <!-- ==================== RIGHT SECONDARY COLUMN (次级栏) ==================== -->
+    <aside class="secondary-col">
+      <section class="stage-panel">
+        <div class="stage-head">
+          <h2>🏢 AI 工位实时工作态</h2>
+          <div class="stage-actions">
+            <button class="mini-btn" id="demoSimBtn" title="模拟 Claude / GPT / Gemini 协同工作动画">▶ 演示动画</button>
+            <button class="mini-btn" id="openAddAiBtn" title="接入新 AI 模型或自定义工位">＋ 接入 AI</button>
+          </div>
+        </div>
+
+        <div class="ai-floor" id="aiFloor">
+          <div class="floor-tier-lbl">Executive Decision Layer · 决策中枢</div>
+          <div class="tier-exec" id="tierExecutive"></div>
+
+          <svg class="conduit-svg" viewBox="0 0 320 24" preserveAspectRatio="none">
+            <path id="condExecLeft" class="conduit-line" d="M160,0 C160,12 54,10 54,24" />
+            <path id="condExecMid" class="conduit-line" d="M160,0 L160,24" />
+            <path id="condExecRight" class="conduit-line" d="M160,0 C160,12 266,10 266,24" />
+          </svg>
+
+          <div class="floor-tier-lbl">Functional Engineering Desks · 职能工位</div>
+          <div class="tier-grid" id="tierEngineering"></div>
+
+          <div class="loop-badge" id="coderTesterLoopBadge">
+            <span>Coder ⇄ Tester 确定性自愈闭环</span>
+          </div>
+
+          <svg class="conduit-svg" viewBox="0 0 320 18" preserveAspectRatio="none" style="height:18px;">
+            <path id="condSuppLeft" class="conduit-line" d="M54,0 L54,18" />
+            <path id="condSuppMid" class="conduit-line" d="M160,0 L160,18" />
+            <path id="condSuppRight" class="conduit-line" d="M266,0 L266,18" />
+          </svg>
+
+          <div class="floor-tier-lbl">Memory & Extensible AI Bay · 记忆与预留扩展槽</div>
+          <div class="tier-support" id="tierSupport"></div>
+        </div>
+      </section>
+
+      <section class="log-panel">
+        <div class="stage-head" style="margin-bottom:6px;">
+          <h2>📡 实时事件流 (SSE)</h2>
+          <button class="mini-btn" id="clearFeedBtn">清空</button>
+        </div>
+        <div class="event-feed" id="eventFeed"></div>
+      </section>
+    </aside>
   </div>
 
-  <!-- Calibrate Modal -->
+  <!-- ==================== MODAL 1: CALIBRATE BILLING ==================== -->
   <div class="modal-backdrop" id="calModal">
     <div class="modal">
       <h3 id="modalTitle">校准账户余额</h3>
-      <p class="hint">
-        打开官方计费页面查看当前余额并填入下方。保存后，系统仅从<strong>当前校准时刻起</strong>自动扣减后续所有 Agent 调用的 <code>COST_TICK</code> 费用。
-      </p>
+      <p class="hint">从官方计费页查看当前余额并填入下方。保存后，系统仅从<strong>校准时刻之后</strong>自动实时扣减新增的 <code>COST_TICK</code>。</p>
       <div class="modal-error" id="modalError"></div>
       <form id="calForm">
+        <div class="form-row" id="calAccountSelectRow" style="display:none;">
+          <label for="calAccountSelect">选择要校准的账户</label>
+          <select id="calAccountSelect"></select>
+        </div>
         <input type="hidden" id="calAccountId" />
         <div class="form-row">
-          <label class="field-lbl" for="calBalance">当前账户余额 (USD) *</label>
-          <input type="number" id="calBalance" class="mono" step="0.0001" min="0" required placeholder="20.00" />
+          <label for="calBalance">当前余额 (USD) *</label>
+          <input type="number" id="calBalance" step="0.0001" min="0" required placeholder="20.00" />
         </div>
         <div class="form-grid-2">
           <div class="form-row">
-            <label class="field-lbl" for="calWarn">低余额预警线 (USD)</label>
-            <input type="number" id="calWarn" class="mono" step="0.01" min="0" placeholder="2.00" />
+            <label for="calWarn">低余额预警线 (USD)</label>
+            <input type="number" id="calWarn" step="0.01" min="0" placeholder="2.00" />
           </div>
           <div class="form-row">
-            <label class="field-lbl" for="calBudget">月度预算上限 (USD)</label>
-            <input type="number" id="calBudget" class="mono" step="0.01" min="0" placeholder="30.00" />
+            <label for="calBudget">月度预算上限 (USD)</label>
+            <input type="number" id="calBudget" step="0.01" min="0" placeholder="30.00" />
           </div>
         </div>
         <div class="form-row">
-          <label class="field-lbl" for="calUrl">官方计费页链接</label>
-          <input type="url" id="calUrl" class="mono" placeholder="https://..." />
+          <label for="calUrl">官方计费页链接</label>
+          <input type="url" id="calUrl" placeholder="https://..." />
         </div>
         <div class="form-row">
-          <label class="field-lbl" for="calNote">备注</label>
-          <input type="text" id="calNote" placeholder="充值后校准" />
+          <label for="calNote">备注</label>
+          <input type="text" id="calNote" placeholder="例如 充值 $20 后校准" />
         </div>
         <div class="modal-footer">
           <button type="button" class="danger" id="clearCalBtn">清除校准</button>
@@ -430,9 +801,123 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL 2: ADD / ASSIGN EXTENSIBLE AI SLOT ==================== -->
+  <div class="modal-backdrop" id="aiModal">
+    <div class="modal">
+      <h3 id="aiModalTitle">＋ 接入新 AI 模型 / 分配工位</h3>
+      <p class="hint">支持无缝接入 DeepSeek、OpenRouter、Ollama、vLLM、Kimi、GLM 或自定义 OpenAI 兼容端点，并即时挂载到右侧工位动画与左下角计费轮盘。</p>
+      <div class="modal-error" id="aiModalError"></div>
+
+      <div id="assignExistingSection" style="display:none;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--border);">
+        <div class="form-row">
+          <label for="assignModelSelect">快速切换当前工位模型</label>
+          <select id="assignModelSelect"></select>
+        </div>
+        <button type="button" class="primary" id="confirmAssignBtn" style="width:100%;justify-content:center;">确认换座</button>
+      </div>
+
+      <form id="registerAiForm">
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="regAlias">模型别名 *</label>
+            <input type="text" id="regAlias" required placeholder="例如 deepseek-r1" />
+          </div>
+          <div class="form-row">
+            <label for="regProvider">Provider 协议 *</label>
+            <select id="regProvider">
+              <option value="openai_compatible">openai_compatible</option>
+              <option value="anthropic">anthropic (Claude)</option>
+              <option value="openai">openai (GPT)</option>
+              <option value="gemini">gemini (Gemini)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="regModelId">真实 Model ID *</label>
+          <input type="text" id="regModelId" required placeholder="例如 deepseek-reasoner / qwen2.5-coder:32b" />
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="regBaseUrl">Base URL (兼容端点)</label>
+            <input type="url" id="regBaseUrl" placeholder="https://api.deepseek.com/v1" />
+          </div>
+          <div class="form-row">
+            <label for="regKeyEnv">API Key 环境变量名</label>
+            <input type="text" id="regKeyEnv" placeholder="DEEPSEEK_API_KEY" />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="regAssignRole">分配职能工位 (可选)</label>
+            <select id="regAssignRole">
+              <option value="">作为独立扩展 AI 工位挂载</option>
+              <option value="critic">决策层 (critic)</option>
+              <option value="architect">架构师 (architect)</option>
+              <option value="coder">核心开发 (coder)</option>
+              <option value="tester">质量测试 (tester)</option>
+              <option value="librarian">记忆蒸馏 (librarian)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="regStationTitle">工位显示名称</label>
+            <input type="text" id="regStationTitle" placeholder="例如 DeepSeek 推理席" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="regBillingUrl">官方计费页链接 (可选)</label>
+          <input type="url" id="regBillingUrl" placeholder="https://platform.deepseek.com/usage" />
+        </div>
+        <div class="modal-footer">
+          <span></span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="cancelAiBtn">取消</button>
+            <button type="submit" class="primary">接入并上线</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 3: IN-APP FOLDER BROWSER ==================== -->
+  <div class="modal-backdrop" id="dirModal">
+    <div class="modal">
+      <h3>📂 选择项目文件夹</h3>
+      <div class="form-row" style="margin-bottom:6px;">
+        <label for="dirManualInput">当前路径（可直接粘贴路径或双击子目录）</label>
+        <div style="display:flex;gap:6px;">
+          <input type="text" id="dirManualInput" />
+          <button type="button" id="dirUpBtn">上级 ↑</button>
+        </div>
+      </div>
+      <div class="dir-list" id="dirBrowserList"></div>
+      <div class="modal-footer">
+        <button type="button" id="dirNativeBtn">打开系统弹窗</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="cancelDirBtn">取消</button>
+          <button type="button" class="primary" id="confirmDirBtn">选择此目录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     let currentBilling = null;
-    let breakdownMode = "role";
+    let currentRoster = null;
+    let currentStatus = null;
+    let activeWorkspace = "";
+    let stationStates = {}; // role -> { state: idle|working|done|alert, text: string }
+    let demoTimer = null;
+    let demoStepIdx = 0;
+    let editingRole = null;
+
+    const BRAND_COLORS = {
+      claude: "#e07a5f",
+      gpt: "#10a37f",
+      gemini: "#60a5fa",
+      deepseek: "#38bdf8",
+      local: "#a78bfa",
+      custom: "#f472b6",
+    };
 
     const STATUS_LABELS = {
       healthy: "余额充足", warning: "余额偏低", critical: "余额预警",
@@ -463,185 +948,518 @@
       return String(v);
     }
     function fmtTime(iso) { return iso ? String(iso).replace("T", " ").slice(0, 19) : "--"; }
+    function folderBasename(p) {
+      if (!p) return "选择项目文件夹...";
+      const parts = String(p).replace(/\\/g, "/").split("/").filter(Boolean);
+      return parts[parts.length - 1] || p;
+    }
 
-    // === Tab Switching ===
-    document.querySelectorAll(".nav-tab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".nav-tab").forEach((b) => b.classList.remove("active"));
-        document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
-        btn.classList.add("active");
-        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
-        if (btn.dataset.tab === "billing") fetchBilling();
-        if (btn.dataset.tab === "knowledge") fetchKnowledge();
+    // === Bespoke Crisp SVG Model Brand Icons (Claude / GPT / Gemini / Custom) ===
+    function renderBrandIcon(brand, size = 22) {
+      if (brand === "claude") {
+        // Anthropic Claude terracotta sunburst spark
+        return `<svg class="ai-icon-svg spin-slow" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none">
+          <g stroke="#e07a5f" stroke-width="2.1" stroke-linecap="round">
+            <line x1="12" y1="2.5" x2="12" y2="21.5"/>
+            <line x1="2.5" y1="12" x2="21.5" y2="12"/>
+            <line x1="5.2" y1="5.2" x2="18.8" y2="18.8"/>
+            <line x1="18.8" y1="5.2" x2="5.2" y2="18.8"/>
+          </g>
+          <circle cx="12" cy="12" r="3" fill="#0b101b" stroke="#f3a68e" stroke-width="1.5"/>
+        </svg>`;
+      }
+      if (brand === "gpt") {
+        // OpenAI GPT emerald 6-petal rosette knot
+        return `<svg class="ai-icon-svg spin-slow" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none">
+          <g stroke="#10a37f" stroke-width="1.8" fill="none">
+            <circle cx="12" cy="7.2" r="4.1"/>
+            <circle cx="16.2" cy="9.6" r="4.1"/>
+            <circle cx="16.2" cy="14.4" r="4.1"/>
+            <circle cx="12" cy="16.8" r="4.1"/>
+            <circle cx="7.8" cy="14.4" r="4.1"/>
+            <circle cx="7.8" cy="9.6" r="4.1"/>
+          </g>
+          <circle cx="12" cy="12" r="2.2" fill="#0b101b"/>
+        </svg>`;
+      }
+      if (brand === "gemini") {
+        // Google Gemini 4-point star sparkle
+        return `<svg class="ai-icon-svg bob" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none">
+          <defs>
+            <linearGradient id="gemG" x1="0" y1="0" x2="24" y2="24">
+              <stop offset="0%" stop-color="#38bdf8"/>
+              <stop offset="55%" stop-color="#60a5fa"/>
+              <stop offset="100%" stop-color="#a78bfa"/>
+            </linearGradient>
+          </defs>
+          <path d="M12 2C12.9 7.8 16.2 11.1 22 12C16.2 12.9 12.9 16.2 12 22C11.1 16.2 7.8 12.9 2 12C7.8 11.1 11.1 7.8 12 2Z" fill="url(#gemG)"/>
+        </svg>`;
+      }
+      // DeepSeek / Local / Custom extensible AI chip icon
+      const c = BRAND_COLORS[brand] || "#f472b6";
+      return `<svg class="ai-icon-svg bob" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none">
+        <rect x="6" y="6" width="12" height="12" rx="3" stroke="${c}" stroke-width="1.8"/>
+        <circle cx="12" cy="12" r="2.5" fill="${c}"/>
+        <path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="${c}" stroke-width="1.8" stroke-linecap="round"/>
+      </svg>`;
+    }
+
+    // === Navigation Views ===
+    function switchView(viewName) {
+      document.querySelectorAll(".nav-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.view === viewName);
       });
+      document.querySelectorAll(".main-pane").forEach((p) => {
+        p.classList.toggle("active", p.id === "view-" + viewName);
+      });
+      if (viewName === "billing") fetchBilling();
+      if (viewName === "knowledge") fetchKnowledge();
+    }
+    document.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
 
-    // === Mission Control ===
-    function appendEventRow(ev) {
-      const feed = document.getElementById("eventFeed");
-      const row = document.createElement("div");
-      row.className = "ev-row";
-      const t = ev.event_type || "EVENT";
-      let cls = "";
-      if (t.includes("FAILED") || t.includes("VIOLATION") || t.includes("TRIPPED") || t.includes("CONFLICT") || t.includes("ESCALATED")) cls = "err";
-      else if (t.includes("PASSED") || t.includes("COMPLETED") || t.includes("MERGED") || t.includes("SAVED")) cls = "ok";
-      else if (t.includes("WAIT") || t.includes("REPLAN") || t.includes("STEERING") || t.includes("CRITIC")) cls = "warn";
-      row.innerHTML = `
-        <span class="ev-time">${escapeHtml(fmtTime(ev.timestamp).slice(11))}</span>
-        <span class="ev-type ${cls}">${escapeHtml(t)}</span>
-        <span class="ev-msg">${ev.node_id ? "[" + escapeHtml(ev.node_id) + "] " : ""}${escapeHtml(ev.summary || "")}</span>
-      `;
-      feed.appendChild(row);
-      feed.scrollTop = feed.scrollHeight;
+    // === Bottom-Left Billing Usage Wheel (轮盘) ===
+    function renderBillingWheel(snap) {
+      const svg = document.getElementById("billingWheelSvg");
+      const r = 40;
+      const circ = 2 * Math.PI * r;
+
+      let arcsHtml = `<circle cx="50" cy="50" r="${r}" fill="none" stroke="#1e2a40" stroke-width="9"></circle>`;
+      const calibratedAccounts = (snap.accounts || []).filter((a) => !a.is_local_free && a.baseline_balance_usd !== null);
+
+      if (calibratedAccounts.length > 0) {
+        const totalBase = calibratedAccounts.reduce((s, a) => s + Number(a.baseline_balance_usd || 0), 0);
+        const totalRem = Number(snap.total_remaining_usd || 0);
+        const pct = totalBase > 0 ? Math.max(0, Math.min(1, totalRem / totalBase)) : 0;
+        const strokeColor = pct <= 0.15 ? "#ef4444" : (pct <= 0.35 ? "#f59e0b" : "#22c55e");
+        const dash = (pct * circ).toFixed(2);
+        arcsHtml += `
+          <circle cx="50" cy="50" r="${r}" fill="none" stroke="${strokeColor}" stroke-width="9"
+            stroke-linecap="round" stroke-dasharray="${dash} ${circ.toFixed(2)}"
+            transform="rotate(-90 50 50)" style="transition:stroke-dasharray 0.4s ease;"></circle>
+        `;
+        document.getElementById("wheelMainAmt").textContent = fmtUsd(totalRem, 2);
+        document.getElementById("wheelSubLbl").textContent = `剩余 ${(pct * 100).toFixed(0)}%`;
+      } else {
+        // Multi-provider share wheel when uncalibrated
+        const cloudAccounts = (snap.accounts || []).filter((a) => !a.is_local_free);
+        const totalSp = Number(snap.total_spend_usd || 0);
+        if (totalSp > 0) {
+          let offset = 0;
+          for (const acc of cloudAccounts) {
+            const share = Number(acc.total_spend_usd || 0) / totalSp;
+            if (share <= 0) continue;
+            const len = share * circ;
+            const col = acc.provider === "anthropic" ? "#e07a5f" : (acc.provider === "openai" ? "#10a37f" : "#60a5fa");
+            arcsHtml += `
+              <circle cx="50" cy="50" r="${r}" fill="none" stroke="${col}" stroke-width="9"
+                stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}"
+                stroke-dashoffset="${(-offset).toFixed(2)}"
+                transform="rotate(-90 50 50)"></circle>
+            `;
+            offset += len;
+          }
+        } else {
+          // Subtle standby triad arc (Claude / GPT / Gemini)
+          const seg = circ / 3 - 4;
+          const colors = ["#e07a5f", "#10a37f", "#60a5fa"];
+          colors.forEach((col, i) => {
+            arcsHtml += `
+              <circle cx="50" cy="50" r="${r}" fill="none" stroke="${col}" stroke-opacity="0.55" stroke-width="8"
+                stroke-dasharray="${seg.toFixed(1)} ${circ.toFixed(1)}"
+                stroke-dashoffset="${(-(i * (circ / 3))).toFixed(1)}"
+                transform="rotate(-90 50 50)"></circle>
+            `;
+          });
+        }
+        document.getElementById("wheelMainAmt").textContent = fmtUsd(snap.today_spend_usd, 3);
+        document.getElementById("wheelSubLbl").textContent = "今日 / 未校准";
+      }
+
+      svg.innerHTML = arcsHtml;
+      document.getElementById("wheelToday").textContent = fmtUsd(snap.today_spend_usd, 3);
+      document.getElementById("wheelMonth").textContent = fmtUsd(snap.month_spend_usd, 3);
+      document.getElementById("wheelSaved").textContent = fmtUsd(snap.total_cache_savings_usd, 3);
+
+      const dotsHtml = (snap.accounts || []).slice(0, 4).map((a) => {
+        const col = a.provider === "anthropic" ? "#e07a5f" : (a.provider === "openai" ? "#10a37f" : (a.provider === "gemini" ? "#60a5fa" : "#a78bfa"));
+        const shortName = a.account_id === "anthropic" ? "Claude" : (a.account_id === "openai" ? "GPT" : (a.account_id === "gemini" ? "Gemini" : a.account_id.slice(0, 6)));
+        return `<span class="wheel-dot-chip"><i class="dot-sq" style="background:${col};"></i>${escapeHtml(shortName)}</span>`;
+      }).join("");
+      document.getElementById("wheelProviderDots").innerHTML = dotsHtml;
     }
 
-    async function fetchCockpitStatus() {
-      const resp = await fetch("/api/cockpit/status", { cache: "no-store" });
-      if (!resp.ok) return;
-      const data = await resp.json();
+    document.getElementById("billingWheelCard").addEventListener("click", (e) => {
+      if (e.target.id === "quickCalBtn") return;
+      switchView("billing");
+    });
+    document.getElementById("quickCalBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      openQuickCalibrateModal();
+    });
 
-      const wsInput = document.getElementById("wsInput");
-      if (!wsInput.value && data.workspace_root) wsInput.value = data.workspace_root;
+    // === Animated AI Workstation Floor (次级栏) ===
+    function renderWorkstationFloor() {
+      if (!currentRoster) return;
+      const stations = currentRoster.stations || [];
+      const execList = stations.filter((s) => s.tier === "executive");
+      const engList = stations.filter((s) => s.tier === "engineering");
+      const suppList = stations.filter((s) => s.tier === "support");
 
-      const st = data.state;
-      const pill = document.getElementById("runStatePill");
-      const statusText = st ? st.status : (data.running ? "running" : "idle");
-      pill.className = "pill " + statusText;
-      pill.textContent = data.active_run_id ? `${data.active_run_id} · ${statusText}` : "空闲";
-
-      const steer = data.steering || {};
-      const steerLabels = [];
-      if (steer.paused) steerLabels.push("已暂停 (PAUSED)");
-      if (steer.aborted) steerLabels.push("已中止 (ABORTED)");
-      if ((steer.queued_hints || []).length) steerLabels.push(`待注入提示: ${steer.queued_hints.length}`);
-      document.getElementById("steeringStatusText").textContent = steerLabels.join(" · ") || "实时就绪";
-
-      // Approval Banner (Plan or Amendments)
-      const banner = document.getElementById("approvalBanner");
-      const pendingAmends = steer.pending_amendments || [];
-      if (steer.waiting_plan_approval || pendingAmends.length > 0) {
-        let html = "";
-        if (steer.waiting_plan_approval) {
-          html += `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-              <div>
-                <strong>⚠ 等待方案审批 (WAIT_FOR_APPROVAL)</strong>
-                <div style="font-size:12px;color:var(--muted);margin-top:4px;">${escapeHtml(st?.plan_summary || st?.escalation_summary || "请确认当前 DAG 方案")}</div>
-              </div>
-              <div style="display:flex;gap:8px;">
-                <button class="success" onclick="decidePlan('approved')">✓ 批准执行</button>
-                <button class="danger" onclick="decidePlan('rejected')">✕ 驳回</button>
-              </div>
-            </div>
-          `;
-        }
-        for (const req of pendingAmends) {
-          html += `
-            <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(245,158,11,0.3);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-              <div>
-                <strong>⚖ 契约测试申诉 (${escapeHtml(req.request_id)})</strong>
-                <div style="font-size:12px;color:var(--muted);">文件: ${escapeHtml((req.target_test_files || []).join(", "))} · 理由: ${escapeHtml(req.reason)}</div>
-              </div>
-              <div style="display:flex;gap:8px;">
-                <button class="success" onclick="decideAmendment('${escapeHtml(req.request_id)}','approved')">批准解锁测试</button>
-                <button class="danger" onclick="decideAmendment('${escapeHtml(req.request_id)}','rejected')">驳回申诉</button>
-              </div>
-            </div>
-          `;
-        }
-        banner.innerHTML = html;
-        banner.classList.add("visible");
-      } else {
-        banner.classList.remove("visible");
-        banner.innerHTML = "";
-      }
-
-      // DAG & Debate Rendering
-      const dagList = document.getElementById("dagList");
-      const debateDiv = document.getElementById("debateSummary");
-      if (!st || !st.execution_order || !st.execution_order.length) {
-        document.getElementById("dagSummaryMeta").textContent = data.last_error ? ("错误: " + data.last_error) : "暂无活动 DAG";
-        dagList.innerHTML = '<div class="empty">启动任务后将实时展示 DAG 节点、依赖关系、修复轮次与绑定 Git SHA。</div>';
-        debateDiv.innerHTML = "";
-        return;
-      }
-
-      document.getElementById("dagSummaryMeta").textContent =
-        `Checkpoint: ${(st.last_good_commit_sha || "--").slice(0, 10)} · Replans: ${st.replan_count}/${st.max_replans}`;
-
-      if (st.debate_history && st.debate_history.length) {
-        debateDiv.innerHTML = st.debate_history.map((d) => `
-          <div style="font-size:12px;padding:6px 10px;border-radius:8px;background:#0d1424;border:1px solid var(--border);margin-bottom:6px;">
-            <strong>Critic 辩论 Round ${d.round_num}</strong>:
-            <span class="pill ${d.approved ? "healthy" : "critical"}" style="padding:2px 7px;font-size:11px;">${d.approved ? "放行" : "Blocker 打回"}</span>
-            Blocker=${d.blocker_count} / Major=${d.major_count} / Minor=${d.minor_count} · ${escapeHtml(d.summary)}
-          </div>
-        `).join("");
-      } else {
-        debateDiv.innerHTML = "";
-      }
-
-      dagList.innerHTML = st.execution_order.map((nid) => {
-        const n = st.nodes[nid];
-        if (!n) return "";
+      function renderDesk(st, isExec = false) {
+        const live = stationStates[st.role] || { state: "idle", text: "待命中" };
+        const color = BRAND_COLORS[st.brand] || "#5b8cff";
+        const dots = live.state === "working" ? `<span class="typing-dots"><i></i><i></i><i></i></span>` : "";
         return `
-          <div class="dag-node ${escapeHtml(n.status)}">
-            <div class="dag-top">
-              <div><strong class="mono">${escapeHtml(n.id)}</strong> · ${escapeHtml(n.title)}</div>
-              <span class="pill ${escapeHtml(n.status)}">${escapeHtml(n.status)}</span>
-            </div>
-            <div class="dag-meta">
-              <span>文件: <code class="mono">${escapeHtml((n.target_files || []).join(", "))}</code></span>
-              ${n.depends_on && n.depends_on.length ? `<span>依赖: <code class="mono">${escapeHtml(n.depends_on.join(", "))}</code></span>` : ""}
-              <span>轮次: ${n.fix_rounds || 0}</span>
-              ${n.commit_sha ? `<span>SHA: <code class="mono">${escapeHtml(n.commit_sha.slice(0, 8))}</code></span>` : ""}
-            </div>
+          <div class="desk-card ${isExec ? "executive" : ""} ${escapeHtml(live.state)}"
+               style="--desk-color:${color};"
+               onclick="openStationModal('${escapeHtml(st.role)}')"
+               title="点击切换该工位模型 · ${escapeHtml(st.subtitle)}">
+            <div class="avatar-ring">${renderBrandIcon(st.brand, isExec ? 24 : 19)}</div>
+            <div class="desk-title">${escapeHtml(st.title)}</div>
+            <div class="desk-model">${escapeHtml(st.model_alias)}</div>
+            <div class="desk-bubble">${escapeHtml(live.text)}${dots}</div>
           </div>
         `;
-      }).join("");
+      }
+
+      document.getElementById("tierExecutive").innerHTML = execList.map((s) => renderDesk(s, true)).join("");
+      document.getElementById("tierEngineering").innerHTML = engList.map((s) => renderDesk(s, false)).join("");
+
+      const extSlotHtml = `
+        <div class="desk-card ext-slot" onclick="openAddAiModal()" title="预留扩展接口：点击接入新 AI 模型">
+          <div style="font-size:18px;color:var(--cyan);margin-bottom:3px;">＋</div>
+          <div class="desk-title" style="color:var(--cyan);">预留 AI 工位</div>
+          <div class="desk-model">DeepSeek / Ollama / Custom</div>
+        </div>
+      `;
+      document.getElementById("tierSupport").innerHTML =
+        suppList.map((s) => renderDesk(s, false)).join("") + extSlotHtml;
+
+      // Animate SVG energy conduits based on active stations
+      const execActive = (stationStates.critic?.state === "working") || (stationStates.architect?.state === "working");
+      const coderActive = stationStates.coder?.state === "working";
+      const testerActive = stationStates.tester?.state === "working";
+      const libActive = stationStates.librarian?.state === "working";
+      document.getElementById("condExecLeft").classList.toggle("active", execActive || stationStates.architect?.state === "working");
+      document.getElementById("condExecMid").classList.toggle("active", execActive || coderActive);
+      document.getElementById("condExecRight").classList.toggle("active", execActive || testerActive);
+      document.getElementById("condSuppLeft").classList.toggle("active", libActive);
+      document.getElementById("condSuppMid").classList.toggle("active", coderActive || testerActive);
+      document.getElementById("condSuppRight").classList.toggle("active", false);
+      document.getElementById("coderTesterLoopBadge").classList.toggle("active", coderActive || testerActive);
     }
 
-    async function decidePlan(decision) {
-      await fetch("/api/approvals/plan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, note: "Decided in Cockpit UI" }),
-      });
-      fetchCockpitStatus();
-    }
-    async function decideAmendment(requestId, decision) {
-      await fetch("/api/approvals/amendment", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ request_id: requestId, decision, note: "Decided in Cockpit UI" }),
-      });
-      fetchCockpitStatus();
+    function applyEventToStations(ev) {
+      const et = ev.event_type || "";
+      if (et === "ARCHITECT_STARTED") {
+        stationStates.architect = { state: "working", text: "规划 DAG 依赖" };
+      } else if (et === "ARCHITECT_PLAN_CREATED" || et === "DAG_VALIDATED") {
+        stationStates.architect = { state: "done", text: "方案已校验" };
+      } else if (et === "CRITIC_REVIEW_STARTED") {
+        stationStates.critic = { state: "working", text: "红队只读查证" };
+      } else if (et === "CRITIC_REVIEW_FINISHED") {
+        const ok = ev.data?.approved !== false;
+        stationStates.critic = ok ? { state: "done", text: "裁决放行" } : { state: "alert", text: "Blocker 打回" };
+      } else if (et === "CODER_STARTED") {
+        stationStates.coder = { state: "working", text: "编写 src/ 代码" };
+      } else if (et === "CODER_FINISHED") {
+        stationStates.coder = { state: "done", text: "提交 WIP 变更" };
+      } else if (et === "TESTER_STARTED") {
+        stationStates.tester = { state: "working", text: "运行锁定测试" };
+      } else if (et === "INTEGRATION_GATE_PASSED") {
+        stationStates.tester = { state: "done", text: "门禁通过 ✓" };
+      } else if (et === "INTEGRATION_GATE_FAILED" || et === "AUDIT_VIOLATION" || et === "CIRCUIT_BREAKER_TRIPPED") {
+        stationStates.tester = { state: "alert", text: "拦截/触发修复" };
+        stationStates.critic = { state: "working", text: "介入诊断" };
+      } else if (et === "LIBRARIAN_DISTILLED") {
+        stationStates.librarian = { state: "done", text: "Wiki/RAG 已更新" };
+      } else if (et === "PIPELINE_COMPLETED") {
+        stationStates.critic = { state: "done", text: "全链路验收完成" };
+        stationStates.coder = { state: "done", text: "Checkpoint 已绑定" };
+        stationStates.tester = { state: "done", text: "回归全绿 ✓" };
+      }
+      renderWorkstationFloor();
     }
 
-    document.getElementById("startRunBtn").addEventListener("click", async () => {
-      const fb = document.getElementById("launchFeedback");
-      fb.textContent = "正在启动...";
-      const payload = {
-        workspace_root: document.getElementById("wsInput").value.trim(),
-        goal: document.getElementById("goalInput").value.trim(),
-        enable_parallel: document.getElementById("optParallel").checked,
-        enable_critic: document.getElementById("optCritic").checked,
-        require_approval: document.getElementById("optApproval").checked,
-        enable_librarian: document.getElementById("optLibrarian").checked,
+    // 1-Click Live Animation Demo (for instant preview of Claude/GPT/Gemini office workflow)
+    const DEMO_SCRIPT = [
+      { critic: { state: "working", text: "统筹任务目标" }, architect: { state: "working", text: "拆解 DAG 依赖" }, coder: { state: "idle", text: "待命" }, tester: { state: "idle", text: "待命" }, librarian: { state: "idle", text: "待命" } },
+      { critic: { state: "working", text: "红队查证契约" }, architect: { state: "done", text: "DAG 已生成 ✓" }, coder: { state: "idle", text: "准备接单" }, tester: { state: "idle", text: "准备锁测" }, librarian: { state: "idle", text: "待命" } },
+      { critic: { state: "done", text: "批准下发执行 ✓" }, architect: { state: "done", text: "原文切片下发" }, coder: { state: "working", text: "Worktree 编码中" }, tester: { state: "idle", text: "等待 Diff" }, librarian: { state: "idle", text: "待命" } },
+      { critic: { state: "done", text: "监控熔断指标" }, architect: { state: "done", text: "契约锁定" }, coder: { state: "done", text: "提交 src/ Diff" }, tester: { state: "working", text: "跑 Pytest & AST" }, librarian: { state: "idle", text: "待命" }, reviewer_fallback: { state: "working", text: "GPT 交叉核验" } },
+      { critic: { state: "done", text: "合入主干验收 ✓" }, architect: { state: "done", text: "全部完成" }, coder: { state: "done", text: "Checkpoint ✓" }, tester: { state: "done", text: "回归全绿 ✓" }, librarian: { state: "working", text: "异步蒸馏 Wiki" }, reviewer_fallback: { state: "done", text: "校验通过 ✓" } },
+    ];
+    document.getElementById("demoSimBtn").addEventListener("click", () => {
+      const btn = document.getElementById("demoSimBtn");
+      if (demoTimer) {
+        clearInterval(demoTimer);
+        demoTimer = null;
+        stationStates = {};
+        btn.classList.remove("active");
+        btn.textContent = "▶ 演示动画";
+        renderWorkstationFloor();
+        return;
+      }
+      btn.classList.add("active");
+      btn.textContent = "⏹ 停止演示";
+      demoStepIdx = 0;
+      const tick = () => {
+        stationStates = JSON.parse(JSON.stringify(DEMO_SCRIPT[demoStepIdx]));
+        renderWorkstationFloor();
+        demoStepIdx = (demoStepIdx + 1) % DEMO_SCRIPT.length;
       };
-      const resp = await fetch("/api/runs/start", {
+      tick();
+      demoTimer = setInterval(tick, 2200);
+    });
+
+    async function fetchRoster() {
+      const resp = await fetch("/api/cockpit/roster", { cache: "no-store" });
+      if (resp.ok) {
+        currentRoster = await resp.json();
+        renderWorkstationFloor();
+      }
+    }
+
+    // === Extensible AI Modal (Plug-in new AI or Swap Station Model) ===
+    function openAddAiModal() {
+      editingRole = null;
+      document.getElementById("aiModalTitle").textContent = "＋ 接入新 AI 模型到预留工位";
+      document.getElementById("assignExistingSection").style.display = "none";
+      document.getElementById("aiModalError").textContent = "";
+      document.getElementById("aiModal").classList.add("open");
+    }
+
+    function openStationModal(roleKey) {
+      if (!currentRoster) return;
+      const isAssignable = (currentRoster.available_roles || []).includes(roleKey);
+      editingRole = isAssignable ? roleKey : null;
+      document.getElementById("aiModalTitle").textContent = isAssignable
+        ? `工位配置 · ${roleKey}`
+        : "＋ 接入新 AI 模型 / 扩展工位";
+      document.getElementById("aiModalError").textContent = "";
+
+      const assignSec = document.getElementById("assignExistingSection");
+      if (isAssignable) {
+        const st = (currentRoster.stations || []).find((s) => s.role === roleKey);
+        const sel = document.getElementById("assignModelSelect");
+        sel.innerHTML = (currentRoster.models || []).map((m) =>
+          `<option value="${escapeHtml(m.alias)}" ${st && st.model_alias === m.alias ? "selected" : ""}>${escapeHtml(m.alias)} (${escapeHtml(m.provider)} · ${escapeHtml(m.model_id)})</option>`
+        ).join("");
+        assignSec.style.display = "block";
+        document.getElementById("regAssignRole").value = roleKey;
+      } else {
+        assignSec.style.display = "none";
+        document.getElementById("regAssignRole").value = "";
+      }
+      document.getElementById("aiModal").classList.add("open");
+    }
+
+    document.getElementById("openAddAiBtn").addEventListener("click", openAddAiModal);
+    document.getElementById("cancelAiBtn").addEventListener("click", () => {
+      document.getElementById("aiModal").classList.remove("open");
+    });
+
+    document.getElementById("confirmAssignBtn").addEventListener("click", async () => {
+      if (!editingRole) return;
+      const alias = document.getElementById("assignModelSelect").value;
+      const resp = await fetch("/api/cockpit/roster/assign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: editingRole, model_alias: alias }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById("aiModalError").textContent = data.error || "换座失败";
+        return;
+      }
+      currentRoster = data.roster;
+      renderWorkstationFloor();
+      document.getElementById("aiModal").classList.remove("open");
+    });
+
+    document.getElementById("registerAiForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      document.getElementById("aiModalError").textContent = "";
+      const payload = {
+        alias: document.getElementById("regAlias").value.trim(),
+        provider: document.getElementById("regProvider").value,
+        model_id: document.getElementById("regModelId").value.trim(),
+        base_url: document.getElementById("regBaseUrl").value.trim() || null,
+        api_key_env: document.getElementById("regKeyEnv").value.trim(),
+        assign_role: document.getElementById("regAssignRole").value || null,
+        station_title: document.getElementById("regStationTitle").value.trim(),
+        billing_url: document.getElementById("regBillingUrl").value.trim() || null,
+      };
+      const resp = await fetch("/api/cockpit/roster/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       const data = await resp.json();
       if (!resp.ok) {
-        fb.textContent = "启动失败: " + (data.error || resp.status);
+        document.getElementById("aiModalError").textContent = data.error || "接入失败";
         return;
       }
-      fb.textContent = "已启动: " + data.run_id;
+      currentRoster = data.roster;
+      renderWorkstationFloor();
+      fetchBilling();
+      document.getElementById("registerAiForm").reset();
+      document.getElementById("aiModal").classList.remove("open");
+    });
+
+    // === Workspace Folder Picker & Browser ===
+    function setActiveWorkspace(pathStr, recentList = null) {
+      if (!pathStr) return;
+      activeWorkspace = pathStr;
+      document.getElementById("activeFolderLabel").textContent = folderBasename(pathStr);
+      document.getElementById("headerPickFolderBtn").title = pathStr;
+      document.getElementById("composerHintLine").textContent = `当前项目: ${pathStr}`;
+      if (recentList) renderRecentWorkspaces(recentList);
+    }
+
+    function renderRecentWorkspaces(list) {
+      const box = document.getElementById("recentWsList");
+      box.innerHTML = (list || []).map((p) => `
+        <button class="ws-recent-item ${p === activeWorkspace ? "active" : ""}"
+                title="${escapeHtml(p)}"
+                onclick="setActiveWorkspace('${escapeHtml(p).replace(/\\/g, "\\\\")}')">
+          <span>📁</span><span>${escapeHtml(folderBasename(p))}</span>
+        </button>
+      `).join("") || '<div class="empty">点击上方「＋ 选择」</div>';
+    }
+
+    async function triggerNativeFolderPicker() {
+      const resp = await fetch("/api/workspace/pick", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initial_dir: activeWorkspace || null }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.ok && data.workspace_root) {
+          setActiveWorkspace(data.workspace_root, data.recent);
+          return;
+        }
+      }
+      openDirectoryBrowser(activeWorkspace);
+    }
+
+    async function openDirectoryBrowser(targetPath = null) {
+      const qs = targetPath ? "?path=" + encodeURIComponent(targetPath) : "";
+      const resp = await fetch("/api/workspace/browse" + qs, { cache: "no-store" });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      document.getElementById("dirManualInput").value = data.current || "";
+      document.getElementById("dirUpBtn").dataset.parent = data.parent || "";
+      document.getElementById("dirBrowserList").innerHTML = (data.directories || []).map((d) => `
+        <button type="button" class="dir-item" onclick="openDirectoryBrowser('${escapeHtml(d.path).replace(/\\/g, "\\\\")}')">
+          <span>📁</span><span>${escapeHtml(d.name)}</span>
+        </button>
+      `).join("") || '<div class="empty">此目录下无子文件夹</div>';
+      document.getElementById("dirModal").classList.add("open");
+    }
+
+    document.getElementById("headerPickFolderBtn").addEventListener("click", triggerNativeFolderPicker);
+    document.getElementById("sidebarPickFolderBtn").addEventListener("click", triggerNativeFolderPicker);
+    document.getElementById("browseFolderBtn").addEventListener("click", () => openDirectoryBrowser(activeWorkspace));
+    document.getElementById("dirUpBtn").addEventListener("click", () => {
+      const p = document.getElementById("dirUpBtn").dataset.parent;
+      if (p) openDirectoryBrowser(p);
+    });
+    document.getElementById("dirNativeBtn").addEventListener("click", () => {
+      document.getElementById("dirModal").classList.remove("open");
+      triggerNativeFolderPicker();
+    });
+    document.getElementById("cancelDirBtn").addEventListener("click", () => {
+      document.getElementById("dirModal").classList.remove("open");
+    });
+    document.getElementById("confirmDirBtn").addEventListener("click", () => {
+      const chosen = document.getElementById("dirManualInput").value.trim();
+      if (chosen) setActiveWorkspace(chosen);
+      document.getElementById("dirModal").classList.remove("open");
+    });
+
+    // === Codex Thread & Composer ===
+    function appendChatBubble(roleLabel, text, cls = "") {
+      document.getElementById("welcomeHero").style.display = "none";
+      const box = document.getElementById("chatMessages");
+      const wrap = document.createElement("div");
+      wrap.className = "chat-msg";
+      wrap.innerHTML = `
+        <div class="chat-role ${cls ? "right" : ""}">${escapeHtml(roleLabel)}</div>
+        <div class="chat-bubble ${cls}">${escapeHtml(text)}</div>
+      `;
+      box.appendChild(wrap);
+      const thread = document.getElementById("codexThread");
+      thread.scrollTop = thread.scrollHeight;
+    }
+
+    document.querySelectorAll(".prompt-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        document.getElementById("composerInput").value = chip.dataset.prompt || "";
+        document.getElementById("composerInput").focus();
+      });
+    });
+
+    async function handleComposerSubmit() {
+      const inp = document.getElementById("composerInput");
+      const text = inp.value.trim();
+      if (!text) return;
+
+      const isRunning = Boolean(currentStatus && currentStatus.running);
+      if (isRunning) {
+        const resp = await fetch("/api/steering", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "inject_hint", hint: text }),
+        });
+        if (resp.ok) {
+          appendChatBubble("实时引导 (INJECT_HINT)", text, "hint");
+          inp.value = "";
+          fetchCockpitStatus();
+        }
+        return;
+      }
+
+      if (!activeWorkspace) {
+        document.getElementById("composerHintLine").textContent = "请先点击左上角 📁 选择项目文件夹";
+        return;
+      }
+      if (demoTimer) { clearInterval(demoTimer); demoTimer = null; document.getElementById("demoSimBtn").classList.remove("active"); document.getElementById("demoSimBtn").textContent = "▶ 演示动画"; }
+      stationStates = {};
+      renderWorkstationFloor();
+
+      const resp = await fetch("/api/runs/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          goal: text,
+          workspace_root: activeWorkspace,
+          enable_parallel: document.getElementById("optParallel").checked,
+          enable_critic: document.getElementById("optCritic").checked,
+          require_approval: document.getElementById("optApproval").checked,
+          enable_librarian: document.getElementById("optLibrarian").checked,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById("composerHintLine").textContent = "启动失败: " + (data.error || resp.status);
+        return;
+      }
+      appendChatBubble(`你 · ${folderBasename(activeWorkspace)}`, text, "user");
+      inp.value = "";
       document.getElementById("eventFeed").innerHTML = "";
       fetchCockpitStatus();
+    }
+
+    document.getElementById("composerSendBtn").addEventListener("click", handleComposerSubmit);
+    document.getElementById("composerInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        handleComposerSubmit();
+      }
     });
 
     async function sendSteering(action, hint = "") {
@@ -655,87 +1473,217 @@
     document.getElementById("btnPause").addEventListener("click", () => sendSteering("pause"));
     document.getElementById("btnResume").addEventListener("click", () => sendSteering("resume"));
     document.getElementById("btnAbort").addEventListener("click", () => sendSteering("abort", "Operator aborted"));
-    document.getElementById("btnInjectHint").addEventListener("click", () => {
-      const inp = document.getElementById("hintInput");
-      if (inp.value.trim()) {
-        sendSteering("inject_hint", inp.value.trim());
-        inp.value = "";
+
+    async function decidePlan(decision) {
+      await fetch("/api/approvals/plan", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision, note: "Decided in Cockpit" }),
+      });
+      fetchCockpitStatus();
+    }
+    async function decideAmendment(requestId, decision) {
+      await fetch("/api/approvals/amendment", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request_id: requestId, decision, note: "Decided in Cockpit" }),
+      });
+      fetchCockpitStatus();
+    }
+
+    async function fetchCockpitStatus() {
+      const resp = await fetch("/api/cockpit/status", { cache: "no-store" });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      currentStatus = data;
+
+      if (!activeWorkspace && data.workspace_root) {
+        setActiveWorkspace(data.workspace_root, data.recent_workspaces);
+      } else if (data.recent_workspaces) {
+        renderRecentWorkspaces(data.recent_workspaces);
       }
-    });
+
+      const st = data.state;
+      const statusText = st ? st.status : (data.running ? "running" : "idle");
+      const pill = document.getElementById("runStatePill");
+      pill.className = "pill " + statusText;
+      pill.textContent = data.active_run_id ? `${statusText}` : "空闲";
+
+      const ckptPill = document.getElementById("ckptPill");
+      if (st && st.last_good_commit_sha) {
+        ckptPill.style.display = "inline-flex";
+        ckptPill.textContent = "SHA " + st.last_good_commit_sha.slice(0, 8);
+      }
+
+      // Composer running vs idle mode
+      const steerBtns = document.getElementById("liveSteerBtns");
+      const sendBtn = document.getElementById("composerSendBtn");
+      const inp = document.getElementById("composerInput");
+      if (data.running) {
+        steerBtns.style.display = "inline-flex";
+        sendBtn.textContent = "⚡ 注入提示";
+        inp.placeholder = "流水线运行中：输入实时热干预提示词 (INJECT_HINT)，Enter 立即注入...";
+      } else {
+        steerBtns.style.display = "none";
+        sendBtn.textContent = "▶ 发送启动";
+        inp.placeholder = "输入研发目标，按 Enter 启动多 Agent 协作（Shift+Enter 换行）...";
+      }
+
+      const steer = data.steering || {};
+      document.getElementById("steeringStateHint").textContent = steer.paused ? "⏸ 已暂停" : (steer.aborted ? "⏹ 已中止" : "");
+
+      // Inline Approval Banner inside Codex thread
+      const appSlot = document.getElementById("inlineApprovalSlot");
+      const pendingAmends = steer.pending_amendments || [];
+      if (steer.waiting_plan_approval || pendingAmends.length) {
+        document.getElementById("welcomeHero").style.display = "none";
+        let html = '<div class="approval-inline">';
+        if (steer.waiting_plan_approval) {
+          html += `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div>
+                <strong>⚠ 等待方案审批 (WAIT_FOR_APPROVAL)</strong>
+                <div style="font-size:12px;color:var(--muted);margin-top:3px;">${escapeHtml(st?.plan_summary || st?.escalation_summary || "请确认当前 DAG 方案")}</div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="success" onclick="decidePlan('approved')">✓ 批准执行</button>
+                <button class="danger" onclick="decidePlan('rejected')">✕ 驳回</button>
+              </div>
+            </div>
+          `;
+        }
+        for (const req of pendingAmends) {
+          html += `
+            <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div><strong>⚖ 契约测试申诉</strong> · ${escapeHtml(req.reason)}</div>
+              <div style="display:flex;gap:6px;">
+                <button class="success" onclick="decideAmendment('${escapeHtml(req.request_id)}','approved')">批准</button>
+                <button class="danger" onclick="decideAmendment('${escapeHtml(req.request_id)}','rejected')">驳回</button>
+              </div>
+            </div>
+          `;
+        }
+        html += "</div>";
+        appSlot.innerHTML = html;
+      } else {
+        appSlot.innerHTML = "";
+      }
+
+      // Inline DAG Card inside Codex thread
+      const dagSlot = document.getElementById("inlineDagSlot");
+      if (st && st.execution_order && st.execution_order.length) {
+        document.getElementById("welcomeHero").style.display = "none";
+        const debateHtml = (st.debate_history || []).map((d) => `
+          <div style="font-size:11px;padding:5px 8px;border-radius:7px;background:#0c1220;border:1px solid var(--border);margin-bottom:7px;">
+            <strong>Critic Round ${d.round_num}</strong>: ${d.approved ? "✅ 放行" : "⛔ Blocker"} · ${escapeHtml(d.summary)}
+          </div>
+        `).join("");
+        const nodesHtml = st.execution_order.map((nid) => {
+          const n = st.nodes[nid];
+          if (!n) return "";
+          return `
+            <div class="dag-node-row ${escapeHtml(n.status)}">
+              <div style="min-width:0;">
+                <div><strong class="mono" style="font-size:12px;">${escapeHtml(n.id)}</strong> · ${escapeHtml(n.title)}</div>
+                <div style="font-size:11px;color:var(--muted);margin-top:2px;">
+                  <code class="mono">${escapeHtml((n.target_files || []).join(", "))}</code> · 轮次 ${n.fix_rounds || 0}
+                  ${n.commit_sha ? ` · SHA <code class="mono">${escapeHtml(n.commit_sha.slice(0, 8))}</code>` : ""}
+                </div>
+              </div>
+              <span class="pill ${escapeHtml(n.status)}">${escapeHtml(n.status)}</span>
+            </div>
+          `;
+        }).join("");
+        dagSlot.innerHTML = `
+          <div class="dag-card">
+            <div class="dag-card-head">
+              <strong>🧭 执行计划 DAG · ${escapeHtml(st.plan_summary || st.run_id)}</strong>
+              <span class="pill ${escapeHtml(st.status)}">${escapeHtml(st.status)}</span>
+            </div>
+            ${debateHtml}
+            ${nodesHtml}
+          </div>
+        `;
+      } else {
+        dagSlot.innerHTML = "";
+      }
+    }
+
+    // === Live SSE Event Feed ===
+    function appendEventRow(ev) {
+      const feed = document.getElementById("eventFeed");
+      const row = document.createElement("div");
+      row.className = "ev-row";
+      const t = ev.event_type || "EVENT";
+      let cls = "";
+      if (t.includes("FAILED") || t.includes("VIOLATION") || t.includes("TRIPPED") || t.includes("CONFLICT") || t.includes("ESCALATED")) cls = "err";
+      else if (t.includes("PASSED") || t.includes("COMPLETED") || t.includes("MERGED") || t.includes("SAVED")) cls = "ok";
+      else if (t.includes("WAIT") || t.includes("REPLAN") || t.includes("STEERING") || t.includes("CRITIC")) cls = "warn";
+      row.innerHTML = `
+        <span class="ev-time">${escapeHtml(fmtTime(ev.timestamp).slice(11))}</span>
+        <div><span class="ev-tag ${cls}">${escapeHtml(t)}</span>${escapeHtml(ev.summary || "")}</div>
+      `;
+      feed.appendChild(row);
+      feed.scrollTop = feed.scrollHeight;
+    }
     document.getElementById("clearFeedBtn").addEventListener("click", () => {
       document.getElementById("eventFeed").innerHTML = "";
     });
 
-    // === SSE Live Stream ===
     function connectSse() {
-      const pill = document.getElementById("ssePill");
+      const dot = document.getElementById("sseDot");
       const es = new EventSource("/api/events/stream");
-      es.onopen = () => { pill.className = "pill healthy"; pill.textContent = "SSE 实时已连接"; };
+      es.onopen = () => { dot.classList.add("ok"); dot.title = "SSE 实时已连接"; };
       es.onmessage = (msg) => {
         try {
           const ev = JSON.parse(msg.data);
           appendEventRow(ev);
+          applyEventToStations(ev);
           fetchCockpitStatus();
           if (ev.event_type === "COST_TICK") fetchBilling();
         } catch {}
       };
-      es.onerror = () => {
-        pill.className = "pill warning"; pill.textContent = "SSE 重连中...";
-      };
+      es.onerror = () => { dot.classList.remove("ok"); dot.title = "SSE 重连中..."; };
     }
 
-    // === Billing Tab ===
-    function renderBilling(snap) {
+    // === Full Billing View + Calibration Modal ===
+    function renderBillingFull(snap) {
       currentBilling = snap;
+      renderBillingWheel(snap);
+
       const remText = snap.total_remaining_usd !== null ? fmtUsd(snap.total_remaining_usd, 2) : "待校准";
-      const cachePct = ((snap.overall_cache_hit_rate || 0) * 100).toFixed(1) + "%";
       document.getElementById("kpiGrid").innerHTML = `
-        <div class="kpi-card"><div class="kpi-label">估算总剩余余额</div><div class="kpi-value ${snap.total_remaining_usd !== null ? "green" : ""}">${remText}</div><div class="kpi-sub">已校准 ${snap.calibrated_accounts_count} 个账户</div></div>
-        <div class="kpi-card"><div class="kpi-label">今日消耗 (UTC)</div><div class="kpi-value">${fmtUsd(snap.today_spend_usd)}</div><div class="kpi-sub">累计 ${fmtUsd(snap.total_spend_usd)}</div></div>
-        <div class="kpi-card"><div class="kpi-label">本月消耗</div><div class="kpi-value">${fmtUsd(snap.month_spend_usd)}</div><div class="kpi-sub">全部已配置模型</div></div>
-        <div class="kpi-card"><div class="kpi-label">Prompt Cache 节省</div><div class="kpi-value cyan">${fmtUsd(snap.total_cache_savings_usd)}</div><div class="kpi-sub">命中率 ${cachePct}</div></div>
-        <div class="kpi-card"><div class="kpi-label">累计 LLM 调用</div><div class="kpi-value">${fmtCompact(snap.total_calls)}</div><div class="kpi-sub">扫描 ${snap.scanned_files.length} 个账本</div></div>
+        <div class="kpi-card"><div class="kpi-label">估算总剩余余额</div><div class="kpi-value ${snap.total_remaining_usd !== null ? "green" : ""}">${remText}</div><div class="kpi-sub">已校准 ${snap.calibrated_accounts_count} 账户</div></div>
+        <div class="kpi-card"><div class="kpi-label">今日消耗</div><div class="kpi-value">${fmtUsd(snap.today_spend_usd)}</div><div class="kpi-sub">累计 ${fmtUsd(snap.total_spend_usd)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">本月消耗</div><div class="kpi-value">${fmtUsd(snap.month_spend_usd)}</div><div class="kpi-sub">${snap.accounts.length} 个账户</div></div>
+        <div class="kpi-card"><div class="kpi-label">Prompt Cache 节省</div><div class="kpi-value cyan">${fmtUsd(snap.total_cache_savings_usd)}</div><div class="kpi-sub">命中率 ${((snap.overall_cache_hit_rate || 0) * 100).toFixed(1)}%</div></div>
       `;
-      document.getElementById("ledgerCount").textContent = `${snap.accounts.length} 账户 · ${snap.models.length} 模型`;
 
-      const modelSpend = {};
-      for (const m of snap.models) modelSpend[m.model_alias] = m;
-
-      document.getElementById("accountsGrid").innerHTML = snap.accounts.map((acc) => {
+      document.getElementById("accountsGrid").innerHTML = (snap.accounts || []).map((acc) => {
         const cls = acc.status || "uncalibrated";
         const safeUrl = safeHttpUrl(acc.billing_url);
-        let main = "未校准", sub = "点击下方「校准余额」填入官方余额", pct = 0;
+        let main = "未校准", sub = "点击「校准余额」开始实时扣减", pct = 0;
         if (acc.is_local_free) { main = "$0.00"; sub = "本地零费用模型"; pct = 100; }
         else if (acc.baseline_balance_usd !== null) {
           main = fmtUsd(acc.estimated_remaining_usd, 3);
           sub = `基准 ${fmtUsd(acc.baseline_balance_usd, 2)} − 已扣 ${fmtUsd(acc.spend_since_calibration_usd, 4)}`;
           pct = acc.remaining_pct || 0;
         }
-        const keyMeta = acc.is_local_free ? `<span class="key-dot ok"></span>本地端点`
-          : acc.api_key_configured ? `<span class="key-dot ok"></span>${escapeHtml(acc.api_key_envs.join(","))} 就绪`
-          : `<span class="key-dot missing"></span>未配置 ${escapeHtml(acc.api_key_envs.join(","))}`;
-        const tags = acc.models.map((al) => `<span class="model-tag">${escapeHtml(al)} · ${fmtUsd(modelSpend[al]?.total_spend_usd || 0, 4)}</span>`).join("");
         return `
           <div class="account-card ${cls}">
-            <div class="acc-head">
-              <div><h3 class="acc-title">${escapeHtml(acc.display_name)}</h3><div class="acc-meta">${keyMeta} · ${escapeHtml(acc.provider)}</div></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>${escapeHtml(acc.display_name)}</strong>
               <span class="pill ${cls}">${escapeHtml(STATUS_LABELS[cls] || cls)}</span>
             </div>
             <div class="balance-box">
-              <div class="balance-row"><div class="balance-big">${main}</div><div class="balance-sub">${acc.remaining_pct !== null ? acc.remaining_pct.toFixed(1) + "%" : ""}</div></div>
-              <div class="balance-sub" style="margin-top:3px;">${escapeHtml(sub)}</div>
+              <div style="display:flex;justify-content:space-between;align-items:baseline;">
+                <span class="mono" style="font-size:20px;font-weight:700;">${main}</span>
+                <span style="font-size:11px;color:var(--muted);">${acc.remaining_pct !== null ? acc.remaining_pct.toFixed(1) + "%" : ""}</span>
+              </div>
+              <div style="font-size:11px;color:var(--muted);margin-top:3px;">${escapeHtml(sub)}</div>
               <div class="bar-track"><div class="bar-fill ${cls}" style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>
             </div>
-            <div class="mini-stats">
-              <div class="mini-stat"><div class="lbl">今日</div><div class="val">${fmtUsd(acc.today_spend_usd)}</div></div>
-              <div class="mini-stat"><div class="lbl">本月</div><div class="val">${fmtUsd(acc.month_spend_usd)}</div></div>
-              <div class="mini-stat"><div class="lbl">缓存</div><div class="val">${((acc.cache_hit_rate || 0) * 100).toFixed(0)}%</div></div>
-              <div class="mini-stat"><div class="lbl">调用</div><div class="val">${fmtCompact(acc.calls)}</div></div>
-            </div>
-            <div class="model-tags">${tags}</div>
-            <div class="acc-actions">
-              ${safeUrl ? `<a class="btn-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">官方计费页 ↗</a>` : ""}
-              ${!acc.is_local_free ? `<button class="primary" onclick="openCalModal('${escapeHtml(acc.account_id)}')">${acc.baseline_balance_usd !== null ? "重新校准" : "校准余额"}</button>` : ""}
+            <div style="display:flex;gap:8px;">
+              ${safeUrl ? `<a class="btn-link" style="flex:1;justify-content:center;" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">官方计费页 ↗</a>` : ""}
+              ${!acc.is_local_free ? `<button class="primary" style="flex:1;justify-content:center;" onclick="openCalModal('${escapeHtml(acc.account_id)}')">校准余额</button>` : ""}
             </div>
           </div>
         `;
@@ -745,52 +1693,37 @@
       const sum14 = pts.reduce((s, p) => s + Number(p.spend_usd || 0), 0);
       document.getElementById("dailyTotalHint").textContent = `14 天合计 ${fmtUsd(sum14)}`;
       const maxVal = Math.max(...pts.map((p) => Number(p.spend_usd || 0)), 0.0001);
-      const W = 640, H = 195, pL = 42, pR = 10, pT = 16, pB = 30;
+      const W = 640, H = 150, pL = 20, pR = 10, pT = 12, pB = 26;
       const plotW = W - pL - pR, plotH = H - pT - pB;
       const step = plotW / Math.max(pts.length, 1), barW = Math.max(10, Math.min(26, step * 0.56));
       const bars = pts.map((p, i) => {
         const v = Number(p.spend_usd || 0), bh = Math.max(v > 0 ? 3 : 0, (v / maxVal) * plotH);
         const x = pL + i * step + (step - barW) / 2, y = pT + plotH - bh;
-        return `<g><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="#5b8cff"><title>${escapeHtml(p.date)}: ${fmtUsd(v)}</title></rect>${i % 2 === 0 ? `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 10}" fill="#8ea0bc" font-size="10" text-anchor="middle" font-family="monospace">${escapeHtml(p.date.slice(5))}</text>` : ""}</g>`;
+        return `<g><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="#5b8cff"><title>${escapeHtml(p.date)}: ${fmtUsd(v)}</title></rect>${i % 2 === 0 ? `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 8}" fill="#8b9bb8" font-size="10" text-anchor="middle" font-family="monospace">${escapeHtml(p.date.slice(5))}</text>` : ""}</g>`;
       }).join("");
       document.getElementById("dailyChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">${bars}</svg>`;
 
-      renderBreakdown(snap);
-
+      document.getElementById("ledgerFilesHint").textContent = `已扫描 ${snap.scanned_files.length} 个账本`;
       const ticks = snap.recent_ticks || [];
       document.getElementById("ticksBody").innerHTML = ticks.length ? ticks.map((t) => `
         <tr>
           <td class="mono">${escapeHtml(fmtTime(t.timestamp))}</td>
-          <td class="mono">${escapeHtml(t.run_id)}${t.node_id ? " / " + escapeHtml(t.node_id) : ""}</td>
+          <td class="mono">${escapeHtml(t.run_id)}</td>
           <td>${escapeHtml(t.role)}</td>
           <td class="mono">${escapeHtml(t.model_alias)}</td>
           <td class="mono">${fmtCompact(t.input_tokens)} / ${fmtCompact(t.cache_read_tokens)} / ${fmtCompact(t.output_tokens)}</td>
-          <td class="mono">${t.latency_ms}ms</td>
           <td class="mono">${fmtUsd(t.cost_usd, 6)}</td>
         </tr>
-      `).join("") : '<tr><td colspan="7" class="empty">暂无 COST_TICK 流水</td></tr>';
-    }
-
-    function renderBreakdown(snap) {
-      const items = breakdownMode === "role"
-        ? (snap.roles || []).map((r) => ({ name: r.role, spend: r.total_spend_usd, pct: r.share_pct, meta: `${r.calls} calls` }))
-        : (snap.models || []).map((m) => ({ name: m.model_alias, spend: m.total_spend_usd, pct: snap.total_spend_usd > 0 ? (m.total_spend_usd / snap.total_spend_usd) * 100 : 0, meta: `${m.calls} calls` }));
-      document.getElementById("breakdownPanel").innerHTML = items.length ? `<div class="hbar-list">${items.map((it) => `
-        <div><div class="hbar-top"><span>${escapeHtml(it.name)}</span><span>${fmtUsd(it.spend)} (${escapeHtml(it.meta)})</span></div>
-        <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(2, Math.min(100, it.pct))}%"></div></div></div>
-      `).join("")}</div>` : '<div class="empty">暂无数据</div>';
+      `).join("") : '<tr><td colspan="6" class="empty">暂无 COST_TICK 流水</td></tr>';
     }
 
     async function fetchBilling() {
       const resp = await fetch("/api/billing/summary", { cache: "no-store" });
-      if (resp.ok) renderBilling(await resp.json());
+      if (resp.ok) renderBillingFull(await resp.json());
     }
+    document.getElementById("refreshBillingBtn").addEventListener("click", fetchBilling);
 
-    function openCalModal(accountId) {
-      const acc = (currentBilling?.accounts || []).find((a) => a.account_id === accountId);
-      if (!acc) return;
-      document.getElementById("modalTitle").textContent = `校准余额 · ${acc.display_name}`;
-      document.getElementById("modalError").textContent = "";
+    function fillCalFields(acc) {
       document.getElementById("calAccountId").value = acc.account_id;
       document.getElementById("calBalance").value = acc.estimated_remaining_usd ?? "";
       document.getElementById("calWarn").value = acc.warn_threshold_usd ?? "";
@@ -798,10 +1731,37 @@
       document.getElementById("calUrl").value = acc.billing_url || "";
       document.getElementById("calNote").value = acc.calibration_note || "";
       document.getElementById("clearCalBtn").style.visibility = acc.baseline_balance_usd !== null ? "visible" : "hidden";
+    }
+
+    function openCalModal(accountId) {
+      const acc = (currentBilling?.accounts || []).find((a) => a.account_id === accountId);
+      if (!acc) return;
+      document.getElementById("modalTitle").textContent = `校准余额 · ${acc.display_name}`;
+      document.getElementById("calAccountSelectRow").style.display = "none";
+      document.getElementById("modalError").textContent = "";
+      fillCalFields(acc);
       document.getElementById("calModal").classList.add("open");
     }
-    function closeCalModal() { document.getElementById("calModal").classList.remove("open"); }
-    document.getElementById("cancelCalBtn").addEventListener("click", closeCalModal);
+
+    function openQuickCalibrateModal() {
+      const cloud = (currentBilling?.accounts || []).filter((a) => !a.is_local_free);
+      if (!cloud.length) return;
+      const sel = document.getElementById("calAccountSelect");
+      sel.innerHTML = cloud.map((a) => `<option value="${escapeHtml(a.account_id)}">${escapeHtml(a.display_name)}</option>`).join("");
+      document.getElementById("modalTitle").textContent = "快速校准账户余额";
+      document.getElementById("calAccountSelectRow").style.display = "block";
+      document.getElementById("modalError").textContent = "";
+      fillCalFields(cloud[0]);
+      sel.onchange = () => {
+        const hit = cloud.find((a) => a.account_id === sel.value);
+        if (hit) fillCalFields(hit);
+      };
+      document.getElementById("calModal").classList.add("open");
+    }
+
+    document.getElementById("cancelCalBtn").addEventListener("click", () => {
+      document.getElementById("calModal").classList.remove("open");
+    });
     document.getElementById("calForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const payload = {
@@ -820,93 +1780,67 @@
       });
       const data = await resp.json();
       if (!resp.ok) { document.getElementById("modalError").textContent = data.error || "保存失败"; return; }
-      closeCalModal();
-      if (data.snapshot) renderBilling(data.snapshot);
+      document.getElementById("calModal").classList.remove("open");
+      if (data.snapshot) renderBillingFull(data.snapshot);
     });
     document.getElementById("clearCalBtn").addEventListener("click", async () => {
       const id = document.getElementById("calAccountId").value;
       const resp = await fetch("/api/billing/calibrate/" + encodeURIComponent(id), { method: "DELETE" });
       const data = await resp.json();
-      if (resp.ok && data.snapshot) { closeCalModal(); renderBilling(data.snapshot); }
-    });
-    document.getElementById("tabRole").addEventListener("click", () => {
-      breakdownMode = "role";
-      document.getElementById("tabRole").classList.add("primary");
-      document.getElementById("tabModel").classList.remove("primary");
-      if (currentBilling) renderBreakdown(currentBilling);
-    });
-    document.getElementById("tabModel").addEventListener("click", () => {
-      breakdownMode = "model";
-      document.getElementById("tabModel").classList.add("primary");
-      document.getElementById("tabRole").classList.remove("primary");
-      if (currentBilling) renderBreakdown(currentBilling);
+      if (resp.ok && data.snapshot) {
+        document.getElementById("calModal").classList.remove("open");
+        renderBillingFull(data.snapshot);
+      }
     });
 
-    // === Knowledge Tab ===
+    // === Knowledge View ===
     async function fetchKnowledge() {
-      const ws = document.getElementById("wsInput").value.trim();
-      const qs = ws ? "?workspace=" + encodeURIComponent(ws) : "";
+      const qs = activeWorkspace ? "?workspace=" + encodeURIComponent(activeWorkspace) : "";
       const resp = await fetch("/api/knowledge/snapshot" + qs, { cache: "no-store" });
       if (!resp.ok) return;
       const data = await resp.json();
       if (data.repo_map) {
-        document.getElementById("repoMapMeta").textContent =
-          `后端: ${data.repo_map.backend} · 已索引 ${data.repo_map.total_scanned_files} 个文件 · 展示 ${data.repo_map.included_files.length} 个`;
+        document.getElementById("repoMapMeta").textContent = `${data.repo_map.backend} · ${data.repo_map.total_scanned_files} 文件`;
         document.getElementById("repoMapBox").textContent = data.repo_map.content;
       }
       const wiki = data.wiki || {};
       document.getElementById("wikiDirMeta").textContent = wiki.project_wiki_dir || "";
-      const files = wiki.files || [];
-      document.getElementById("wikiFilesList").innerHTML = files.length ? files.map((f) => `
-        <div class="dag-node ${f.is_stale ? "failed" : "completed"}" style="margin-bottom:8px;">
-          <div class="dag-top">
-            <strong class="mono">${escapeHtml(f.file_name)}</strong>
-            <span class="pill ${f.is_stale ? "warning" : "healthy"}">${f.is_stale ? "已过期" : "最新"}</span>
-          </div>
-          <div class="dag-meta">
-            <span>SHA: <code class="mono">${escapeHtml((f.commit_sha || "--").slice(0, 8))}</code></span>
-            <span>章节: ${escapeHtml((f.headings || []).join(", "))}</span>
-          </div>
+      document.getElementById("wikiFilesList").innerHTML = (wiki.files || []).map((f) => `
+        <div class="dag-node-row ${f.is_stale ? "failed" : "completed"}">
+          <div><strong class="mono">${escapeHtml(f.file_name)}</strong> · <span style="font-size:11px;color:var(--muted);">${escapeHtml((f.headings || []).join(", "))}</span></div>
+          <span class="pill ${f.is_stale ? "warning" : "healthy"}">${f.is_stale ? "已过期" : "最新"}</span>
         </div>
-      `).join("") : '<div class="empty">尚未生成项目 Wiki（开启 Librarian 并在验收后自动蒸馏）。</div>';
+      `).join("") || '<div class="empty">暂无项目 Wiki</div>';
 
-      const props = wiki.pending_proposals || [];
-      document.getElementById("proposalsList").innerHTML = props.length ? props.map((p) => `
-        <div class="dag-node pending" style="margin-bottom:8px;">
+      document.getElementById("proposalsList").innerHTML = (wiki.pending_proposals || []).map((p) => `
+        <div class="dag-node-row">
           <div><strong>[${escapeHtml(p.category)}]</strong> ${escapeHtml(p.rule)}</div>
-          <div class="dag-meta"><span>依据: ${escapeHtml(p.evidence || "N/A")}</span></div>
-          <div style="display:flex;gap:8px;margin-top:8px;">
-            <button class="success" style="padding:5px 10px;font-size:12px;" onclick="resolvePref('${escapeHtml(p.proposal_id)}', true)">确认写入</button>
-            <button class="danger" style="padding:5px 10px;font-size:12px;" onclick="resolvePref('${escapeHtml(p.proposal_id)}', false)">忽略</button>
+          <div style="display:flex;gap:6px;">
+            <button class="success" style="padding:4px 8px;" onclick="resolvePref('${escapeHtml(p.proposal_id)}', true)">确认</button>
+            <button class="danger" style="padding:4px 8px;" onclick="resolvePref('${escapeHtml(p.proposal_id)}', false)">忽略</button>
           </div>
         </div>
-      `).join("") : '<div class="empty">暂无待确认的全局个人偏好提案。</div>';
+      `).join("") || '<div class="empty">暂无待确认提案</div>';
     }
-
-    async function resolvePref(proposalId, approved) {
+    async function resolvePref(id, approved) {
       await fetch("/api/knowledge/preferences/resolve", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ proposal_id: proposalId, approved }),
+        body: JSON.stringify({ proposal_id: id, approved }),
       });
       fetchKnowledge();
     }
-
     document.getElementById("refreshKnowledgeBtn").addEventListener("click", fetchKnowledge);
-    document.getElementById("globalRefreshBtn").addEventListener("click", () => {
-      fetchCockpitStatus(); fetchBilling(); fetchKnowledge();
-    });
 
-    // Init
+    // === Bootstrap ===
     (async () => {
-      await fetchCockpitStatus();
-      const evResp = await fetch("/api/events/recent?limit=60");
+      await Promise.all([fetchCockpitStatus(), fetchBilling(), fetchRoster()]);
+      const evResp = await fetch("/api/events/recent?limit=50");
       if (evResp.ok) {
         const d = await evResp.json();
-        (d.events || []).forEach(appendEventRow);
+        (d.events || []).forEach((e) => { appendEventRow(e); applyEventToStations(e); });
       }
-      await fetchBilling();
       connectSse();
-      setInterval(fetchCockpitStatus, 4000);
+      setInterval(() => { fetchCockpitStatus(); fetchBilling(); }, 5000);
     })();
   </script>
 </body>

@@ -256,3 +256,83 @@ def test_desktop_window_launcher_edge_app_mode(tmp_path: Path, monkeypatch) -> N
 
     # Smoke-check real Windows Edge/Chrome discovery helper does not crash
     _ = find_windows_app_browser()
+
+
+def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    cfg = AppConfig.load(project_root=project_root)
+    cfg.paths.workspace_root = tmp_path / "ws_ui"
+    cfg.paths.log_dir = tmp_path / "ws_ui" / "logs"
+    cfg.paths.rag_dir = tmp_path / "ws_ui" / "rag"
+    cfg.paths.global_wiki_dir = tmp_path / "ws_ui" / "global_wiki"
+    cfg.paths.ensure_dirs()
+
+    picked_dir = tmp_path / "picked_project"
+    picked_dir.mkdir()
+    (picked_dir / "sub_a").mkdir()
+
+    store = BillingCalibrationStore(cfg.paths.workspace_root / "billing_baselines.json")
+    billing = BillingService(cfg.registry, calibration_store=store, scan_roots=[cfg.paths.workspace_root])
+    runtime = CockpitRuntime(
+        app_config=cfg,
+        billing_service=billing,
+        folder_picker_fn=lambda _init: str(picked_dir),
+    )
+    app = DashboardApp(billing, runtime=runtime)
+
+    # 1. Verify redesigned HTML includes Billing Wheel, Codex Composer, Folder Picker, and AI Workstations
+    html = app.handle("GET", "/").text
+    assert "billingWheelSvg" in html
+    assert "composerInput" in html
+    assert "headerPickFolderBtn" in html
+    assert "tierExecutive" in html
+    assert "tierEngineering" in html
+    assert "预留 AI 工位" in html
+
+    # 2. Roster returns Claude in executive top seat + engineering desks + GPT standby
+    r_ros = app.handle("GET", "/api/cockpit/roster")
+    assert r_ros.status == 200
+    stations = r_ros.json()["stations"]
+    exec_station = next(s for s in stations if s["tier"] == "executive")
+    assert exec_station["brand"] == "claude"
+    assert any(s["brand"] == "gemini" for s in stations)
+    assert any(s["brand"] == "gpt" for s in stations)
+
+    # 3. Dynamically register a brand-new extensible AI (DeepSeek) into a new slot
+    r_reg = app.handle(
+        "POST",
+        "/api/cockpit/roster/register",
+        json.dumps(
+            {
+                "alias": "deepseek-r1",
+                "provider": "openai_compatible",
+                "model_id": "deepseek-reasoner",
+                "base_url": "https://api.deepseek.com/v1",
+                "api_key_env": "DEEPSEEK_API_KEY",
+                "station_title": "DeepSeek 推理席",
+            }
+        ).encode("utf-8"),
+    )
+    assert r_reg.status == 200
+    reg_stations = r_reg.json()["roster"]["stations"]
+    assert any(s["model_alias"] == "deepseek-r1" and s["brand"] == "deepseek" for s in reg_stations)
+
+    # 4. Reassign tester role workstation to gpt-4o dynamically
+    r_asg = app.handle(
+        "POST",
+        "/api/cockpit/roster/assign",
+        json.dumps({"role": "tester", "model_alias": "gpt-4o"}).encode("utf-8"),
+    )
+    assert r_asg.status == 200
+    tester_st = next(s for s in r_asg.json()["roster"]["stations"] if s["role"] == "tester")
+    assert tester_st["model_alias"] == "gpt-4o"
+    assert tester_st["brand"] == "gpt"
+
+    # 5. Native folder picker & fallback directory browser APIs work cleanly
+    r_pick = app.handle("POST", "/api/workspace/pick", b"{}")
+    assert r_pick.status == 200
+    assert r_pick.json()["workspace_root"] == str(picked_dir)
+
+    r_browse = app.handle("GET", f"/api/workspace/browse?path={picked_dir}")
+    assert r_browse.status == 200
+    assert any(d["name"] == "sub_a" for d in r_browse.json()["directories"])

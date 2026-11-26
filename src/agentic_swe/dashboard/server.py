@@ -35,7 +35,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from pydantic import BaseModel, Field, ValidationError
 
 from agentic_swe import __version__
-from agentic_swe.config import AppConfig
+from agentic_swe.config import AppConfig, ProviderType
 from agentic_swe.core.billing import BillingService
 from agentic_swe.dashboard.run_manager import CockpitRuntime
 
@@ -84,6 +84,29 @@ class AmendmentApprovalRequest(BaseModel):
 class PreferenceResolveRequest(BaseModel):
     proposal_id: str = Field(..., min_length=1)
     approved: bool
+
+
+class RegisterModelSlotRequest(BaseModel):
+    alias: str = Field(..., min_length=1, max_length=80)
+    provider: ProviderType
+    model_id: str = Field(..., min_length=1, max_length=160)
+    api_key_env: str = ""
+    base_url: str | None = None
+    billing_url: str | None = None
+    assign_role: str | None = None
+    station_title: str = ""
+    station_subtitle: str = ""
+    input_price: float = Field(default=0.0, ge=0.0)
+    output_price: float = Field(default=0.0, ge=0.0)
+
+
+class AssignRoleModelRequest(BaseModel):
+    role: str = Field(..., min_length=1)
+    model_alias: str = Field(..., min_length=1)
+
+
+class WorkspacePickRequest(BaseModel):
+    initial_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -185,6 +208,23 @@ class DashboardApp:
                     )
                 return self._json_resp(HTTPStatus.OK, self.runtime.cockpit_status())
 
+            if path == "/api/cockpit/roster":
+                if self.runtime is None:
+                    return self._json_resp(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "Cockpit runtime not configured."},
+                    )
+                return self._json_resp(HTTPStatus.OK, self.runtime.get_roster())
+
+            if path == "/api/workspace/browse":
+                if self.runtime is None:
+                    return self._json_resp(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "Cockpit runtime not configured."},
+                    )
+                target = qs.get("path", [None])[0]
+                return self._json_resp(HTTPStatus.OK, self.runtime.browse_directories(target))
+
             if path == "/api/events/recent":
                 try:
                     limit = max(1, min(300, int(qs.get("limit", ["80"])[0])))
@@ -237,10 +277,52 @@ class DashboardApp:
                 "/api/approvals/plan",
                 "/api/approvals/amendment",
                 "/api/knowledge/preferences/resolve",
+                "/api/cockpit/roster/register",
+                "/api/cockpit/roster/assign",
+                "/api/workspace/pick",
             ):
                 return self._json_resp(
                     HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Cockpit runtime not configured."}
                 )
+
+            if path == "/api/workspace/pick" and self.runtime is not None:
+                try:
+                    req = WorkspacePickRequest.model_validate(raw_data)
+                    return self._json_resp(
+                        HTTPStatus.OK, self.runtime.pick_workspace_folder(req.initial_dir)
+                    )
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/cockpit/roster/register" and self.runtime is not None:
+                try:
+                    req = RegisterModelSlotRequest.model_validate(raw_data)
+                    res = self.runtime.register_model_slot(
+                        alias=req.alias,
+                        provider=req.provider,
+                        model_id=req.model_id,
+                        api_key_env=req.api_key_env,
+                        base_url=req.base_url,
+                        billing_url=req.billing_url,
+                        assign_role=req.assign_role,
+                        station_title=req.station_title,
+                        station_subtitle=req.station_subtitle,
+                        input_price=req.input_price,
+                        output_price=req.output_price,
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/cockpit/roster/assign" and self.runtime is not None:
+                try:
+                    req = AssignRoleModelRequest.model_validate(raw_data)
+                    res = self.runtime.assign_role_model(
+                        role=req.role, model_alias=req.model_alias
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
             if path == "/api/runs/start" and self.runtime is not None:
                 try:

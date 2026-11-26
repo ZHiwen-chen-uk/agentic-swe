@@ -1,16 +1,26 @@
-"""CockpitRuntime: live bridge between Dashboard UI, ParallelDAGPipeline, Steering, and Wiki."""
+"""CockpitRuntime: live bridge between Codex-style Cockpit UI, Pipelines, Roster, Steering & Wiki."""
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import queue
+import subprocess
 import threading
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from agentic_swe.config import AppConfig
+from agentic_swe.config import (
+    AppConfig,
+    ModelBillingConfig,
+    ModelConfig,
+    ModelPricing,
+    ProviderType,
+    RoleRouteConfig,
+)
 from agentic_swe.core.billing import BillingService
 from agentic_swe.core.cost_tracker import CostTracker
 from agentic_swe.core.event_bus import EventBus, PipelineEvent
@@ -28,8 +38,78 @@ logger = logging.getLogger(__name__)
 RouterFactory = Callable[[AppConfig, CostTracker], LLMRouter]
 
 
+def infer_ai_brand(model_alias: str, provider: str, model_id: str) -> str:
+    """Infer recognizable icon brand for the animated AI workstation stage."""
+    blob = f"{model_alias} {provider} {model_id}".lower()
+    if "claude" in blob or provider == "anthropic":
+        return "claude"
+    if "gemini" in blob or provider == "gemini":
+        return "gemini"
+    if "gpt" in blob or "o1" in blob or "o3" in blob or "codex" in blob or provider == "openai":
+        return "gpt"
+    if "deepseek" in blob:
+        return "deepseek"
+    if "qwen" in blob or "ollama" in blob or "local" in blob:
+        return "local"
+    return "custom"
+
+
+def pick_native_folder(initial_dir: str | None = None) -> str | None:
+    """Open a native OS directory picker dialog (Windows PowerShell/Tkinter) and return chosen path."""
+    start = initial_dir if (initial_dir and Path(initial_dir).is_dir()) else str(Path.home())
+
+    # Try Tkinter filedialog first (fast, cross-platform, works cleanly on Windows desktop)
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError:
+        tk = None  # type: ignore[assignment]
+        filedialog = None  # type: ignore[assignment]
+
+    if tk is not None and filedialog is not None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            selected = filedialog.askdirectory(
+                parent=root,
+                title="选择项目文件夹 (Select Project Workspace)",
+                initialdir=start,
+                mustexist=True,
+            )
+            root.destroy()
+            return str(Path(selected).resolve()) if selected else None
+        except (tk.TclError, OSError, RuntimeError):
+            logger.debug("Tkinter folder picker unavailable; falling back if on Windows.")
+
+    if os.name == "nt":
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$dlg.Description = 'Select Project Workspace Folder'; "
+            f"$dlg.SelectedPath = '{start.replace(chr(39), chr(39) * 2)}'; "
+            "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
+            "Write-Output $dlg.SelectedPath }"
+        )
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            chosen = proc.stdout.strip()
+            if proc.returncode == 0 and chosen and Path(chosen).is_dir():
+                return str(Path(chosen).resolve())
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    return None
+
+
 class CockpitRuntime:
-    """Thread-safe runtime orchestrating live runs, SSE fanout, steering, billing, and Wiki."""
+    """Thread-safe runtime orchestrating live runs, SSE fanout, roster, folder picker & billing."""
 
     def __init__(
         self,
@@ -38,6 +118,7 @@ class CockpitRuntime:
         billing_service: BillingService,
         wiki_manager: WikiManager | None = None,
         router_factory: RouterFactory | None = None,
+        folder_picker_fn: Callable[[str | None], str | None] | None = None,
     ) -> None:
         self.app_config = app_config
         self.billing_service = billing_service
@@ -48,6 +129,7 @@ class CockpitRuntime:
         self._router_factory = router_factory or (
             lambda cfg, tracker: LLMRouter(registry=cfg.registry, cost_tracker=tracker)
         )
+        self._folder_picker = folder_picker_fn or pick_native_folder
 
         self.steering = SteeringController(block_on_pause=True)
         self._lock = threading.Lock()
@@ -62,6 +144,310 @@ class CockpitRuntime:
 
         self._recent_events: list[PipelineEvent] = []
         self._sse_queues: list[queue.Queue[PipelineEvent]] = []
+        self._custom_stations: list[dict[str, Any]] = []
+        self._recent_workspaces_file = app_config.paths.workspace_root / "recent_workspaces.json"
+
+    # === Workspace Folder Picker & Browser ===
+
+    def _load_recent_workspaces(self) -> list[str]:
+        items: list[str] = []
+        if self._recent_workspaces_file.is_file():
+            try:
+                raw = json.loads(self._recent_workspaces_file.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    items = [str(p) for p in raw if isinstance(p, str)]
+            except (OSError, json.JSONDecodeError):
+                items = []
+        if self._active_workspace not in items:
+            items.insert(0, self._active_workspace)
+        return items[:10]
+
+    def _remember_workspace(self, path_str: str) -> list[str]:
+        items = self._load_recent_workspaces()
+        norm = str(Path(path_str).expanduser().resolve())
+        items = [norm, *[p for p in items if p != norm]][:10]
+        try:
+            self._recent_workspaces_file.parent.mkdir(parents=True, exist_ok=True)
+            self._recent_workspaces_file.write_text(
+                json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+        except OSError:
+            pass
+        with self._lock:
+            self._active_workspace = norm
+        return items
+
+    def pick_workspace_folder(self, initial_dir: str | None = None) -> dict[str, Any]:
+        chosen = self._folder_picker(initial_dir or self._active_workspace)
+        if not chosen:
+            return {"ok": False, "cancelled": True, "workspace_root": self._active_workspace}
+        recent = self._remember_workspace(chosen)
+        return {"ok": True, "cancelled": False, "workspace_root": chosen, "recent": recent}
+
+    def browse_directories(self, raw_path: str | None = None) -> dict[str, Any]:
+        """List immediate subdirectories for fallback in-app folder selection."""
+        target = Path(raw_path or self._active_workspace).expanduser().resolve()
+        if not target.is_dir():
+            target = Path(self._active_workspace).resolve()
+        dirs: list[dict[str, str]] = []
+        try:
+            for child in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+                if child.is_dir() and not child.name.startswith("."):
+                    dirs.append({"name": child.name, "path": str(child)})
+        except OSError:
+            pass
+        parent = str(target.parent) if target.parent != target else None
+        return {
+            "current": str(target),
+            "parent": parent,
+            "directories": dirs[:80],
+            "recent": self._load_recent_workspaces(),
+        }
+
+    # === AI Workstation Roster & Extensible Plug-In Model Slots ===
+
+    def get_roster(self) -> dict[str, Any]:
+        """Return tiered AI workstation assignments & extensible model slot metadata."""
+        reg = self.app_config.registry
+
+        def _station_for_role(
+            role_key: str,
+            *,
+            tier: str,
+            title: str,
+            subtitle: str,
+            preferred_brand_hint: str | None = None,
+        ) -> dict[str, Any]:
+            route = reg.roles.get(role_key)
+            primary_alias = route.primary if route else ""
+            fallbacks = list(route.fallbacks) if route else []
+            m_cfg = reg.models.get(primary_alias) if primary_alias else None
+            brand = (
+                infer_ai_brand(m_cfg.alias, m_cfg.provider, m_cfg.model_id)
+                if m_cfg is not None
+                else (preferred_brand_hint or "custom")
+            )
+            return {
+                "station_id": f"station_{role_key}",
+                "role": role_key,
+                "tier": tier,
+                "title": title,
+                "subtitle": subtitle,
+                "model_alias": primary_alias or "unassigned",
+                "model_id": m_cfg.model_id if m_cfg else "",
+                "provider": m_cfg.provider if m_cfg else "custom",
+                "brand": brand,
+                "fallbacks": fallbacks,
+                "api_key_configured": (
+                    (m_cfg.is_local_free() or m_cfg.resolve_api_key() is not None)
+                    if m_cfg is not None
+                    else False
+                ),
+                "extensible": False,
+            }
+
+        # Tier 1 (Top Executive Desk): Claude as top Decision / Red-Team Critic seat
+        stations: list[dict[str, Any]] = [
+            _station_for_role(
+                "critic",
+                tier="executive",
+                title="决策审裁官",
+                subtitle="Executive · 方案红队终审 & 申诉仲裁",
+                preferred_brand_hint="claude",
+            ),
+            # Tier 2 (Engineering Floor): Functional desks by specialty
+            _station_for_role(
+                "architect",
+                tier="engineering",
+                title="系统架构师",
+                subtitle="DAG 拆解 · 接口契约",
+                preferred_brand_hint="gemini",
+            ),
+            _station_for_role(
+                "coder",
+                tier="engineering",
+                title="核心开发工位",
+                subtitle="src/ 实现 · 缺陷自愈",
+                preferred_brand_hint="claude",
+            ),
+            _station_for_role(
+                "tester",
+                tier="engineering",
+                title="质量测试工位",
+                subtitle="tests/ 锁测 · 门禁验证",
+                preferred_brand_hint="gpt",
+            ),
+            # Tier 3 (Memory & Extensible Floor)
+            _station_for_role(
+                "librarian",
+                tier="support",
+                title="记忆蒸馏官",
+                subtitle="热 Wiki · 向量 RAG",
+                preferred_brand_hint="gemini",
+            ),
+        ]
+
+        # Include GPT standby / secondary engineering station if gpt-4o exists and isn't already primary
+        primaries = {s["model_alias"] for s in stations}
+        if "gpt-4o" in reg.models and "gpt-4o" not in primaries:
+            gpt_cfg = reg.models["gpt-4o"]
+            stations.append(
+                {
+                    "station_id": "station_gpt_reviewer",
+                    "role": "reviewer_fallback",
+                    "tier": "support",
+                    "title": "跨模型护航席",
+                    "subtitle": "GPT Fallback · 异构双验",
+                    "model_alias": gpt_cfg.alias,
+                    "model_id": gpt_cfg.model_id,
+                    "provider": gpt_cfg.provider,
+                    "brand": "gpt",
+                    "fallbacks": [],
+                    "api_key_configured": gpt_cfg.resolve_api_key() is not None,
+                    "extensible": False,
+                }
+            )
+
+        with self._lock:
+            stations.extend(list(self._custom_stations))
+
+        models_info = [
+            {
+                "alias": alias,
+                "provider": cfg.provider,
+                "model_id": cfg.model_id,
+                "brand": infer_ai_brand(alias, cfg.provider, cfg.model_id),
+                "api_key_env": cfg.api_key_env,
+                "api_key_configured": cfg.is_local_free() or cfg.resolve_api_key() is not None,
+                "is_local_free": cfg.is_local_free(),
+            }
+            for alias, cfg in reg.models.items()
+        ]
+
+        return {
+            "stations": stations,
+            "models": models_info,
+            "available_roles": sorted(reg.roles.keys()),
+            "extensible_providers": [
+                {"provider": "openai_compatible", "label": "OpenAI 兼容 (DeepSeek / OpenRouter / Ollama / vLLM / Kimi / GLM)"},
+                {"provider": "anthropic", "label": "Anthropic (Claude)"},
+                {"provider": "openai", "label": "OpenAI (GPT / o-series)"},
+                {"provider": "gemini", "label": "Google Gemini"},
+            ],
+        }
+
+    def register_model_slot(
+        self,
+        *,
+        alias: str,
+        provider: ProviderType,
+        model_id: str,
+        api_key_env: str = "",
+        base_url: str | None = None,
+        billing_url: str | None = None,
+        assign_role: str | None = None,
+        station_title: str = "",
+        station_subtitle: str = "",
+        input_price: float = 0.0,
+        output_price: float = 0.0,
+    ) -> dict[str, Any]:
+        """Dynamically register a new AI model endpoint into the registry & optional workstation slot."""
+        cleaned_alias = alias.strip()
+        if not cleaned_alias:
+            raise ValueError("Model alias cannot be empty.")
+
+        new_cfg = ModelConfig(
+            alias=cleaned_alias,
+            provider=provider,
+            model_id=model_id.strip(),
+            api_key_env=api_key_env.strip(),
+            base_url=base_url.strip() if base_url else None,
+            pricing_per_1m=ModelPricing(input=max(0.0, input_price), output=max(0.0, output_price)),
+            billing=ModelBillingConfig(billing_url=billing_url.strip() if billing_url else None),
+        )
+        reg = self.app_config.registry
+        reg.models[cleaned_alias] = new_cfg
+
+        if assign_role:
+            role_key = assign_role.strip()
+            if role_key in reg.roles:
+                old_primary = reg.roles[role_key].primary
+                fbs = [fb for fb in reg.roles[role_key].fallbacks if fb != cleaned_alias]
+                if old_primary and old_primary != cleaned_alias and old_primary not in fbs:
+                    fbs.insert(0, old_primary)
+                reg.roles[role_key] = RoleRouteConfig(
+                    primary=cleaned_alias,
+                    fallbacks=fbs,
+                    temperature=reg.roles[role_key].temperature,
+                    max_tokens=reg.roles[role_key].max_tokens,
+                )
+            else:
+                reg.roles[role_key] = RoleRouteConfig(primary=cleaned_alias)
+                with self._lock:
+                    self._custom_stations.append(
+                        {
+                            "station_id": f"station_{role_key}",
+                            "role": role_key,
+                            "tier": "support",
+                            "title": station_title.strip() or f"扩展工位 · {role_key}",
+                            "subtitle": station_subtitle.strip() or f"自定义 AI 节点 ({provider})",
+                            "model_alias": cleaned_alias,
+                            "model_id": new_cfg.model_id,
+                            "provider": new_cfg.provider,
+                            "brand": infer_ai_brand(cleaned_alias, new_cfg.provider, new_cfg.model_id),
+                            "fallbacks": [],
+                            "api_key_configured": (
+                                new_cfg.is_local_free() or new_cfg.resolve_api_key() is not None
+                            ),
+                            "extensible": True,
+                        }
+                    )
+        else:
+            # Add directly as a visible custom workstation card in the bottom extensible bay
+            with self._lock:
+                self._custom_stations = [
+                    s for s in self._custom_stations if s["model_alias"] != cleaned_alias
+                ]
+                self._custom_stations.append(
+                    {
+                        "station_id": f"station_ext_{cleaned_alias}",
+                        "role": f"ext_{cleaned_alias}",
+                        "tier": "support",
+                        "title": station_title.strip() or cleaned_alias,
+                        "subtitle": station_subtitle.strip() or f"已接入扩展 AI · {provider}",
+                        "model_alias": cleaned_alias,
+                        "model_id": new_cfg.model_id,
+                        "provider": new_cfg.provider,
+                        "brand": infer_ai_brand(cleaned_alias, new_cfg.provider, new_cfg.model_id),
+                        "fallbacks": [],
+                        "api_key_configured": (
+                            new_cfg.is_local_free() or new_cfg.resolve_api_key() is not None
+                        ),
+                        "extensible": True,
+                    }
+                )
+
+        return {"ok": True, "roster": self.get_roster()}
+
+    def assign_role_model(self, *, role: str, model_alias: str) -> dict[str, Any]:
+        """Reassign an existing agent role workstation to another configured model."""
+        reg = self.app_config.registry
+        if role not in reg.roles:
+            raise ValueError(f"Unknown role '{role}'.")
+        if model_alias not in reg.models:
+            raise ValueError(f"Unknown model alias '{model_alias}'.")
+        route = reg.roles[role]
+        old = route.primary
+        fbs = [fb for fb in route.fallbacks if fb != model_alias]
+        if old and old != model_alias and old not in fbs:
+            fbs.insert(0, old)
+        reg.roles[role] = RoleRouteConfig(
+            primary=model_alias,
+            fallbacks=fbs,
+            temperature=route.temperature,
+            max_tokens=route.max_tokens,
+        )
+        return {"ok": True, "roster": self.get_roster()}
 
     # === SSE Fanout ===
 
@@ -109,6 +495,8 @@ class CockpitRuntime:
         cleaned_goal = goal.strip()
         if not cleaned_goal:
             raise ValueError("Goal cannot be empty.")
+
+        self._remember_workspace(str(ws_path))
 
         with self._lock:
             if self._running:
@@ -232,6 +620,7 @@ class CockpitRuntime:
             "running": running,
             "active_run_id": run_id,
             "workspace_root": ws,
+            "recent_workspaces": self._load_recent_workspaces(),
             "last_error": last_err,
             "steering": self.steering.status_snapshot(),
             "state": state_dict,
