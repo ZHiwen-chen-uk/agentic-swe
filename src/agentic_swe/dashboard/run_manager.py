@@ -246,48 +246,48 @@ class CockpitRuntime:
                 "extensible": False,
             }
 
-        # Tier 1 (Top Executive Desk): Claude as top Decision / Red-Team Critic seat
+        # Tier 1 (2nd-Floor Executive Council): Planner (Architect) vs Red-Team Opposition (Critic)
         stations: list[dict[str, Any]] = [
             _station_for_role(
                 "critic",
                 tier="executive",
-                title="决策审裁官",
-                subtitle="Executive · 方案红队终审 & 申诉仲裁",
+                title="红队反方 · 异议官",
+                subtitle="给决策层提反对意见 · 只读源码查证 / Blocker 否决 / 申诉仲裁",
                 preferred_brand_hint="claude",
             ),
-            # Tier 2 (Engineering Floor): Functional desks by specialty
             _station_for_role(
                 "architect",
-                tier="engineering",
-                title="系统架构师",
-                subtitle="DAG 拆解 · 接口契约",
+                tier="executive",
+                title="方案决策官",
+                subtitle="全局架构决策 · DAG 任务拆解 · 接口契约制定",
                 preferred_brand_hint="gemini",
             ),
+            # Tier 2 (1st-Floor Engineering Hall): Functional desks by specialty
             _station_for_role(
                 "coder",
                 tier="engineering",
-                title="核心开发工位",
-                subtitle="src/ 实现 · 缺陷自愈",
+                title="核心开发",
+                subtitle="src/ 编码实现 · 缺陷自愈",
                 preferred_brand_hint="claude",
             ),
             _station_for_role(
                 "tester",
                 tier="engineering",
-                title="质量测试工位",
-                subtitle="tests/ 锁测 · 门禁验证",
+                title="质量测试",
+                subtitle="tests/ 锁测 · 确定性门禁",
                 preferred_brand_hint="gpt",
             ),
-            # Tier 3 (Memory & Extensible Floor)
+            # Tier 3 (Study & Extensible AI Bay)
             _station_for_role(
                 "librarian",
                 tier="support",
-                title="记忆蒸馏官",
+                title="记忆蒸馏",
                 subtitle="热 Wiki · 向量 RAG",
                 preferred_brand_hint="gemini",
             ),
         ]
 
-        # Include GPT standby / secondary engineering station if gpt-4o exists and isn't already primary
+        # Include GPT standby / cross-model verification desk on Engineering Hall if gpt-4o isn't primary
         primaries = {s["model_alias"] for s in stations}
         if "gpt-4o" in reg.models and "gpt-4o" not in primaries:
             gpt_cfg = reg.models["gpt-4o"]
@@ -295,9 +295,9 @@ class CockpitRuntime:
                 {
                     "station_id": "station_gpt_reviewer",
                     "role": "reviewer_fallback",
-                    "tier": "support",
-                    "title": "跨模型护航席",
-                    "subtitle": "GPT Fallback · 异构双验",
+                    "tier": "engineering",
+                    "title": "GPT 异构护航",
+                    "subtitle": "GPT Fallback · 跨模型复核与兜底",
                     "model_alias": gpt_cfg.alias,
                     "model_id": gpt_cfg.model_id,
                     "provider": gpt_cfg.provider,

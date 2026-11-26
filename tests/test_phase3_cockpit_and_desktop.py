@@ -286,16 +286,19 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     assert "composerInput" in html
     assert "headerPickFolderBtn" in html
     assert "pixelOfficeCanvas" in html
+    assert "drawBrandLogoSprite" in html
+    assert 'width="360" height="344"' in html
     assert "tierExecutive" in html
     assert "tierEngineering" in html
     assert "预留 AI 工位" in html
 
-    # 2. Roster returns Claude in executive top seat + engineering desks + GPT standby
+    # 2. Roster returns Executive Council (Critic red-team + Architect planner) + Engineering desks (with GPT)
     r_ros = app.handle("GET", "/api/cockpit/roster")
     assert r_ros.status == 200
     stations = r_ros.json()["stations"]
-    exec_station = next(s for s in stations if s["tier"] == "executive")
-    assert exec_station["brand"] == "claude"
+    exec_stations = [s for s in stations if s["tier"] == "executive"]
+    assert {s["role"] for s in exec_stations} == {"critic", "architect"}
+    assert any(s["brand"] == "claude" for s in exec_stations)
     assert any(s["brand"] == "gemini" for s in stations)
     assert any(s["brand"] == "gpt" for s in stations)
 
