@@ -24,6 +24,7 @@ import json
 import logging
 import queue
 import threading
+import time
 import webbrowser
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -493,7 +494,15 @@ class DashboardApp:
         )
 
 
-def _make_handler(app: DashboardApp, stop_event: threading.Event) -> type[BaseHTTPRequestHandler]:
+def _make_handler(
+    app: DashboardApp,
+    stop_event: threading.Event,
+    activity_hooks: dict[str, Any] | None = None,
+) -> type[BaseHTTPRequestHandler]:
+    on_request = activity_hooks.get("on_request") if activity_hooks else None
+    on_sse_open = activity_hooks.get("on_sse_open") if activity_hooks else None
+    on_sse_close = activity_hooks.get("on_sse_close") if activity_hooks else None
+
     class _DashboardHandler(BaseHTTPRequestHandler):
         server_version = f"AgenticSWECockpit/{__version__}"
 
@@ -506,6 +515,8 @@ def _make_handler(app: DashboardApp, stop_event: threading.Event) -> type[BaseHT
                 self.end_headers()
                 return
 
+            if on_sse_open is not None:
+                on_sse_open()
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
@@ -522,15 +533,23 @@ def _make_handler(app: DashboardApp, stop_event: threading.Event) -> type[BaseHT
                         payload = json.dumps(ev.model_dump(), ensure_ascii=False)
                         self.wfile.write(f"data: {payload}\n\n".encode())
                         self.wfile.flush()
+                        if on_request is not None:
+                            on_request()
                     except queue.Empty:
                         self.wfile.write(b": keepalive\n\n")
                         self.wfile.flush()
+                        if on_request is not None:
+                            on_request()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
             finally:
                 unsub()
+                if on_sse_close is not None:
+                    on_sse_close()
 
         def _dispatch(self, method: str) -> None:
+            if on_request is not None:
+                on_request()
             if method == "GET" and urlparse(self.path).path.rstrip("/") == "/api/events/stream":
                 self._handle_sse_stream()
                 return
@@ -582,10 +601,43 @@ class DashboardServer:
         self.app = DashboardApp(billing_service, runtime=runtime)
         self.host = host
         self._stop_event = threading.Event()
-        handler_cls = _make_handler(self.app, self._stop_event)
+        self._activity_lock = threading.Lock()
+        self._active_sse_clients = 0
+        self._total_requests = 0
+        self._last_activity_ts = 0.0
+
+        def _on_req() -> None:
+            with self._activity_lock:
+                self._total_requests += 1
+                self._last_activity_ts = time.monotonic()
+
+        def _on_sse_open() -> None:
+            with self._activity_lock:
+                self._active_sse_clients += 1
+                self._last_activity_ts = time.monotonic()
+
+        def _on_sse_close() -> None:
+            with self._activity_lock:
+                self._active_sse_clients = max(0, self._active_sse_clients - 1)
+                self._last_activity_ts = time.monotonic()
+
+        handler_cls = _make_handler(
+            self.app,
+            self._stop_event,
+            activity_hooks={
+                "on_request": _on_req,
+                "on_sse_open": _on_sse_open,
+                "on_sse_close": _on_sse_close,
+            },
+        )
         self._httpd = ThreadingHTTPServer((host, port), handler_cls)
         self.port = int(self._httpd.server_address[1])
         self._thread: threading.Thread | None = None
+
+    def activity_snapshot(self) -> tuple[int, int, float]:
+        """Return `(active_sse_clients, total_requests, last_activity_monotonic)`."""
+        with self._activity_lock:
+            return self._active_sse_clients, self._total_requests, self._last_activity_ts
 
     @property
     def url(self) -> str:
@@ -609,11 +661,11 @@ class DashboardServer:
 
     def stop(self) -> None:
         self._stop_event.set()
-        self._httpd.shutdown()
-        self._httpd.server_close()
-        if self._thread is not None:
+        if self._thread is not None and self._thread.is_alive():
+            self._httpd.shutdown()
             self._thread.join(timeout=3.0)
-            self._thread = None
+        self._thread = None
+        self._httpd.server_close()
 
     def __enter__(self) -> Self:
         return self.start()

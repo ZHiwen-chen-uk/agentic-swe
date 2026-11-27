@@ -255,9 +255,58 @@ def test_desktop_window_launcher_edge_app_mode(tmp_path: Path, monkeypatch) -> N
     assert len(launched_cmds) == 1
     assert any(arg.startswith("--app=http://127.0.0.1:") for arg in launched_cmds[0])
     assert "--window-size=1280,800" in launched_cmds[0]
+    assert "--disable-background-mode" in launched_cmds[0]
 
     # Smoke-check real Windows Edge/Chrome discovery helper does not crash
     _ = find_windows_app_browser()
+
+
+def test_desktop_launcher_handles_locked_profile_and_fast_exit_keepalive(
+    tmp_path: Path, monkeypatch
+) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    cfg = AppConfig.load(project_root=project_root)
+    store = BillingCalibrationStore(tmp_path / "billing_baselines.json")
+    billing = BillingService(cfg.registry, calibration_store=store, scan_roots=[tmp_path])
+    srv = DashboardServer(billing, host="127.0.0.1", port=0)
+
+    fake_edge = tmp_path / "msedge.exe"
+    fake_edge.write_bytes(b"")
+    base_prof = tmp_path / "desktop_profile"
+    base_prof.mkdir()
+    launched_cmds: list[list[str]] = []
+
+    class _DelegatedProc:
+        pid = 99999
+
+        def wait(self) -> int:
+            return 0  # Simulates Edge handing off to existing process & exiting immediately
+
+    monkeypatch.setattr("agentic_swe.desktop.find_windows_app_browser", lambda: fake_edge)
+    monkeypatch.setattr(
+        "agentic_swe.desktop._is_profile_dir_locked",
+        lambda p: p == base_prof,
+    )
+    monkeypatch.setattr(
+        "agentic_swe.desktop.subprocess.Popen",
+        lambda cmd: (launched_cmds.append(cmd), _DelegatedProc())[1],
+    )
+
+    t0 = time.monotonic()
+    mode = launch_desktop_window(
+        srv,
+        profile_dir=base_prof,
+        prefer_pywebview=False,
+        fast_exit_grace_sec=0.3,
+        idle_shutdown_sec=0.1,
+    )
+    elapsed = time.monotonic() - t0
+    assert mode == "app_window:msedge.exe"
+    assert elapsed >= 0.25  # Fast-exit guard kept server alive instead of killing immediately!
+    user_data_args = [a for a in launched_cmds[0] if a.startswith("--user-data-dir=")]
+    assert len(user_data_args) == 1
+    assert user_data_args[0] != f"--user-data-dir={base_prof}"
+    assert "desktop_profile_s" in user_data_args[0]
 
 
 def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_path: Path) -> None:

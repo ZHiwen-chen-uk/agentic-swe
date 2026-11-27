@@ -4,7 +4,10 @@ Launches the full Agentic SWE Cockpit inside a standalone native Windows applica
 window (zero browser chrome, dedicated taskbar window) using a 3-tier strategy:
 1. `pywebview` (Windows WebView2 native window) if installed (`pip install .[desktop]`)
 2. Built-in Windows Microsoft Edge (`msedge.exe --app=...`) or Chrome (`--app=...`)
-   with an isolated user-data-dir so closing the window cleanly stops the backend server
+   with anti-background-mode flags, active profile-lock detection (auto-allocating a
+   clean session profile if a lingering background Edge process holds `lockfile`),
+   and a fast-exit SSE keep-alive guard so the local server is never killed prematurely
+   when Edge delegates a window to an existing browser process.
 3. Fallback to system default browser.
 """
 
@@ -15,10 +18,18 @@ import importlib
 import os
 import shutil
 import subprocess
+import time
 import webbrowser
 from pathlib import Path
 
 from agentic_swe.dashboard.server import DashboardServer, create_dashboard_server
+
+
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def find_windows_app_browser() -> Path | None:
@@ -37,14 +48,90 @@ def find_windows_app_browser() -> Path | None:
                 ]
             )
     for binary in ("msedge", "microsoft-edge", "chrome", "google-chrome", "chromium"):
-        found = shutil.which(binary)
+        try:
+            found = shutil.which(binary)
+        except OSError:
+            found = None
         if found:
             candidates.append(Path(found))
 
     for cand in candidates:
-        if cand.is_file():
+        if _safe_is_file(cand):
             return cand
     return None
+
+
+def _is_profile_dir_locked(profile_dir: Path) -> bool:
+    """Detect whether an active Edge/Chrome process currently holds this profile lockfile."""
+    if not profile_dir.exists():
+        return False
+    for lock_name in ("lockfile", "SingletonLock"):
+        lf = profile_dir / lock_name
+        if not lf.exists() and not lf.is_symlink():
+            continue
+        try:
+            # Removing a stale unlocked lockfile succeeds cleanly; an active Windows Edge
+            # process holds an exclusive handle and raises PermissionError (WinError 32).
+            lf.unlink()
+        except OSError:
+            return True
+    return False
+
+
+def _cleanup_stale_session_profiles(base_profile_dir: Path) -> None:
+    """Remove unlocked temporary per-session profile folders left over from previous runs."""
+    parent = base_profile_dir.parent
+    prefix = f"{base_profile_dir.name}_s"
+    if not parent.is_dir():
+        return
+    try:
+        entries = list(parent.iterdir())
+    except OSError:
+        return
+    for child in entries:
+        if not child.is_dir() or not child.name.startswith(prefix):
+            continue
+        if not _is_profile_dir_locked(child):
+            shutil.rmtree(child, ignore_errors=True)
+
+
+def _select_unlocked_profile_dir(base_profile_dir: Path) -> tuple[Path, bool]:
+    """Return `(profile_dir, is_ephemeral)` guaranteed not to be locked by a lingering browser."""
+    _cleanup_stale_session_profiles(base_profile_dir)
+    if not _is_profile_dir_locked(base_profile_dir):
+        base_profile_dir.mkdir(parents=True, exist_ok=True)
+        return base_profile_dir, False
+
+    session_dir = base_profile_dir.parent / f"{base_profile_dir.name}_s{os.getpid()}_{int(time.time())}"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    return session_dir, True
+
+
+def _wait_while_browser_connected(
+    server: DashboardServer,
+    *,
+    initial_grace_sec: float = 15.0,
+    idle_shutdown_sec: float = 10.0,
+    poll_interval_sec: float = 0.25,
+) -> None:
+    """Keep server alive after a fast browser handoff until the UI tab closes."""
+    start_ts = time.monotonic()
+    saw_client = False
+    try:
+        while True:
+            sse_cnt, total_reqs, last_ts = server.activity_snapshot()
+            now = time.monotonic()
+            if total_reqs > 0 or sse_cnt > 0:
+                saw_client = True
+            if not saw_client:
+                if (now - start_ts) >= initial_grace_sec:
+                    return
+            else:
+                if sse_cnt == 0 and last_ts > 0.0 and (now - last_ts) >= idle_shutdown_sec:
+                    return
+            time.sleep(poll_interval_sec)
+    except KeyboardInterrupt:
+        return
 
 
 def launch_desktop_window(
@@ -55,10 +142,13 @@ def launch_desktop_window(
     height: int = 920,
     profile_dir: Path | None = None,
     prefer_pywebview: bool = True,
+    fast_exit_grace_sec: float = 15.0,
+    idle_shutdown_sec: float = 10.0,
 ) -> str:
     """Start `server` and open it in a native desktop window; returns backend mode used."""
     server.start()
     url = server.url
+    ephemeral_profile: Path | None = None
 
     try:
         # Tier 1: Native WebView2 window via optional pywebview
@@ -74,7 +164,7 @@ def launch_desktop_window(
         # Tier 2: Zero-dependency native Windows Edge/Chrome --app window
         browser_exe = find_windows_app_browser()
         if browser_exe is not None:
-            prof = (
+            base_prof = (
                 profile_dir
                 if profile_dir is not None
                 else (
@@ -83,7 +173,10 @@ def launch_desktop_window(
                     else Path.home() / ".agentic_swe_desktop"
                 )
             )
-            prof.mkdir(parents=True, exist_ok=True)
+            prof, is_ephemeral = _select_unlocked_profile_dir(base_prof)
+            if is_ephemeral:
+                ephemeral_profile = prof
+
             cmd = [
                 str(browser_exe),
                 f"--app={url}",
@@ -92,9 +185,27 @@ def launch_desktop_window(
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-extensions",
+                "--disable-background-mode",
+                "--no-service-autorun",
             ]
+            t0 = time.monotonic()
             proc = subprocess.Popen(cmd)
             proc.wait()
+            elapsed = time.monotonic() - t0
+
+            # Fast-exit guard: if Edge/Chrome delegated the window to an existing browser
+            # process and exited immediately (<3s), keep the local server alive until the
+            # user actually closes the Cockpit window (SSE stream disconnects).
+            if (
+                elapsed < 3.0
+                and fast_exit_grace_sec > 0.0
+                and getattr(proc, "pid", None) is not None
+            ):
+                _wait_while_browser_connected(
+                    server,
+                    initial_grace_sec=fast_exit_grace_sec,
+                    idle_shutdown_sec=idle_shutdown_sec,
+                )
             return f"app_window:{browser_exe.name}"
 
         # Tier 3: Standard browser fallback
@@ -107,6 +218,8 @@ def launch_desktop_window(
         return "webbrowser"
     finally:
         server.stop()
+        if ephemeral_profile is not None and not _is_profile_dir_locked(ephemeral_profile):
+            shutil.rmtree(ephemeral_profile, ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> None:
