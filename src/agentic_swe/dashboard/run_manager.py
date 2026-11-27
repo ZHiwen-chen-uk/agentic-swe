@@ -22,6 +22,7 @@ from agentic_swe.config import (
     RoleRouteConfig,
 )
 from agentic_swe.core.billing import BillingService
+from agentic_swe.core.cli_workers import CLISubscriptionManager
 from agentic_swe.core.cost_tracker import CostTracker
 from agentic_swe.core.event_bus import EventBus, PipelineEvent
 from agentic_swe.core.llm_router import LLMRouter
@@ -119,6 +120,7 @@ class CockpitRuntime:
         wiki_manager: WikiManager | None = None,
         router_factory: RouterFactory | None = None,
         folder_picker_fn: Callable[[str | None], str | None] | None = None,
+        cli_workers: CLISubscriptionManager | None = None,
     ) -> None:
         self.app_config = app_config
         self.billing_service = billing_service
@@ -147,6 +149,9 @@ class CockpitRuntime:
         self._custom_stations: list[dict[str, Any]] = []
         self._extra_role_seats: list[dict[str, Any]] = []
         self._recent_workspaces_file = app_config.paths.workspace_root / "recent_workspaces.json"
+        self.cli_workers = cli_workers or CLISubscriptionManager(
+            storage_path=app_config.paths.workspace_root / "cli_subscription_usage.json"
+        )
 
     # === Workspace Folder Picker & Browser ===
 
@@ -445,6 +450,7 @@ class CockpitRuntime:
         return {
             "stations": stations,
             "worker_pools": worker_pools,
+            "cli_workers": self.cli_workers.build_status_snapshot(),
             "models": models_info,
             "roles": roles_table,
             "available_roles": sorted(reg.roles.keys()),
@@ -840,6 +846,7 @@ class CockpitRuntime:
                 req, st, timeout_sec=3600
             ),
             steering_callback=self.steering.as_callback(event_bus=event_bus),
+            cli_worker_manager=self.cli_workers,
         )
 
         def _worker() -> None:
@@ -967,6 +974,35 @@ class CockpitRuntime:
             ApprovalDecision(decision=dec_norm, note=note, decided_by="human"),  # type: ignore[arg-type]
         )
         return {"ok": True, "resolved": resolved, "steering": self.steering.status_snapshot()}
+
+    def get_cli_workers_status(self) -> dict[str, Any]:
+        return self.cli_workers.build_status_snapshot()
+
+    def configure_cli_worker(
+        self,
+        *,
+        seat_id: str,
+        enabled: bool | None = None,
+        window_limit: int | None = None,
+        window_hours: float | None = None,
+        binary_override: str | None = None,
+        clear_cooldown: bool = False,
+        reset_usage: bool = False,
+        trigger_cooldown_sec: int | None = None,
+        cooldown_reason: str = "",
+    ) -> dict[str, Any]:
+        snap = self.cli_workers.configure_seat(
+            seat_id=seat_id,
+            enabled=enabled,
+            window_limit=window_limit,
+            window_hours=window_hours,
+            binary_override=binary_override,
+            clear_cooldown=clear_cooldown,
+            reset_usage=reset_usage,
+            trigger_cooldown_sec=trigger_cooldown_sec,
+            cooldown_reason=cooldown_reason,
+        )
+        return {"ok": True, "cli_workers": snap, "roster": self.get_roster()}
 
     def resolve_preference(
         self, proposal_id: str, *, approved: bool, decided_by: str = "human"

@@ -129,6 +129,18 @@ class WorkspacePickRequest(BaseModel):
     initial_dir: str | None = None
 
 
+class ConfigureCLIWorkerRequest(BaseModel):
+    seat_id: str = Field(..., min_length=1, max_length=60)
+    enabled: bool | None = None
+    window_limit: int | None = Field(default=None, ge=1, le=5000)
+    window_hours: float | None = Field(default=None, gt=0.1, le=168.0)
+    binary_override: str | None = None
+    clear_cooldown: bool = False
+    reset_usage: bool = False
+    trigger_cooldown_sec: int | None = Field(default=None, ge=0, le=21600)
+    cooldown_reason: str = ""
+
+
 @dataclass(frozen=True)
 class DashboardResponse:
     """Transport-agnostic HTTP response emitted by DashboardApp."""
@@ -236,6 +248,14 @@ class DashboardApp:
                     )
                 return self._json_resp(HTTPStatus.OK, self.runtime.get_roster())
 
+            if path == "/api/cli_workers/status":
+                if self.runtime is None:
+                    return self._json_resp(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "Cockpit runtime not configured."},
+                    )
+                return self._json_resp(HTTPStatus.OK, self.runtime.get_cli_workers_status())
+
             if path == "/api/workspace/browse":
                 if self.runtime is None:
                     return self._json_resp(
@@ -302,11 +322,30 @@ class DashboardApp:
                 "/api/cockpit/roster/assign_batch",
                 "/api/cockpit/roster/seat/add",
                 "/api/cockpit/roster/seat/remove",
+                "/api/cli_workers/configure",
                 "/api/workspace/pick",
             ):
                 return self._json_resp(
                     HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Cockpit runtime not configured."}
                 )
+
+            if path == "/api/cli_workers/configure" and self.runtime is not None:
+                try:
+                    req = ConfigureCLIWorkerRequest.model_validate(raw_data)
+                    res = self.runtime.configure_cli_worker(
+                        seat_id=req.seat_id,
+                        enabled=req.enabled,
+                        window_limit=req.window_limit,
+                        window_hours=req.window_hours,
+                        binary_override=req.binary_override,
+                        clear_cooldown=req.clear_cooldown,
+                        reset_usage=req.reset_usage,
+                        trigger_cooldown_sec=req.trigger_cooldown_sec,
+                        cooldown_reason=req.cooldown_reason,
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
             if path == "/api/workspace/pick" and self.runtime is not None:
                 try:

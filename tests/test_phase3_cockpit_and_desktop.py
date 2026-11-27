@@ -147,6 +147,8 @@ def test_cockpit_runtime_live_run_approval_steering_and_knowledge_api(tmp_path: 
         wiki_manager=wm,
         router_factory=_router_factory,
     )
+    for sid in ("cli_antigravity", "cli_codex", "cli_claude"):
+        runtime.configure_cli_worker(seat_id=sid, enabled=False)
     app = DashboardApp(billing, runtime=runtime)
 
     # 1. Start live pipeline with require_approval=True (disabling critic for focused approval test)

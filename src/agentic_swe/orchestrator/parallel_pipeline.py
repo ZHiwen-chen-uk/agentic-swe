@@ -27,6 +27,7 @@ from agentic_swe.agents.critic import (
     CriticReview,
 )
 from agentic_swe.agents.librarian import LibrarianAgent, LibrarianRunOutcome
+from agentic_swe.core.cli_workers import CLISubscriptionManager
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import (
@@ -118,6 +119,7 @@ class ParallelDAGPipeline(SerialPipeline):
         approval_callback: PlanApprovalCallback | None = None,
         amendment_callback: AmendmentApprovalCallback | None = None,
         steering_callback: SteeringCallback | None = None,
+        cli_worker_manager: CLISubscriptionManager | None = None,
     ) -> None:
         self.p3_config = config or ParallelPipelineConfig()
         super().__init__(
@@ -131,6 +133,7 @@ class ParallelDAGPipeline(SerialPipeline):
             approval_callback=approval_callback,
             amendment_callback=amendment_callback,
             steering_callback=steering_callback,
+            cli_worker_manager=cli_worker_manager,
         )
         self.wiki_manager = wiki_manager
         self.rag_jsonl_path = Path(rag_jsonl_path).resolve() if rag_jsonl_path is not None else None
@@ -840,6 +843,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 event_bus=event_bus,
                 amendment_callback=self._effective_amendment_callback(wt_path, tool_log_dir),
                 steering_callback=self.steering_callback,
+                cli_worker_manager=self.cli_worker_manager,
             )
             wt_admin = worker_pipeline._make_admin_executor(tool_log_dir)
             outcome, fb = worker_pipeline._execute_node(

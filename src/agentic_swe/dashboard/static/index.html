@@ -156,6 +156,45 @@
       padding: 2px 5px; border-radius: 5px; background: rgba(255,255,255,0.04); color: #c4d3ec;
     }
     .dot-sq { width: 6px; height: 6px; border-radius: 50%; }
+    .wheel-vip-strip {
+      margin-top: 9px; padding-top: 8px;
+      border-top: 1px dashed rgba(233, 196, 106, 0.28);
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .wheel-vip-title {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 10px; font-weight: 700; color: #f5d07a;
+    }
+    .wheel-vip-row {
+      display: grid; grid-template-columns: 62px 1fr auto; align-items: center; gap: 6px;
+      font-size: 10px; color: #cbd5e1; padding: 2px 4px; border-radius: 5px;
+      transition: background 0.15s;
+    }
+    .wheel-vip-row:hover { background: rgba(245, 208, 122, 0.12); }
+    .wheel-vip-name {
+      display: flex; align-items: center; gap: 4px; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; font-weight: 600;
+    }
+    .wheel-vip-bar { height: 4px; background: #0a0f1a; border-radius: 999px; overflow: hidden; }
+    .wheel-vip-fill { height: 100%; border-radius: 999px; background: #22c55e; transition: width 0.3s; }
+    .wheel-vip-fill.warn { background: #f59e0b; }
+    .wheel-vip-fill.cooldown { background: #ef4444; }
+    .wheel-vip-fill.off { background: #475569; }
+    .wheel-vip-val { font-family: var(--mono); font-size: 9px; color: var(--muted); white-space: nowrap; }
+    .wheel-vip-val.cooldown { color: #fca5a5; font-weight: 700; }
+
+    .vip-cli-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 11px;
+    }
+    .vip-cli-card {
+      background: linear-gradient(180deg, #171929 0%, #111522 100%);
+      border: 1px solid rgba(233, 196, 106, 0.35);
+      border-radius: 11px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .vip-cli-card.cooldown { border-color: rgba(239, 68, 68, 0.65); background: linear-gradient(180deg, #24141d 0%, #14141f 100%); }
+    .vip-cli-card.disabled { opacity: 0.72; border-color: var(--border); }
+    .vip-cli-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+    .vip-cli-actions { display: flex; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
 
     /* === Center Main Column (Codex Workspace / Billing / Knowledge) === */
     .main-col {
@@ -315,7 +354,7 @@
       overflow: hidden;
     }
     .pixel-canvas-scroll {
-      max-height: 360px;
+      max-height: 416px;
       overflow-y: auto;
       background: #1a110c;
     }
@@ -479,6 +518,9 @@
     .pixel-chip.working { border-color: #f59e0b; background: rgba(245, 158, 11, 0.14); color: #fde68a; }
     .pixel-chip.done { border-color: rgba(34, 197, 94, 0.5); color: #86efac; }
     .pixel-chip.alert { border-color: rgba(239, 68, 68, 0.65); color: #fca5a5; }
+    .pixel-chip.vip { border-color: rgba(233, 196, 106, 0.45); background: rgba(233, 196, 106, 0.08); color: #fde68a; }
+    .pixel-chip.cooldown { border-color: rgba(239, 68, 68, 0.7); background: rgba(239, 68, 68, 0.14); color: #fca5a5; }
+    .pixel-chip.disabled { opacity: 0.55; }
 
     /* Animated Command Floor (Card Mode) */
     .ai-floor {
@@ -750,6 +792,7 @@
             <div class="wheel-dots" id="wheelProviderDots"></div>
           </div>
         </div>
+        <div class="wheel-vip-strip" id="wheelVipStrip"></div>
       </div>
     </aside>
 
@@ -834,6 +877,13 @@
         <div class="scroll-pane">
           <section class="kpi-grid" id="kpiGrid"></section>
           <section class="accounts-grid" id="accountsGrid"></section>
+          <div class="panel" id="vipBillingPanel">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+              <strong>👑 会员 CLI 编码专席 · 5h 滚动窗口与零卡死保护</strong>
+              <span style="font-size:11px;color:var(--muted);" id="vipBillingSummaryHint">官方 CLI 消耗会员额度 · 限流自动原子回滚并切换备用席位/API</span>
+            </div>
+            <div class="vip-cli-grid" id="vipCliBillingGrid"></div>
+          </div>
           <div class="panel">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
               <strong>近 14 天每日消费趋势 (USD)</strong>
@@ -937,6 +987,9 @@
           <div class="loop-badge" id="coderTesterLoopBadge">
             <span>Coder ⇄ Tester 确定性自愈闭环</span>
           </div>
+
+          <div class="floor-tier-lbl" style="color:#f5d07a;margin-top:6px;">👑 VIP Subscription CLI Bay · 会员 CLI 编码专席</div>
+          <div class="tier-grid" id="tierVipCli"></div>
 
           <svg class="conduit-svg" viewBox="0 0 320 18" preserveAspectRatio="none" style="height:18px;">
             <path id="condSuppLeft" class="conduit-line" d="M54,0 L54,18" />
@@ -1141,16 +1194,85 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL 4: VIP SUBSCRIPTION CLI SEAT CONFIG ==================== -->
+  <div class="modal-backdrop" id="cliSeatModal">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+        <h3 id="cliModalTitle" style="margin:0;">👑 会员 CLI 专席配置</h3>
+        <span class="pill" id="cliModalStatusPill">就绪</span>
+      </div>
+      <p class="hint" id="cliModalSubtitle">通过官方 CLI 在隔离 Git Worktree 中消耗会员额度编码；触达上限或报错时自动原子回滚并无缝接力至备用席位或 API Coder，确保流水线零卡死。</p>
+      <div class="modal-error" id="cliModalError"></div>
+
+      <div class="balance-box" style="margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
+          <span>本地 5h 滚动窗口调用</span>
+          <strong class="mono" id="cliModalWindowCount">0 / 40</strong>
+        </div>
+        <div class="bar-track" style="margin-top:4px;margin-bottom:6px;">
+          <div class="bar-fill healthy" id="cliModalWindowBar" style="width:0%"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);">
+          <span id="cliModalTodayText">今日 0 次</span>
+          <span class="mono" id="cliModalTokensText">解析 Tokens: 0</span>
+        </div>
+        <div id="cliModalCooldownNote" style="display:none;margin-top:6px;font-size:11px;color:#fca5a5;"></div>
+      </div>
+
+      <div style="font-size:11px;color:var(--muted);background:#0b101b;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:12px;display:flex;flex-direction:column;gap:4px;">
+        <div><strong>可执行文件：</strong><code class="mono" id="cliModalBinPath" style="word-break:break-all;">--</code></div>
+        <div><strong>会员登录命令：</strong><code class="mono" id="cliModalLoginCmd" style="color:#93c5fd;">--</code></div>
+        <div><strong>安装命令：</strong><code class="mono" id="cliModalInstallCmd" style="color:#a7f3d0;">--</code></div>
+      </div>
+
+      <form id="cliSeatForm">
+        <input type="hidden" id="cliModalSeatId" />
+        <div class="form-row">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--text);font-size:12px;">
+            <input type="checkbox" id="cliModalEnabled" style="width:auto;" />
+            启用该会员 CLI 专席优先接管编码任务（取消勾选则跳过此席位）
+          </label>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="cliModalLimit">滚动窗口软上限（次）</label>
+            <input type="number" id="cliModalLimit" min="1" max="5000" required />
+          </div>
+          <div class="form-row">
+            <label for="cliModalHours">窗口时长（小时）</label>
+            <input type="number" id="cliModalHours" step="0.5" min="0.5" max="168" required />
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="cliModalBinOverride">自定义 CLI 路径（可选，留空自动探测）</label>
+          <input type="text" id="cliModalBinOverride" placeholder="留空自动探测 PATH 与默认安装目录" />
+        </div>
+        <div class="modal-footer" style="flex-wrap:wrap;">
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="warn" id="cliModalClearCooldownBtn" style="padding:6px 9px;">解除冷却</button>
+            <button type="button" class="danger" id="cliModalResetUsageBtn" style="padding:6px 9px;">重置计数</button>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="cancelCliModalBtn">取消</button>
+            <button type="submit" class="primary">保存配置</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script>
     let currentBilling = null;
     let currentRoster = null;
+    let currentCliWorkers = null;
     let currentStatus = null;
     let activeWorkspace = "";
-    let stationStates = {}; // role -> { state: idle|working|done|alert, text: string }
+    let stationStates = {}; // role/station_id/seat_id -> { state: idle|working|done|alert|cooldown, text: string }
     let demoTimer = null;
     let demoStepIdx = 0;
     let editingRole = null;
     let editingStationId = null;
+    let editingCliSeatId = null;
 
     const BRAND_COLORS = {
       claude: "#e07a5f",
@@ -1455,7 +1577,44 @@
       const engStartY = railingY + 76;
       const engRows = placeTierRows(engStations, engStartY, "engineering");
       const lastEngY = engStartY + (engRows - 1) * ROW_H;
-      const totalH = lastEngY + 64;
+
+      // 3 Special VIP Subscription CLI Coding Seats (Antigravity / Codex / Claude)
+      const vipDividerY = lastEngY + 34;
+      const vipY = vipDividerY + 62;
+      const defaultVipSeats = [
+        { seat_id: "cli_antigravity", title: "Antigravity CLI", short_label: "AGY CLI", brand: "gemini", provider_name: "Google 会员", status: "ready", status_label: "就绪", enabled: true, installed: true, window_calls: 0, window_limit: 40, window_pct: 0, cooldown_remaining_sec: 0 },
+        { seat_id: "cli_codex", title: "Codex CLI", short_label: "Codex CLI", brand: "gpt", provider_name: "ChatGPT 会员", status: "ready", status_label: "就绪", enabled: true, installed: true, window_calls: 0, window_limit: 45, window_pct: 0, cooldown_remaining_sec: 0 },
+        { seat_id: "cli_claude", title: "Claude Code CLI", short_label: "Claude CLI", brand: "claude", provider_name: "Claude 会员", status: "disabled", status_label: "未启用", enabled: false, installed: true, window_calls: 0, window_limit: 45, window_pct: 0, cooldown_remaining_sec: 0 },
+      ];
+      const vipSeats = (currentCliWorkers?.seats && currentCliWorkers.seats.length)
+        ? currentCliWorkers.seats
+        : defaultVipSeats;
+      const vipXs = [66, 180, 294];
+      vipSeats.slice(0, 3).forEach((seat, idx) => {
+        slots.push({
+          id: seat.seat_id,
+          station_id: seat.seat_id,
+          seat_id: seat.seat_id,
+          role: "vip_cli",
+          tier: "vip_cli",
+          x: vipXs[idx],
+          y: vipY,
+          w: 82,
+          h: 52,
+          row: 0,
+          label: seat.short_label || seat.title.slice(0, 9),
+          cliSeat: seat,
+          station: {
+            station_id: seat.seat_id,
+            role: "vip_cli",
+            title: `👑 ${seat.title}`,
+            model_alias: seat.provider_name,
+            brand: seat.brand,
+          },
+        });
+      });
+
+      const totalH = vipY + 46;
 
       PX_H = totalH;
       dynamicLayout = {
@@ -1465,6 +1624,8 @@
         balconyBottom,
         railingY,
         engStartY,
+        vipDividerY,
+        vipY,
         totalH,
       };
 
@@ -2230,6 +2391,38 @@
         drawStardewPlant(ctx, 322, lay.engStartY - 6, f, 2.4);
       }
 
+      // ==================== 5. VIP SUBSCRIPTION CLI WORKSHOP BAY (👑 会员 CLI 专席) ====================
+      const vDivY = lay.vipDividerY || (PX_H - 108);
+      // Dark-walnut & golden-brass VIP partition beam
+      px(0, vDivY, PX_W, 10, "#291810");
+      px(0, vDivY, PX_W, 2, "#d4a24c");
+      px(0, vDivY + 2, PX_W, 2, "#6b4428");
+      px(0, vDivY + 9, PX_W, 1, "#180d08");
+      // Center Golden VIP Gate Plaque
+      px(108, vDivY - 3, 144, 15, "#1f1526");
+      px(109, vDivY - 2, 142, 13, "#30213d");
+      px(109, vDivY - 2, 142, 1, "#f5d07a");
+      px(109, vDivY + 10, 142, 1, "#b88732");
+      ctx.fillStyle = "#fde68a";
+      ctx.font = "bold 9px 'Microsoft YaHei', 'PingFang SC', sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("👑 会员 CLI 编码专席 · 零卡死接力", 180, vDivY + 4.5);
+
+      // Obsidian-Gold Woven VIP Carpet across the 3 VIP CLI seats
+      const vRugY = vDivY + 14;
+      const vRugH = Math.max(76, PX_H - vRugY - 8);
+      px(12, vRugY, PX_W - 24, vRugH, "#1c1528");
+      px(14, vRugY + 2, PX_W - 28, vRugH - 4, "#271f38");
+      px(17, vRugY + 4, PX_W - 34, 1, "#d4a24c");
+      px(17, vRugY + vRugH - 5, PX_W - 34, 1, "#d4a24c");
+      px(17, vRugY + 4, 1, vRugH - 8, "#d4a24c");
+      px(PX_W - 18, vRugY + 4, 1, vRugH - 8, "#d4a24c");
+      for (let gx = 28; gx < PX_W - 24; gx += 22) {
+        px(gx, vRugY + vRugH - 12, 4, 4, "rgba(245,208,122,0.38)");
+        px(gx + 1, vRugY + vRugH - 11, 2, 2, "#271f38");
+      }
+
       // Subtle real-time ambient veil over timber floor & furniture (so glowing logos & monitors pop at night!)
       if (atm.ambientTint) {
         px(0, 52, PX_W, PX_H - 52, atm.ambientTint);
@@ -2241,22 +2434,71 @@
         const { station, occupied } = resolvePixelSlotBinding(slot);
         const isExec = slot.tier === "executive";
         const isCritic = slot.role === "critic";
-        const live = getStationLive(station);
+        const isVip = slot.tier === "vip_cli";
+        const cliSeat = slot.cliSeat || null;
+        const rawLive = getStationLive(station);
+        // Merge live SSE state with persisted CLI cooldown/disabled state
+        let live = rawLive;
+        if (isVip && cliSeat) {
+          if (rawLive.state === "idle") {
+            if (cliSeat.status === "cooldown") {
+              live = { state: "cooldown", text: `💤 ${cliSeat.status_label} · 已自动接力` };
+            } else if (cliSeat.status === "disabled") {
+              live = { state: "disabled", text: "未启用（点击开启）" };
+            } else if (cliSeat.status === "not_installed") {
+              live = { state: "disabled", text: "未安装 CLI（点击查看）" };
+            } else {
+              live = { state: "idle", text: `就绪 · 5h ${cliSeat.window_calls}/${cliSeat.window_limit}` };
+            }
+          }
+        }
         const working = live.state === "working";
         const done = live.state === "done";
         const alert = live.state === "alert";
+        const cooldown = live.state === "cooldown";
+        const disabledSeat = live.state === "disabled";
 
         const dw = slot.w;
         const dx = Math.round(slot.x - dw / 2);
         const dy = Math.round(slot.y - 6);
 
         // Desk floor drop shadow
-        px(dx + 2, dy + 22, dw - 4, 4, "rgba(0,0,0,0.28)");
+        px(dx + 2, dy + 22, dw - 4, 4, "rgba(0,0,0,0.32)");
 
         // Hovering Animated Company Logo Spirit behind/above desk!
         if (occupied && station) {
-          drawBrandLogoSprite(ctx, station.brand, slot.x, slot.y - 24, f, live.state);
-          if (working || alert || hoveredSlotId === slot.id) {
+          if (disabledSeat || cooldown) ctx.globalAlpha = cooldown ? 0.55 : 0.36;
+          drawBrandLogoSprite(ctx, station.brand, slot.x, slot.y - 24, f, cooldown ? "idle" : live.state);
+          ctx.globalAlpha = 1.0;
+
+          // Golden Pixel Crown floating above every VIP Subscription CLI Seat!
+          if (isVip) {
+            const crY = Math.round(slot.y - 45 + (working ? Math.sin(f * 0.4) * 1.5 : 0));
+            const crCol = disabledSeat ? "#64748b" : (cooldown ? "#f59e0b" : "#fde047");
+            const crShade = disabledSeat ? "#475569" : "#b45309";
+            px(slot.x - 6, crY + 4, 12, 2, crShade);
+            px(slot.x - 6, crY + 2, 12, 2, crCol);
+            px(slot.x - 6, crY, 2, 2, crCol);
+            px(slot.x - 1, crY - 1, 2, 3, crCol);
+            px(slot.x + 4, crY, 2, 2, crCol);
+            if (!disabledSeat && !cooldown) {
+              px(slot.x - 1, crY + 2, 2, 1, "#ffffff");
+            }
+          }
+
+          // Floating animated Zzz when a VIP CLI seat is in cooldown protection!
+          if (cooldown) {
+            const zy = Math.round(slot.y - 44 - ((f >> 2) % 6));
+            px(slot.x + 11, zy, 5, 1, "#fca5a5");
+            px(slot.x + 14, zy + 1, 1, 1, "#fca5a5");
+            px(slot.x + 13, zy + 2, 1, 1, "#fca5a5");
+            px(slot.x + 11, zy + 3, 5, 1, "#fca5a5");
+            px(slot.x + 17, zy - 5, 4, 1, "#fde68a");
+            px(slot.x + 19, zy - 4, 1, 1, "#fde68a");
+            px(slot.x + 17, zy - 3, 4, 1, "#fde68a");
+          }
+
+          if (working || alert || cooldown || hoveredSlotId === slot.id) {
             activeBubble = `${station.title} (${station.model_alias}): ${live.text}`;
           }
         } else {
@@ -2274,23 +2516,38 @@
           }
         }
 
-        // Richly Detailed Beveled Wooden Desk (width ~78-82px, height 18px)
-        const deskOuter = isCritic ? "#4d1e24" : (isExec ? "#472716" : "#52321c");
-        const deskTop = isCritic ? "#853d38" : (isExec ? "#8c5432" : "#945f39");
-        const deskHi = isCritic ? "#ad5950" : (isExec ? "#b5764c" : "#b87c50");
-        const deskFront = isCritic ? "#5e272b" : (isExec ? "#633920" : "#6e4326");
+        // Richly Detailed Beveled Wooden Desk (or Obsidian-Gold VIP CLI Desk)
+        const deskOuter = isVip ? "#1c1426" : (isCritic ? "#4d1e24" : (isExec ? "#472716" : "#52321c"));
+        const deskTop = isVip ? "#3c2a4d" : (isCritic ? "#853d38" : (isExec ? "#8c5432" : "#945f39"));
+        const deskHi = isVip ? "#d4a24c" : (isCritic ? "#ad5950" : (isExec ? "#b5764c" : "#b87c50"));
+        const deskFront = isVip ? "#291d36" : (isCritic ? "#5e272b" : (isExec ? "#633920" : "#6e4326"));
 
         px(dx, dy, dw, 17, deskOuter);
         px(dx + 1, dy + 1, dw - 2, 8, deskTop);       // tabletop surface
-        px(dx + 1, dy + 1, dw - 2, 2, deskHi);        // front-top highlight
+        px(dx + 1, dy + 1, dw - 2, 2, deskHi);        // front-top highlight (gold inlay for VIP!)
         px(dx + 2, dy + 9, dw - 4, 7, deskFront);     // desk apron & drawers
-        // Left & Right Drawer outlines + golden brass knobs
-        px(dx + 5, dy + 10, 18, 5, deskOuter);
-        px(dx + 6, dy + 11, 16, 3, deskTop);
-        px(dx + 13, dy + 12, 3, 1, "#e9c46a");
-        px(dx + dw - 23, dy + 10, 18, 5, deskOuter);
-        px(dx + dw - 22, dy + 11, 16, 3, deskTop);
-        px(dx + dw - 15, dy + 12, 3, 1, "#e9c46a");
+        if (isVip && cliSeat) {
+          // Live Pixel 5h Window Quota Progress Meter directly inlaid on VIP Desk front apron!
+          const meterX = dx + 6;
+          const meterW = dw - 12;
+          const pct = Math.max(0, Math.min(100, Number(cliSeat.window_pct || 0)));
+          const fillW = Math.round((pct / 100) * (meterW - 2));
+          px(meterX, dy + 11, meterW, 4, "#0d0914");
+          const barCol = cooldown ? "#ef4444" : (disabledSeat ? "#475569" : (pct >= 80 ? "#f59e0b" : "#22c55e"));
+          if (cooldown) {
+            px(meterX + 1, dy + 12, meterW - 2, 2, "#ef4444");
+          } else if (fillW > 0) {
+            px(meterX + 1, dy + 12, fillW, 2, barCol);
+          }
+        } else {
+          // Left & Right Drawer outlines + golden brass knobs
+          px(dx + 5, dy + 10, 18, 5, deskOuter);
+          px(dx + 6, dy + 11, 16, 3, deskTop);
+          px(dx + 13, dy + 12, 3, 1, "#e9c46a");
+          px(dx + dw - 23, dy + 10, 18, 5, deskOuter);
+          px(dx + dw - 22, dy + 11, 16, 3, deskTop);
+          px(dx + dw - 15, dy + 12, 3, 1, "#e9c46a");
+        }
         // Wooden Desk Legs
         px(dx + 3, dy + 17, 5, 6, "#361e11");
         px(dx + dw - 8, dy + 17, 5, 6, "#361e11");
@@ -2300,24 +2557,48 @@
           const mw = 26, mh = 15;
           const mx = slot.x - mw / 2;
           const my = dy - 10;
-          px(mx, my, mw, mh, "#1e293b");
-          px(mx + 1, my + 1, mw - 2, mh - 2, working ? "#082032" : (alert ? "#2b0d14" : "#0f172a"));
+          px(mx, my, mw, mh, isVip ? "#3b2c4a" : "#1e293b");
+          px(mx + 1, my + 1, mw - 2, mh - 2,
+            cooldown ? "#2b0d14" : (disabledSeat ? "#0b0f18" : (working ? (isVip ? "#062618" : "#082032") : (alert ? "#2b0d14" : "#0f172a")))
+          );
           // Glass highlight pixel
           px(mx + 2, my + 2, 2, 1, "rgba(255,255,255,0.22)");
-          if (working) {
-            // Live scrolling multi-color code lines!
+          if (cooldown) {
+            // Amber/Red Cooldown Warning Bars on VIP Terminal
+            const fl = (f >> 3) % 2 === 0;
+            px(mx + 4, my + 4, 18, 2, fl ? "#ef4444" : "#f59e0b");
+            px(mx + 6, my + 8, 14, 2, "#fca5a5");
+            px(mx + 9, my + 11, 8, 1, "#fde68a");
+          } else if (disabledSeat) {
+            px(mx + 8, my + 7, 10, 1, "#334155");
+          } else if (working) {
+            // Live scrolling multi-color code / CLI terminal lines!
             const sc = (f >> 1) % 5;
-            px(mx + 3, my + 3, 7 + ((sc * 3) % 9), 1, "#34d399");
-            px(mx + 5, my + 5, 6 + (((sc + 1) * 5) % 10), 1, "#60a5fa");
-            px(mx + 3, my + 7, 8 + (((sc + 2) * 3) % 11), 1, "#fde047");
-            px(mx + 5, my + 9, 5 + ((sc * 4) % 11), 1, "#f472b6");
-            px(mx + 3, my + 11, 4 + (((sc + 3) * 3) % 9), 1, "#38bdf8");
+            if (isVip) {
+              // Bright green CLI prompt `>_` + streaming output
+              px(mx + 3, my + 3, 2, 1, "#4ade80"); px(mx + 4, my + 4, 2, 1, "#4ade80"); px(mx + 3, my + 5, 2, 1, "#4ade80");
+              px(mx + 7, my + 4, 7 + ((sc * 3) % 9), 1, "#86efac");
+              px(mx + 3, my + 7, 10 + (((sc + 1) * 4) % 10), 1, "#fde047");
+              px(mx + 3, my + 10, 8 + (((sc + 2) * 3) % 11), 1, "#38bdf8");
+            } else {
+              px(mx + 3, my + 3, 7 + ((sc * 3) % 9), 1, "#34d399");
+              px(mx + 5, my + 5, 6 + (((sc + 1) * 5) % 10), 1, "#60a5fa");
+              px(mx + 3, my + 7, 8 + (((sc + 2) * 3) % 11), 1, "#fde047");
+              px(mx + 5, my + 9, 5 + ((sc * 4) % 11), 1, "#f472b6");
+              px(mx + 3, my + 11, 4 + (((sc + 3) * 3) % 9), 1, "#38bdf8");
+            }
           } else if (alert) {
             px(mx + 3, my + 4, 18, 2, "#ef4444");
             px(mx + 5, my + 8, 14, 2, "#fca5a5");
           } else if (done) {
             px(mx + 4, my + 5, 16, 1, "#22c55e");
             px(mx + 4, my + 8, 12, 1, "#86efac");
+          } else if (isVip) {
+            // Ready VIP CLI Terminal `>_` blinking green cursor!
+            px(mx + 3, my + 5, 2, 1, "#22c55e");
+            px(mx + 4, my + 6, 2, 1, "#22c55e");
+            px(mx + 3, my + 7, 2, 1, "#22c55e");
+            if ((f >> 3) % 2 === 0) px(mx + 8, my + 7, 3, 1, "#4ade80");
           } else {
             px(mx + 3, my + 5, 6, 1, "#334155");
             if ((f >> 3) % 2 === 0) px(mx + 10, my + 5, 2, 1, "#60a5fa"); // blinking cursor
@@ -2333,15 +2614,23 @@
 
           // Steaming Ceramic Coffee Mug (right corner of desk)
           const mugX = dx + dw - 12;
-          px(mugX, dy - 2, 6, 6, "#f8fafc");
+          px(mugX, dy - 2, 6, 6, isVip ? "#fde68a" : "#f8fafc");
           px(mugX + 1, dy - 1, 4, 2, "#6b3e26"); // coffee inside
-          px(mugX + 6, dy, 2, 3, "#e2e8f0");     // handle
-          const stPhase = (f >> 2) % 4;
-          px(mugX + 2 + (stPhase % 2), dy - 5 - stPhase, 1, 2, "rgba(255,255,255,0.58)");
-          px(mugX + 4 - (stPhase % 2), dy - 7 - ((stPhase + 2) % 3), 1, 2, "rgba(255,255,255,0.34)");
+          px(mugX + 6, dy, 2, 3, isVip ? "#d4a24c" : "#e2e8f0");     // handle
+          if (!disabledSeat) {
+            const stPhase = (f >> 2) % 4;
+            px(mugX + 2 + (stPhase % 2), dy - 5 - stPhase, 1, 2, "rgba(255,255,255,0.58)");
+            px(mugX + 4 - (stPhase % 2), dy - 7 - ((stPhase + 2) % 3), 1, 2, "rgba(255,255,255,0.34)");
+          }
 
           // Left Desk Specialty Prop
-          if (isCritic) {
+          if (isVip) {
+            // VIP CLI Status Beacon Lantern on left desk edge
+            const bCol = cooldown ? "#ef4444" : (disabledSeat ? "#475569" : (working ? "#4ade80" : "#22c55e"));
+            px(dx + 6, dy - 5, 6, 6, "#1e1b2e");
+            px(dx + 7, dy - 4, 4, 4, bCol);
+            if (!disabledSeat) px(dx + 8, dy - 3, 2, 2, "#ffffff");
+          } else if (isCritic) {
             // Red-Team Banker's Lamp + Audit Magnifying Glass
             px(dx + 5, dy - 7, 8, 4, "#dc2626");
             px(dx + 6, dy - 7, 6, 1, "#fca5a5");
@@ -2364,19 +2653,23 @@
           }
         }
 
-        // Crisp Wooden Role Nameplate directly below desk
-        const plateW = Math.min(dw - 4, 72);
+        // Crisp Wooden / Golden VIP Nameplate directly below desk
+        const plateW = Math.min(dw - 2, 76);
         const plateX = Math.round(slot.x - plateW / 2);
         const plateY = dy + 18;
-        px(plateX, plateY, plateW, 12, "#24150d");
-        px(plateX + 1, plateY + 1, plateW - 2, 10, isCritic ? "#3b151c" : "#342014");
-        const pipCol = occupied && station ? (BRAND_COLORS[station.brand] || "#5b8cff") : "#38bdf8";
+        px(plateX, plateY, plateW, 12, isVip ? (cooldown ? "#7f1d1d" : "#a17428") : "#24150d");
+        px(plateX + 1, plateY + 1, plateW - 2, 10, isVip ? (cooldown ? "#3b1117" : "#22192e") : (isCritic ? "#3b151c" : "#342014"));
+        const pipCol = isVip
+          ? (cooldown ? "#ef4444" : (disabledSeat ? "#64748b" : "#22c55e"))
+          : (occupied && station ? (BRAND_COLORS[station.brand] || "#5b8cff") : "#38bdf8");
         px(plateX + 3, plateY + 4, 4, 4, pipCol);
-        ctx.fillStyle = isCritic ? "#fecaca" : "#f5e6ca";
+        ctx.fillStyle = isVip ? (cooldown ? "#fca5a5" : (disabledSeat ? "#94a3b8" : "#fde68a")) : (isCritic ? "#fecaca" : "#f5e6ca");
         ctx.font = "bold 9px 'Microsoft YaHei', 'PingFang SC', sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        const plateText = slot.id === "ext" && occupied && station ? station.title.slice(0, 5) : slot.label;
+        const plateText = isVip
+          ? (cooldown ? "💤 冷却中" : slot.label)
+          : (slot.id === "ext" && occupied && station ? station.title.slice(0, 5) : slot.label);
         ctx.fillText(plateText, slot.x + 3, plateY + 6.5);
 
         // Stardew Golden Hover Selection Brackets
@@ -2486,6 +2779,10 @@
       pxCanvas.addEventListener("click", (e) => {
         const hit = findPixelSlotAtEvent(e);
         if (!hit) return;
+        if (hit.tier === "vip_cli" && hit.seat_id) {
+          openCliSeatModal(hit.seat_id);
+          return;
+        }
         const { station, occupied } = resolvePixelSlotBinding(hit);
         if (occupied && station) openStationModal(station.role, station.station_id);
         else openAddAiModal();
@@ -2699,10 +2996,10 @@
       const engList = stations.filter((s) => s.tier === "engineering");
       const suppList = stations.filter((s) => s.tier === "support");
 
-      // Legend shows all core seats (including plural Coder #1/#2/#3 seats!) cleanly
+      // Legend shows all core seats + 3 VIP Subscription CLI seats cleanly!
       const legendEl = document.getElementById("pixelLegendBar");
       if (legendEl) {
-        legendEl.innerHTML = coreStations.map((st) => {
+        const coreChips = coreStations.map((st) => {
           const live = getStationLive(st);
           const col = BRAND_COLORS[st.brand] || "#5b8cff";
           return `
@@ -2713,10 +3010,48 @@
             </span>
           `;
         }).join("");
+        const vipChips = (currentCliWorkers?.seats || []).map((seat) => {
+          const live = stationStates[seat.seat_id];
+          const cls = live?.state === "working" ? "working"
+            : (live?.state === "cooldown" || seat.status === "cooldown" ? "cooldown"
+            : (seat.status === "ready" ? "vip" : "disabled"));
+          const dot = cls === "cooldown" ? "#ef4444" : (seat.status === "ready" ? "#22c55e" : "#64748b");
+          const tag = cls === "cooldown" ? (seat.status_label || "冷却中") : (seat.status === "ready" ? `${seat.window_calls}/${seat.window_limit}` : seat.status_label);
+          return `
+            <span class="pixel-chip ${cls}" onclick="openCliSeatModal('${escapeHtml(seat.seat_id)}')" title="点击配置会员 CLI 专席 · ${escapeHtml(seat.provider_name)}">
+              <i class="dot-sq" style="background:${dot};"></i>
+              <span>👑 ${escapeHtml(seat.short_label)}</span>
+              <span style="opacity:0.8;font-family:var(--mono);">${escapeHtml(tag)}</span>
+            </span>
+          `;
+        }).join("");
+        legendEl.innerHTML = coreChips + vipChips;
       }
       syncAuxCubiclesDom();
       drawPixelOffice();
       drawAllVisibleAuxCubicles();
+
+      // Also render VIP CLI cards in Card Mode
+      const tierVipEl = document.getElementById("tierVipCli");
+      if (tierVipEl) {
+        tierVipEl.innerHTML = (currentCliWorkers?.seats || []).map((seat) => {
+          const live = stationStates[seat.seat_id] || {
+            state: seat.status === "cooldown" ? "alert" : "idle",
+            text: `${seat.status_label} · ${seat.window_calls}/${seat.window_limit}`,
+          };
+          const color = BRAND_COLORS[seat.brand] || "#f5d07a";
+          return `
+            <div class="desk-card ${escapeHtml(live.state)}" style="--desk-color:${color};border-color:rgba(233,196,106,0.45);"
+                 onclick="openCliSeatModal('${escapeHtml(seat.seat_id)}')"
+                 title="点击配置会员 CLI 专席">
+              <div class="avatar-ring">${renderBrandIcon(seat.brand, 19)}</div>
+              <div class="desk-title">👑 ${escapeHtml(seat.short_label)}</div>
+              <div class="desk-model">${escapeHtml(seat.provider_name)}</div>
+              <div class="desk-bubble">${escapeHtml(live.text)}</div>
+            </div>
+          `;
+        }).join("");
+      }
 
       function renderDesk(st, isExec = false) {
         const live = getStationLive(st);
@@ -2785,10 +3120,32 @@
           spawnPixelPacket("critic", "architect", "#ef4444", true);
         }
       } else if (et === "CODER_STARTED") {
-        stationStates[wid || "coder"] = { state: "working", text: `编写 src/ 代码${nodeLabel}` };
+        const isCli = Boolean(ev.data?.cli_mode) || String(wid || "").startsWith("cli_");
+        stationStates[wid || "coder"] = {
+          state: "working",
+          text: isCli ? `👑 会员 CLI 编码中${nodeLabel}` : `编写 src/ 代码${nodeLabel}`,
+        };
       } else if (et === "CODER_FINISHED") {
-        stationStates[wid || "coder"] = { state: "done", text: `提交 WIP 变更${nodeLabel}` };
-        spawnPixelPacket(wid || "coder", "tester", "#f1f5f9", false);
+        const isCli = Boolean(ev.data?.cli_mode) || String(wid || "").startsWith("cli_");
+        stationStates[wid || "coder"] = {
+          state: "done",
+          text: isCli ? `👑 CLI 提交变更${nodeLabel}` : `提交 WIP 变更${nodeLabel}`,
+        };
+        spawnPixelPacket(wid || "coder", "tester", isCli ? "#fde047" : "#f1f5f9", false);
+        if (isCli) fetchCliWorkers();
+      } else if (et === "CLI_WORKER_COOLDOWN") {
+        const reason = ev.data?.failure_kind || "rate_limit";
+        stationStates[wid || "cli_codex"] = {
+          state: "cooldown",
+          text: `💤 触顶冷却 (${reason})`,
+        };
+        fetchCliWorkers();
+      } else if (et === "WORKER_FAILOVER") {
+        const fromId = ev.data?.from_worker_id || "cli_codex";
+        const toId = ev.data?.to_worker_id || "coder";
+        spawnPixelPacket(fromId, toId, "#fbbf24", false);
+        const hudEl = document.getElementById("pixelHudSpeech");
+        if (hudEl) hudEl.textContent = "⚡ " + (ev.summary || `自动接力: ${fromId} → ${toId}`);
       } else if (et === "TESTER_STARTED") {
         stationStates[wid || "tester"] = { state: "working", text: `运行锁定测试${nodeLabel}` };
       } else if (et === "INTEGRATION_GATE_PASSED") {
@@ -2849,33 +3206,50 @@
         packet: ["architect", "critic", "#60a5fa", false],
       },
       {
-        parallelCoders: true,
         states: {
           architect: { state: "done", text: "DAG 终版定案 ✓" },
           critic: { state: "done", text: "无 Blocker · 批准放行 ✓" },
-          coder: { state: "working", text: "Worktree 并行编码中" },
+          coder: { state: "idle", text: "API 热备待命" },
+          cli_codex: { state: "working", text: "👑 会员 CLI 领单编写 src/" },
+          cli_antigravity: { state: "idle", text: "就绪 · 备援待命" },
           tester: { state: "idle", text: "等待 Diff" },
           reviewer_fallback: { state: "idle", text: "待命" },
           librarian: { state: "idle", text: "待命" },
         },
-        packet: ["critic", "coder", "#22c55e", false],
+        packet: ["critic", "cli_codex", "#fde047", false],
+      },
+      {
+        states: {
+          architect: { state: "done", text: "契约锁定 ✓" },
+          critic: { state: "done", text: "监控熔断与接力" },
+          coder: { state: "idle", text: "API 兜底就绪" },
+          cli_codex: { state: "cooldown", text: "💤 触顶冷却 · Worktree 已回滚" },
+          cli_antigravity: { state: "working", text: "⚡ 零卡死接力 · 继续编码" },
+          tester: { state: "idle", text: "等待 Diff" },
+          reviewer_fallback: { state: "idle", text: "待命" },
+          librarian: { state: "idle", text: "待命" },
+        },
+        packet: ["cli_codex", "cli_antigravity", "#fbbf24", false],
       },
       {
         states: {
           architect: { state: "done", text: "契约锁定 ✓" },
           critic: { state: "done", text: "监控熔断指标" },
-          coder: { state: "done", text: "提交 src/ Diff" },
+          coder: { state: "done", text: "Harness 审计通过" },
+          cli_codex: { state: "cooldown", text: "💤 冷却保护中" },
+          cli_antigravity: { state: "done", text: "👑 提交 src/ Diff ✓" },
           tester: { state: "working", text: "跑 Pytest & 门禁" },
           reviewer_fallback: { state: "working", text: "弹出小隔间 · GPT 双验" },
           librarian: { state: "idle", text: "待命" },
         },
-        packet: ["coder", "tester", "#f1f5f9", false],
+        packet: ["cli_antigravity", "tester", "#fde047", false],
       },
       {
         states: {
           architect: { state: "done", text: "全部完成 ✓" },
           critic: { state: "done", text: "主干验收 ✓" },
           coder: { state: "done", text: "Checkpoint ✓" },
+          cli_antigravity: { state: "done", text: "会员额度已记账 ✓" },
           tester: { state: "done", text: "回归全绿 ✓" },
           reviewer_fallback: { state: "idle", text: "已收起" },
           librarian: { state: "working", text: "弹出小隔间 · 蒸馏 Wiki" },
@@ -2921,9 +3295,208 @@
       const resp = await fetch("/api/cockpit/roster", { cache: "no-store" });
       if (resp.ok) {
         currentRoster = await resp.json();
+        if (currentRoster.cli_workers) {
+          currentCliWorkers = currentRoster.cli_workers;
+          renderCliWorkersWidgets(currentCliWorkers);
+        }
         renderWorkstationFloor();
       }
     }
+
+    async function fetchCliWorkers() {
+      const resp = await fetch("/api/cli_workers/status", { cache: "no-store" });
+      if (resp.ok) {
+        currentCliWorkers = await resp.json();
+        renderCliWorkersWidgets(currentCliWorkers);
+        renderWorkstationFloor();
+      }
+    }
+
+    function renderCliWorkersWidgets(cliSnap) {
+      if (!cliSnap || !cliSnap.seats) return;
+      const seats = cliSnap.seats;
+
+      // 1. Compact strip inside Bottom-Left Billing Wheel Card
+      const stripEl = document.getElementById("wheelVipStrip");
+      if (stripEl) {
+        const header = `<div class="wheel-vip-title"><span>👑 会员 CLI 额度 (5h)</span><span>${cliSnap.active_ready_count}/3 就绪</span></div>`;
+        const rows = seats.map((s) => {
+          const isCd = s.status === "cooldown";
+          const isOff = s.status === "disabled" || s.status === "not_installed";
+          const pct = isCd ? 100 : Math.max(0, Math.min(100, Number(s.window_pct || 0)));
+          const barCls = isCd ? "cooldown" : (isOff ? "off" : (pct >= 80 ? "warn" : ""));
+          const dotCol = isCd ? "#ef4444" : (isOff ? "#64748b" : "#22c55e");
+          const valText = isCd ? s.status_label : (isOff ? s.status_label : `${s.window_calls}/${s.window_limit}`);
+          return `
+            <div class="wheel-vip-row" onclick="event.stopPropagation(); openCliSeatModal('${escapeHtml(s.seat_id)}')" title="点击配置 ${escapeHtml(s.title)}">
+              <span class="wheel-vip-name"><i class="dot-sq" style="background:${dotCol};flex-shrink:0;"></i>${escapeHtml(s.short_label)}</span>
+              <div class="wheel-vip-bar"><div class="wheel-vip-fill ${barCls}" style="width:${pct}%"></div></div>
+              <span class="wheel-vip-val ${isCd ? "cooldown" : ""}">${escapeHtml(valText)}</span>
+            </div>
+          `;
+        }).join("");
+        stripEl.innerHTML = header + rows;
+      }
+
+      // 2. Detailed VIP CLI Cards inside Billing Center Page
+      const gridEl = document.getElementById("vipCliBillingGrid");
+      if (gridEl) {
+        const hintEl = document.getElementById("vipBillingSummaryHint");
+        if (hintEl) {
+          hintEl.textContent = `已安装 ${cliSnap.installed_count}/3 · 就绪 ${cliSnap.active_ready_count} · 冷却 ${cliSnap.cooldown_count} · 今日调用 ${cliSnap.total_today_calls} 次`;
+        }
+        gridEl.innerHTML = seats.map((s) => {
+          const isCd = s.status === "cooldown";
+          const isOff = s.status === "disabled" || s.status === "not_installed";
+          const pillCls = isCd ? "critical" : (s.status === "ready" ? "healthy" : "warning");
+          const barCls = isCd ? "critical" : (s.window_pct >= 80 ? "warning" : "healthy");
+          const pct = isCd ? 100 : Math.max(0, Math.min(100, Number(s.window_pct || 0)));
+          return `
+            <div class="vip-cli-card ${isCd ? "cooldown" : (isOff ? "disabled" : "")}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <div style="display:flex;align-items:center;gap:7px;">
+                  ${renderBrandIcon(s.brand, 18)}
+                  <div>
+                    <div style="font-size:13px;font-weight:700;">👑 ${escapeHtml(s.title)}</div>
+                    <div style="font-size:10px;color:var(--muted);">${escapeHtml(s.provider_name)} · ${s.installed ? "已安装" : "未安装"}</div>
+                  </div>
+                </div>
+                <span class="pill ${pillCls}">${escapeHtml(s.status_label)}</span>
+              </div>
+              <div class="balance-box" style="padding:8px 10px;">
+                <div class="vip-cli-meta">
+                  <span>${s.window_hours}h 窗口调用</span>
+                  <strong class="mono" style="color:var(--text);">${s.window_calls} / ${s.window_limit} (${s.window_pct}%)</strong>
+                </div>
+                <div class="bar-track" style="margin-top:5px;"><div class="bar-fill ${barCls}" style="width:${pct}%"></div></div>
+                <div class="vip-cli-meta" style="margin-top:5px;">
+                  <span>今日 ${s.today_calls} 次</span>
+                  <span class="mono">Tokens ${fmtCompact(s.window_total_tokens)}</span>
+                </div>
+                ${isCd && s.cooldown_reason ? `<div style="margin-top:5px;font-size:10px;color:#fca5a5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(s.cooldown_reason)}">⚠ ${escapeHtml(s.cooldown_reason)}</div>` : ""}
+              </div>
+              <div class="vip-cli-actions">
+                <button type="button" style="flex:1;justify-content:center;padding:5px 8px;" onclick="quickToggleCliSeat('${escapeHtml(s.seat_id)}', ${!s.enabled})">${s.enabled ? "⏸ 停用" : "▶ 启用"}</button>
+                ${isCd ? `<button type="button" class="warn" style="padding:5px 8px;" onclick="quickClearCliCooldown('${escapeHtml(s.seat_id)}')">解除冷却</button>` : ""}
+                <button type="button" class="primary" style="padding:5px 9px;" onclick="openCliSeatModal('${escapeHtml(s.seat_id)}')">⚙ 配置</button>
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+    }
+
+    async function configureCliSeatApi(payload) {
+      const resp = await fetch("/api/cli_workers/configure", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "更新 VIP CLI 配置失败");
+      if (data.roster) currentRoster = data.roster;
+      if (data.cli_workers) {
+        currentCliWorkers = data.cli_workers;
+        renderCliWorkersWidgets(currentCliWorkers);
+      }
+      renderWorkstationFloor();
+      return data;
+    }
+
+    async function quickToggleCliSeat(seatId, enabled) {
+      try {
+        await configureCliSeatApi({ seat_id: seatId, enabled });
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function quickClearCliCooldown(seatId) {
+      try {
+        await configureCliSeatApi({ seat_id: seatId, clear_cooldown: true });
+        delete stationStates[seatId];
+        renderWorkstationFloor();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    function openCliSeatModal(seatId) {
+      const seat = (currentCliWorkers?.seats || []).find((s) => s.seat_id === seatId);
+      if (!seat) return;
+      editingCliSeatId = seatId;
+      document.getElementById("cliModalSeatId").value = seat.seat_id;
+      document.getElementById("cliModalTitle").textContent = `👑 ${seat.title} · ${seat.provider_name}`;
+      const pill = document.getElementById("cliModalStatusPill");
+      pill.textContent = seat.status_label;
+      pill.className = "pill " + (seat.status === "cooldown" ? "critical" : (seat.status === "ready" ? "healthy" : "warning"));
+      document.getElementById("cliModalError").textContent = "";
+      document.getElementById("cliModalWindowCount").textContent = `${seat.window_calls} / ${seat.window_limit} (${seat.window_pct}%)`;
+      const bar = document.getElementById("cliModalWindowBar");
+      bar.style.width = `${Math.max(0, Math.min(100, seat.status === "cooldown" ? 100 : seat.window_pct))}%`;
+      bar.className = "bar-fill " + (seat.status === "cooldown" ? "critical" : (seat.window_pct >= 80 ? "warning" : "healthy"));
+      document.getElementById("cliModalTodayText").textContent = `今日调用 ${seat.today_calls} 次 · 累计 ${seat.total_calls} 次`;
+      document.getElementById("cliModalTokensText").textContent = `5h 解析 Tokens: ${fmtCompact(seat.window_total_tokens)}`;
+      const cdNote = document.getElementById("cliModalCooldownNote");
+      if (seat.status === "cooldown") {
+        cdNote.style.display = "block";
+        cdNote.textContent = `💤 冷却保护中（${seat.status_label}）：${seat.cooldown_reason || "达到用量上限"}`;
+      } else if (seat.last_error) {
+        cdNote.style.display = "block";
+        cdNote.textContent = `最近异常：${seat.last_error}`;
+      } else {
+        cdNote.style.display = "none";
+      }
+      document.getElementById("cliModalBinPath").textContent = seat.binary_path || "未检测到二进制文件";
+      document.getElementById("cliModalLoginCmd").textContent = seat.login_command;
+      document.getElementById("cliModalInstallCmd").textContent = seat.install_command;
+      document.getElementById("cliModalEnabled").checked = Boolean(seat.enabled);
+      document.getElementById("cliModalLimit").value = seat.window_limit;
+      document.getElementById("cliModalHours").value = seat.window_hours;
+      document.getElementById("cliModalBinOverride").value = seat.binary_override || "";
+      document.getElementById("cliModalClearCooldownBtn").style.display = seat.status === "cooldown" ? "inline-flex" : "none";
+      document.getElementById("cliSeatModal").classList.add("open");
+    }
+
+    document.getElementById("cancelCliModalBtn").addEventListener("click", () => {
+      document.getElementById("cliSeatModal").classList.remove("open");
+    });
+    document.getElementById("cliModalClearCooldownBtn").addEventListener("click", async () => {
+      if (!editingCliSeatId) return;
+      try {
+        await configureCliSeatApi({ seat_id: editingCliSeatId, clear_cooldown: true });
+        delete stationStates[editingCliSeatId];
+        document.getElementById("cliSeatModal").classList.remove("open");
+      } catch (err) {
+        document.getElementById("cliModalError").textContent = err.message;
+      }
+    });
+    document.getElementById("cliModalResetUsageBtn").addEventListener("click", async () => {
+      if (!editingCliSeatId) return;
+      try {
+        await configureCliSeatApi({ seat_id: editingCliSeatId, reset_usage: true, clear_cooldown: true });
+        delete stationStates[editingCliSeatId];
+        document.getElementById("cliSeatModal").classList.remove("open");
+      } catch (err) {
+        document.getElementById("cliModalError").textContent = err.message;
+      }
+    });
+    document.getElementById("cliSeatForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      document.getElementById("cliModalError").textContent = "";
+      try {
+        await configureCliSeatApi({
+          seat_id: document.getElementById("cliModalSeatId").value,
+          enabled: document.getElementById("cliModalEnabled").checked,
+          window_limit: parseInt(document.getElementById("cliModalLimit").value, 10),
+          window_hours: parseFloat(document.getElementById("cliModalHours").value),
+          binary_override: document.getElementById("cliModalBinOverride").value.trim(),
+        });
+        document.getElementById("cliSeatModal").classList.remove("open");
+      } catch (err) {
+        document.getElementById("cliModalError").textContent = err.message;
+      }
+    });
 
     // === Vendor-Grouped Model Options & Preset Chips ===
     const PROVIDER_GROUP_LABELS = {
@@ -3428,9 +4001,9 @@
       row.className = "ev-row";
       const t = ev.event_type || "EVENT";
       let cls = "";
-      if (t.includes("FAILED") || t.includes("VIOLATION") || t.includes("TRIPPED") || t.includes("CONFLICT") || t.includes("ESCALATED")) cls = "err";
+      if (t.includes("FAILED") || t.includes("VIOLATION") || t.includes("TRIPPED") || t.includes("CONFLICT") || t.includes("ESCALATED") || t.includes("COOLDOWN")) cls = "err";
       else if (t.includes("PASSED") || t.includes("COMPLETED") || t.includes("MERGED") || t.includes("SAVED")) cls = "ok";
-      else if (t.includes("WAIT") || t.includes("REPLAN") || t.includes("STEERING") || t.includes("CRITIC")) cls = "warn";
+      else if (t.includes("WAIT") || t.includes("REPLAN") || t.includes("STEERING") || t.includes("CRITIC") || t.includes("FAILOVER")) cls = "warn";
       row.innerHTML = `
         <span class="ev-time">${escapeHtml(fmtTime(ev.timestamp).slice(11))}</span>
         <div><span class="ev-tag ${cls}">${escapeHtml(t)}</span>${escapeHtml(ev.summary || "")}</div>
@@ -3654,7 +4227,7 @@
         (d.events || []).forEach((e) => { appendEventRow(e); applyEventToStations(e); });
       }
       connectSse();
-      setInterval(() => { fetchCockpitStatus(); fetchBilling(); }, 5000);
+      setInterval(() => { fetchCockpitStatus(); fetchBilling(); fetchCliWorkers(); }, 5000);
     })();
   </script>
 </body>
