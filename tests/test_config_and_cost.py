@@ -25,10 +25,19 @@ def test_app_config_loads_project_models_yaml() -> None:
     project_root = Path(__file__).resolve().parents[1]
     cfg = AppConfig.load(project_root=project_root)
 
-    assert "claude-sonnet" in cfg.registry.models
+    assert "gemini-3.1-pro" in cfg.registry.models
+    assert "gpt-5.5" in cfg.registry.models
+    assert "gpt-5.4-mini" in cfg.registry.models
     assert "local-qwen-coder" in cfg.registry.models
+    assert cfg.registry.roles["architect"].primary == "gemini-3.1-pro"
+    assert cfg.registry.roles["critic"].primary == "gpt-5.5"
     coder_chain = cfg.registry.get_role_chain("coder")
-    assert [m.alias for m in coder_chain] == ["claude-sonnet", "gpt-4o", "local-qwen-coder"]
+    assert [m.alias for m in coder_chain] == [
+        "gpt-5.4-mini",
+        "gemini-3-flash",
+        "gpt-5.4",
+        "local-qwen-coder",
+    ]
     assert cfg.registry.get_model("local-qwen-coder").provider == "openai_compatible"
 
 

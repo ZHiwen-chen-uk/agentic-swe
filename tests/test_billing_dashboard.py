@@ -207,7 +207,7 @@ def test_dashboard_http_server_summary_calibrate_and_security(tmp_path: Path) ->
     tracker = CostTracker(run_id="demo", on_record=bus.emit_cost_record)
     tracker.record(
         role="architect",
-        model=cfg.registry.get_model("gemini-2.5-pro"),
+        model=cfg.registry.get_model("gemini-3.1-pro"),
         usage=TokenUsage(input_tokens=10_000, cache_read_tokens=40_000, output_tokens=2_000),
         latency_ms=210,
         node_id="n1",

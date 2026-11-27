@@ -297,10 +297,14 @@ class CockpitRuntime:
             ),
         ]
 
-        # Include GPT standby / cross-model verification cubicle if gpt-4o isn't already a primary seat
+        # Include standby cross-model verification cubicle if a secondary GPT model isn't primary
         primaries = {s["model_alias"] for s in stations}
-        if "gpt-4o" in reg.models and "gpt-4o" not in primaries:
-            gpt_cfg = reg.models["gpt-4o"]
+        standby_gpt_alias = next(
+            (a for a in ("gpt-5.4", "gpt-4o") if a in reg.models and a not in primaries),
+            None,
+        )
+        if standby_gpt_alias is not None:
+            gpt_cfg = reg.models[standby_gpt_alias]
             stations.append(
                 {
                     "station_id": "station_gpt_reviewer",
@@ -426,11 +430,13 @@ class CockpitRuntime:
             )
 
         model_presets = [
-            {"label": "Claude Opus 4", "alias": "claude-opus", "provider": "anthropic", "model_id": "claude-opus-4-20250514", "api_key_env": "ANTHROPIC_API_KEY", "base_url": "", "billing_url": "https://console.anthropic.com/settings/billing", "input_price": 15.0, "output_price": 75.0},
-            {"label": "Claude Haiku 3.5", "alias": "claude-haiku", "provider": "anthropic", "model_id": "claude-3-5-haiku-20241022", "api_key_env": "ANTHROPIC_API_KEY", "base_url": "", "billing_url": "https://console.anthropic.com/settings/billing", "input_price": 0.8, "output_price": 4.0},
+            {"label": "OpenAI GPT-5.5", "alias": "gpt-5.5", "provider": "openai", "model_id": "gpt-5.5", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 2.5, "output_price": 10.0},
+            {"label": "OpenAI GPT-5.4-mini", "alias": "gpt-5.4-mini", "provider": "openai", "model_id": "gpt-5.4-mini", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 0.4, "output_price": 1.6},
             {"label": "OpenAI o3", "alias": "openai-o3", "provider": "openai", "model_id": "o3", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 2.0, "output_price": 8.0},
-            {"label": "OpenAI GPT-4.1", "alias": "gpt-4.1", "provider": "openai", "model_id": "gpt-4.1", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 2.0, "output_price": 8.0},
-            {"label": "OpenAI GPT-4.1-mini", "alias": "gpt-4.1-mini", "provider": "openai", "model_id": "gpt-4.1-mini", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 0.4, "output_price": 1.6},
+            {"label": "Gemini 3.1 Pro", "alias": "gemini-3.1-pro", "provider": "gemini", "model_id": "gemini-3.1-pro-preview", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 1.25, "output_price": 10.0},
+            {"label": "Gemini 3 Flash", "alias": "gemini-3-flash", "provider": "gemini", "model_id": "gemini-3-flash-preview", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 0.15, "output_price": 0.60},
+            {"label": "Gemini 3.1 Flash-Lite", "alias": "gemini-3.1-flash-lite", "provider": "gemini", "model_id": "gemini-3.1-flash-lite", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 0.075, "output_price": 0.30},
+            {"label": "Claude Sonnet 4", "alias": "claude-sonnet", "provider": "anthropic", "model_id": "claude-sonnet-4-20250514", "api_key_env": "ANTHROPIC_API_KEY", "base_url": "", "billing_url": "https://console.anthropic.com/settings/billing", "input_price": 3.0, "output_price": 15.0},
             {"label": "DeepSeek R1", "alias": "deepseek-r1", "provider": "openai_compatible", "model_id": "deepseek-reasoner", "api_key_env": "DEEPSEEK_API_KEY", "base_url": "https://api.deepseek.com/v1", "billing_url": "https://platform.deepseek.com/usage", "input_price": 0.55, "output_price": 2.19},
             {"label": "DeepSeek V3", "alias": "deepseek-v3", "provider": "openai_compatible", "model_id": "deepseek-chat", "api_key_env": "DEEPSEEK_API_KEY", "base_url": "https://api.deepseek.com/v1", "billing_url": "https://platform.deepseek.com/usage", "input_price": 0.27, "output_price": 1.10},
             {"label": "Ollama Qwen3 Coder", "alias": "local-qwen3-coder", "provider": "openai_compatible", "model_id": "qwen3-coder:30b", "api_key_env": "LOCAL_LLM_API_KEY", "base_url": "http://127.0.0.1:11434/v1", "billing_url": "", "input_price": 0.0, "output_price": 0.0},

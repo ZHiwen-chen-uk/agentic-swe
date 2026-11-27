@@ -59,7 +59,7 @@ class _CockpitMockAdapter(BaseLLMAdapter):
         key = model.alias
         self._step[key] = self._step.get(key, 0) + 1
         step = self._step[key]
-        if key == "gemini-2.5-pro":  # architect
+        if key == "gemini-3.1-pro":  # architect
             return LLMResponse(
                 content=json.dumps(
                     {
@@ -76,7 +76,7 @@ class _CockpitMockAdapter(BaseLLMAdapter):
                     }
                 )
             )
-        if key == "claude-sonnet":  # coder
+        if key == "gpt-5.4-mini":  # coder
             if step == 1:
                 return LLMResponse(
                     tool_calls=[
@@ -88,7 +88,7 @@ class _CockpitMockAdapter(BaseLLMAdapter):
                     ]
                 )
             return LLMResponse(content=json.dumps({"summary": "Done"}))
-        if key == "gemini-2.5-flash":  # tester
+        if key == "gemini-3-flash":  # tester
             if step == 1:
                 return LLMResponse(
                     tool_calls=[
@@ -296,14 +296,15 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     assert "tierEngineering" in html
     assert "预留 AI 工位" in html
 
-    # 2. Roster returns Executive Council + Core/Cubicle visibility + Roles table + Multi-vendor presets
+    # 2. Roster returns Executive Council (Gemini Planner + GPT Red-Team Critic) + Lightweight Engineering
     r_ros = app.handle("GET", "/api/cockpit/roster")
     assert r_ros.status == 200
     ros_data = r_ros.json()
     stations = ros_data["stations"]
     exec_stations = [s for s in stations if s["tier"] == "executive"]
     assert {s["role"] for s in exec_stations} == {"critic", "architect"}
-    assert any(s["brand"] == "claude" for s in exec_stations)
+    assert any(s["role"] == "architect" and s["brand"] == "gemini" for s in exec_stations)
+    assert any(s["role"] == "critic" and s["brand"] == "gpt" for s in exec_stations)
     assert any(s["brand"] == "gemini" for s in stations)
     assert any(s["brand"] == "gpt" for s in stations)
     assert any(s["role"] == "librarian" and s["visibility"] == "cubicle" for s in stations)
@@ -349,9 +350,9 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
         json.dumps(
             {
                 "assignments": {
-                    "architect": {"primary": "claude-sonnet", "fallbacks": ["gemini-2.5-pro"]},
-                    "critic": {"primary": "gpt-4o", "fallbacks": ["claude-sonnet"]},
-                    "coder": {"primary": "deepseek-r1", "fallbacks": ["claude-sonnet"]},
+                    "architect": {"primary": "gemini-3-flash", "fallbacks": ["gemini-3.1-pro"]},
+                    "critic": {"primary": "gpt-5.5", "fallbacks": ["gpt-5.4"]},
+                    "coder": {"primary": "deepseek-r1", "fallbacks": ["gpt-5.4-mini"]},
                 },
                 "persist": True,
             }
@@ -360,11 +361,11 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     assert r_batch.status == 200
     assert temp_yaml.is_file()
     reloaded = AppConfig.load(project_root=project_root, models_yaml=temp_yaml)
-    assert reloaded.registry.roles["architect"].primary == "claude-sonnet"
-    assert reloaded.registry.roles["critic"].primary == "gpt-4o"
+    assert reloaded.registry.roles["architect"].primary == "gemini-3-flash"
+    assert reloaded.registry.roles["critic"].primary == "gpt-5.5"
     assert reloaded.registry.roles["coder"].primary == "deepseek-r1"
 
-    # 4c. Plural seats: add Coder #2 (gpt-4o) & Coder #3 (claude-sonnet), swap #2 independently, then remove #3
+    # 4c. Plural seats: add Coder #2 (gpt-4o) & Coder #3 (gpt-5.4-mini), swap #2 independently, then remove #3
     r_add2 = app.handle(
         "POST",
         "/api/cockpit/roster/seat/add",
@@ -374,27 +375,27 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     r_add3 = app.handle(
         "POST",
         "/api/cockpit/roster/seat/add",
-        json.dumps({"role": "coder", "model_alias": "claude-sonnet"}).encode("utf-8"),
+        json.dumps({"role": "coder", "model_alias": "gpt-5.4-mini"}).encode("utf-8"),
     )
     assert r_add3.status == 200
     pools = r_add3.json()["roster"]["worker_pools"]
     assert len(pools["coder"]) == 3
-    assert [w["model_alias"] for w in pools["coder"]] == ["deepseek-r1", "gpt-4o", "claude-sonnet"]
+    assert [w["model_alias"] for w in pools["coder"]] == ["deepseek-r1", "gpt-4o", "gpt-5.4-mini"]
 
     # Reassign only Coder #2 without changing Coder #1
     r_swap2 = app.handle(
         "POST",
         "/api/cockpit/roster/assign",
         json.dumps(
-            {"role": "coder", "station_id": "station_coder_2", "model_alias": "gemini-2.5-pro"}
+            {"role": "coder", "station_id": "station_coder_2", "model_alias": "gemini-3.1-pro"}
         ).encode("utf-8"),
     )
     assert r_swap2.status == 200
     pools2 = r_swap2.json()["roster"]["worker_pools"]
     assert [w["model_alias"] for w in pools2["coder"]] == [
         "deepseek-r1",
-        "gemini-2.5-pro",
-        "claude-sonnet",
+        "gemini-3.1-pro",
+        "gpt-5.4-mini",
     ]
 
     # Remove Coder #3 cleanly

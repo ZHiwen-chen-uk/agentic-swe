@@ -215,13 +215,19 @@ class OpenAIAdapter(BaseLLMAdapter):
             else:
                 wire_messages.append({"role": msg.role, "content": msg.content})
 
+        is_oai_reasoning = model.provider == "openai" and model.model_id.lower().startswith(
+            ("gpt-5", "o1", "o3", "o4")
+        )
         payload: dict[str, Any] = {
             "model": model.model_id,
             "messages": wire_messages,
-            "max_tokens": request.max_tokens,
         }
-        if request.temperature is not None:
-            payload["temperature"] = request.temperature
+        if is_oai_reasoning:
+            payload["max_completion_tokens"] = request.max_tokens
+        else:
+            payload["max_tokens"] = request.max_tokens
+            if request.temperature is not None:
+                payload["temperature"] = request.temperature
         if request.tools and model.supports_tools:
             payload["tools"] = [
                 {
