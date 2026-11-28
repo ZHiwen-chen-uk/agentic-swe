@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 from agentic_swe.tools.executor import LocalExecutor, _normalize_rel_posix
 from agentic_swe.tools.schemas import ExecutorPolicy, ToolResult
+from agentic_swe.tools.scrubber import win_subprocess_kwargs
 
 
 class DockerSandboxConfig(BaseModel):
@@ -55,6 +56,7 @@ def is_docker_available(docker_bin: str = "docker") -> bool:
             text=True,
             timeout=5,
             check=False,
+            **win_subprocess_kwargs(),
         )
         return proc.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -204,6 +206,7 @@ class DockerExecutor(LocalExecutor):
                 stderr=subprocess.DEVNULL,
                 timeout=10,
                 check=False,
+                **win_subprocess_kwargs(),
             )
 
     def run_shell(
@@ -249,6 +252,7 @@ class DockerExecutor(LocalExecutor):
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                **win_subprocess_kwargs(),
             )
         except OSError as exc:
             return ToolResult(

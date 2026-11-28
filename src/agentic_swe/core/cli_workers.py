@@ -32,6 +32,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from agentic_swe.tools.scrubber import win_subprocess_kwargs
+
 logger = logging.getLogger(__name__)
 
 CLIStatusKind = Literal["ready", "cooldown", "disabled", "not_installed"]
@@ -506,6 +508,7 @@ def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
                 capture_output=True,
                 timeout=10,
                 check=False,
+                **win_subprocess_kwargs(),
             )
         else:
             proc.kill()
@@ -540,6 +543,7 @@ def _default_subprocess_runner(
         text=True,
         encoding="utf-8",
         errors="replace",
+        **win_subprocess_kwargs(),
     )
 
     if stdin_payload is not None and proc.stdin is not None:

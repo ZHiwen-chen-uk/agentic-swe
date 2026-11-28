@@ -236,7 +236,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 steering_callback=self.steering_callback,
             )
 
-            if c_res.status in ("paused", "aborted", "budget_exceeded"):
+            if c_res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
                 term_status: PipelineStatus = (
                     "paused"
                     if c_res.status == "paused"
@@ -246,7 +246,12 @@ class ParallelDAGPipeline(SerialPipeline):
                 state.escalation_summary = c_res.error or f"Critic stopped with {c_res.status}."
                 self._sync_cost_summary(state)
                 state.save(state_path)
-                event_bus.emit("PIPELINE_ESCALATED", role="critic", summary=state.escalation_summary)
+                ev_type = (
+                    "PIPELINE_PAUSED"
+                    if term_status == "paused"
+                    else ("PIPELINE_ABORTED" if term_status == "aborted" else "PIPELINE_ESCALATED")
+                )
+                event_bus.emit(ev_type, role="critic", summary=state.escalation_summary)
                 return PipelineResult(
                     status=term_status,
                     state=state,
@@ -424,7 +429,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 validation_errors=validation_errors,
                 steering_callback=self.steering_callback,
             )
-            if res.status in ("paused", "aborted", "budget_exceeded"):
+            if res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
                 terminal: PipelineStatus = (
                     "paused"
                     if res.status == "paused"
@@ -434,6 +439,12 @@ class ParallelDAGPipeline(SerialPipeline):
                 state.escalation_summary = res.error or f"Architect stopped with {res.status}."
                 self._sync_cost_summary(state)
                 state.save(state_path)
+                ev_type = (
+                    "PIPELINE_PAUSED"
+                    if terminal == "paused"
+                    else ("PIPELINE_ABORTED" if terminal == "aborted" else "PIPELINE_ESCALATED")
+                )
+                event_bus.emit(ev_type, role="architect", summary=state.escalation_summary)
                 return (
                     None,
                     [],
@@ -462,7 +473,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 "ARCHITECT_PLAN_CREATED",
                 role="architect",
                 summary=f"Architect proposed {len(plan.nodes)} node(s): {plan.summary[:120]}",
-                data={"node_ids": [n.id for n in plan.nodes]},
+                data={"node_ids": [n.id for n in plan.nodes], "summary": plan.summary},
             )
             dag_res = validate_task_dag(
                 plan,

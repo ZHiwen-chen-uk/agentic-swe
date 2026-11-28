@@ -33,6 +33,7 @@ from agentic_swe.knowledge.repo_map import RepoMapBuilder
 from agentic_swe.knowledge.wiki_manager import WikiManager, compute_dependencies_hash
 from agentic_swe.orchestrator.parallel_pipeline import ParallelDAGPipeline, ParallelPipelineConfig
 from agentic_swe.orchestrator.pipeline import PipelineResult
+from agentic_swe.tools.scrubber import win_subprocess_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +100,7 @@ def pick_native_folder(initial_dir: str | None = None) -> str | None:
                 text=True,
                 timeout=120,
                 check=False,
+                **win_subprocess_kwargs(),
             )
             chosen = proc.stdout.strip()
             if proc.returncode == 0 and chosen and Path(chosen).is_dir():
@@ -861,9 +863,23 @@ class CockpitRuntime:
                     self._last_result = result
             except Exception as exc:
                 logger.exception("Background pipeline run '%s' failed.", run_id)
+                err_msg = str(exc)
                 with self._lock:
-                    self._last_error = str(exc)
-                event_bus.emit("PIPELINE_ESCALATED", summary=f"Unhandled error: {exc}")
+                    self._last_error = err_msg
+                st_path = run_dir / "state.json"
+                if st_path.is_file():
+                    try:
+                        st = ProjectState.load(st_path)
+                        if st.status in ("planning", "running", "replanning"):
+                            st.status = "escalated"
+                            st.escalation_summary = f"Unhandled pipeline error: {err_msg}"
+                            for node in st.nodes.values():
+                                if node.status == "in_progress":
+                                    node.status = "failed"
+                            st.save(st_path)
+                    except (OSError, ValueError):
+                        logger.debug("Failed to persist escalated fallback state to %s", st_path)
+                event_bus.emit("PIPELINE_ESCALATED", summary=f"Unhandled error: {err_msg}")
             finally:
                 with self._lock:
                     self._running = False
@@ -958,6 +974,45 @@ class CockpitRuntime:
         else:
             raise ValueError(f"Unsupported steering action: '{action}'")
         return {"ok": True, "steering": self.steering.status_snapshot()}
+
+    def reset_workspace_state(self, *, reason: str = "Reset from Cockpit UI.") -> dict[str, Any]:
+        """Abort any active run and reset Cockpit UI run/error state cleanly back to idle."""
+        with self._lock:
+            thread = self._run_thread
+            is_alive = thread is not None and thread.is_alive()
+
+        if is_alive:
+            self.steering.abort(reason)
+            if thread is not None:
+                thread.join(timeout=0.5)
+            with self._lock:
+                still_alive = self._run_thread is not None and self._run_thread.is_alive()
+            if still_alive:
+                return {
+                    "ok": True,
+                    "aborting": True,
+                    "running": True,
+                    "message": "已发出强制中止信号，等待当前网络调用返回后将自动原子回滚并复位。",
+                    "status": self.cockpit_status(),
+                }
+
+        with self._lock:
+            self._running = False
+            self._active_run_id = None
+            self._active_state_path = None
+            self._active_events_path = None
+            self._last_result = None
+            self._last_error = None
+            self._recent_events.clear()
+            self.steering.reset()
+
+        return {
+            "ok": True,
+            "aborting": False,
+            "running": False,
+            "message": "工作台已重置为空闲状态。",
+            "status": self.cockpit_status(),
+        }
 
     def submit_plan_approval(self, decision: str, note: str = "") -> dict[str, Any]:
         dec_norm = decision.strip().lower()

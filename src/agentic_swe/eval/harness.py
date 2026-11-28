@@ -17,7 +17,7 @@ from agentic_swe.eval.replay import EventReplayAnalyzer
 from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfig
 from agentic_swe.orchestrator.parallel_pipeline import ParallelDAGPipeline, ParallelPipelineConfig
 from agentic_swe.orchestrator.pipeline import PipelineConfig, SerialPipeline
-from agentic_swe.tools.scrubber import build_safe_shell_env
+from agentic_swe.tools.scrubber import build_safe_shell_env, win_subprocess_kwargs
 
 TaskRouterFactory = Callable[[GoldenTask, CostTracker], LLMRouter]
 
@@ -34,13 +34,17 @@ def _seed_git_workspace(repo_dir: Path, setup_files: dict[str, str]) -> None:
         target.write_text(content, encoding="utf-8")
 
     env = build_safe_shell_env()
-    subprocess.run(["git", "init"], cwd=str(repo_dir), env=env, check=True, capture_output=True)
+    win_kw = win_subprocess_kwargs()
+    subprocess.run(
+        ["git", "init"], cwd=str(repo_dir), env=env, check=True, capture_output=True, **win_kw
+    )
     subprocess.run(
         ["git", "config", "user.name", "EvalHarness"],
         cwd=str(repo_dir),
         env=env,
         check=True,
         capture_output=True,
+        **win_kw,
     )
     subprocess.run(
         ["git", "config", "user.email", "eval@local"],
@@ -48,14 +52,18 @@ def _seed_git_workspace(repo_dir: Path, setup_files: dict[str, str]) -> None:
         env=env,
         check=True,
         capture_output=True,
+        **win_kw,
     )
-    subprocess.run(["git", "add", "-A"], cwd=str(repo_dir), env=env, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "add", "-A"], cwd=str(repo_dir), env=env, check=True, capture_output=True, **win_kw
+    )
     subprocess.run(
         ["git", "commit", "--allow-empty", "-m", "eval task baseline"],
         cwd=str(repo_dir),
         env=env,
         check=True,
         capture_output=True,
+        **win_kw,
     )
 
 

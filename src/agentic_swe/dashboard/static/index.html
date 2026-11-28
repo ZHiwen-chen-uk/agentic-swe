@@ -284,6 +284,17 @@
     .dag-node-row.in_progress { border-left-color: var(--cyan); }
     .dag-node-row.failed { border-left-color: var(--red); }
 
+    .chat-bubble.error {
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+    }
+    .chat-bubble.plan {
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      color: #e2e8f0;
+    }
+
     .approval-inline {
       max-width: 820px; width: 100%; margin: 0 auto;
       background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.5);
@@ -858,6 +869,8 @@
           <div style="display:flex;align-items:center;gap:8px;">
             <span class="pill" id="runStatePill">空闲</span>
             <span class="pill mono" id="ckptPill" style="display:none;">SHA --</span>
+            <button class="mini-btn danger" id="headerAbortBtn" style="display:none;" title="立即中止当前任务并原子回滚未完成变更">⏹ 强制中止</button>
+            <button class="mini-btn" id="headerResetBtn" style="display:none;" title="清空报错与当前会话，将工作台重置为空闲">🔄 重置工作台</button>
           </div>
         </header>
 
@@ -3399,15 +3412,31 @@
       document.getElementById("coderTesterLoopBadge").classList.toggle("active", coderActive || testerActive);
     }
 
+    const seenChatEventIds = new Set();
+
+    function stopAllWorkingStations(idleText = "已停止") {
+      for (const [key, val] of Object.entries(stationStates)) {
+        if (val && val.state === "working") {
+          stationStates[key] = { state: "idle", text: idleText };
+        }
+      }
+    }
+
     function applyEventToStations(ev) {
       const et = ev.event_type || "";
       const wid = ev.data?.worker_id || null;
       const nodeLabel = ev.node_id ? ` [${ev.node_id}]` : "";
+      const evKey = ev.event_id || `${et}:${ev.timestamp || ""}:${(ev.summary || "").slice(0, 40)}`;
       if (et === "ARCHITECT_STARTED") {
         stationStates.architect = { state: "working", text: "起草 DAG 决策方案" };
       } else if (et === "ARCHITECT_PLAN_CREATED" || et === "DAG_VALIDATED") {
         stationStates.architect = { state: "done", text: "方案已提审" };
         spawnPixelPacket("architect", "critic", "#60a5fa", false);
+        if (et === "ARCHITECT_PLAN_CREATED" && !seenChatEventIds.has(evKey)) {
+          seenChatEventIds.add(evKey);
+          const planText = ev.data?.summary || ev.summary || "";
+          if (planText) appendChatBubble("方案决策官 (Architect)", planText, "plan");
+        }
       } else if (et === "CRITIC_REVIEW_STARTED") {
         stationStates.critic = { state: "working", text: "红队查证 · 找漏洞" };
       } else if (et === "CRITIC_REVIEW_FINISHED") {
@@ -3448,6 +3477,12 @@
         if (hudEl) hudEl.textContent = "⚡ " + (ev.summary || `自动接力: ${fromId} → ${toId}`);
       } else if (et === "TESTER_STARTED") {
         stationStates[wid || "tester"] = { state: "working", text: `运行锁定测试${nodeLabel}` };
+      } else if (et === "TESTER_FINISHED") {
+        const passed = Boolean(ev.data?.reported_passed);
+        stationStates[wid || "tester"] = {
+          state: passed ? "done" : "alert",
+          text: passed ? `测试通过 ✓${nodeLabel}` : `发现失败${nodeLabel}`,
+        };
       } else if (et === "INTEGRATION_GATE_PASSED") {
         stationStates[wid || "tester"] = { state: "done", text: `门禁通过 ✓${nodeLabel}` };
         spawnPixelPacket(wid || "tester", "librarian", "#a78bfa", false);
@@ -3455,9 +3490,29 @@
         stationStates[wid || "tester"] = { state: "alert", text: `拦截/触发修复${nodeLabel}` };
         stationStates.critic = { state: "working", text: "介入仲裁诊断" };
         spawnPixelPacket(wid || "tester", "coder", "#ef4444", true);
+      } else if (et === "ROLLBACK_EXECUTED") {
+        const hudEl = document.getElementById("pixelHudSpeech");
+        if (hudEl) hudEl.textContent = "↩ " + (ev.summary || "已原子回滚至安全检查点");
       } else if (et === "LIBRARIAN_DISTILLED") {
         stationStates.librarian = { state: "done", text: "Wiki/RAG 已更新" };
+      } else if (et === "PIPELINE_ESCALATED" || et === "PIPELINE_ABORTED" || et === "PIPELINE_PAUSED") {
+        const label = et === "PIPELINE_ABORTED" ? "已中止" : (et === "PIPELINE_PAUSED" ? "已暂停" : "异常中断");
+        stopAllWorkingStations(label);
+        const targetRole = wid || ev.role || null;
+        if (targetRole) {
+          stationStates[targetRole] = { state: "alert", text: `${label}${nodeLabel}` };
+        }
+        const hudEl = document.getElementById("pixelHudSpeech");
+        if (hudEl) hudEl.textContent = `⚠ ${label}: ${(ev.summary || "").slice(0, 90)}`;
+        if (!seenChatEventIds.has(evKey)) {
+          seenChatEventIds.add(evKey);
+          const title = et === "PIPELINE_ABORTED"
+            ? "⏹ 任务已中止 (已原子回滚)"
+            : (et === "PIPELINE_PAUSED" ? "⏸ 任务已暂停" : "⚠ 流水线异常中断 · 已触发保护回滚");
+          appendChatBubble(title, ev.summary || "请查看右侧事件流，或点击顶部「🔄 重置工作台」重新开始。", "error");
+        }
       } else if (et === "PIPELINE_COMPLETED") {
+        stopAllWorkingStations("待命");
         stationStates.architect = { state: "done", text: "蓝图交付 ✓" };
         stationStates.critic = { state: "done", text: "红队验收 ✓" };
         (currentRoster?.stations || []).filter((s) => s.role === "coder").forEach((s) => {
@@ -3466,6 +3521,10 @@
         (currentRoster?.stations || []).filter((s) => s.role === "tester").forEach((s) => {
           stationStates[s.station_id] = { state: "done", text: "回归全绿 ✓" };
         });
+        if (!seenChatEventIds.has(evKey)) {
+          seenChatEventIds.add(evKey);
+          appendChatBubble("✅ 协作任务完成", ev.summary || "全部 DAG 节点已通过确定性门禁并落盘检查点。", "plan");
+        }
       }
       renderWorkstationFloor();
     }
@@ -4117,6 +4176,7 @@
       }
       if (demoTimer) { clearInterval(demoTimer); demoTimer = null; document.getElementById("demoSimBtn").classList.remove("active"); document.getElementById("demoSimBtn").textContent = "▶ 演示"; }
       stationStates = {};
+      seenChatEventIds.clear();
       renderWorkstationFloor();
 
       const resp = await fetch("/api/runs/start", {
@@ -4158,9 +4218,37 @@
       });
       fetchCockpitStatus();
     }
+    async function resetWorkspaceState() {
+      const resp = await fetch("/api/runs/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Operator reset workspace from Cockpit UI" }),
+      });
+      const data = resp.ok ? await resp.json() : null;
+      if (data && data.aborting) {
+        document.getElementById("composerHintLine").textContent = data.message || "已发送强制中止信号，等待当前调用退出...";
+      } else {
+        stationStates = {};
+        seenChatEventIds.clear();
+        document.getElementById("chatMessages").innerHTML = "";
+        document.getElementById("inlineApprovalSlot").innerHTML = "";
+        document.getElementById("inlineDagSlot").innerHTML = "";
+        document.getElementById("eventFeed").innerHTML = "";
+        document.getElementById("welcomeHero").style.display = "block";
+        const hudEl = document.getElementById("pixelHudSpeech");
+        if (hudEl) hudEl.textContent = "工作台已复位 · 所有工位待命";
+        if (activeWorkspace) {
+          document.getElementById("composerHintLine").textContent = `当前项目: ${activeWorkspace}`;
+        }
+        renderWorkstationFloor();
+      }
+      fetchCockpitStatus();
+    }
     document.getElementById("btnPause").addEventListener("click", () => sendSteering("pause"));
     document.getElementById("btnResume").addEventListener("click", () => sendSteering("resume"));
     document.getElementById("btnAbort").addEventListener("click", () => sendSteering("abort", "Operator aborted"));
+    document.getElementById("headerAbortBtn").addEventListener("click", () => sendSteering("abort", "Operator force aborted from header"));
+    document.getElementById("headerResetBtn").addEventListener("click", resetWorkspaceState);
 
     async function decidePlan(decision) {
       await fetch("/api/approvals/plan", {
@@ -4199,6 +4287,31 @@
       if (st && st.last_good_commit_sha) {
         ckptPill.style.display = "inline-flex";
         ckptPill.textContent = "SHA " + st.last_good_commit_sha.slice(0, 8);
+      } else {
+        ckptPill.style.display = "none";
+      }
+
+      // Always-accessible header Abort / Reset controls
+      const hdrAbort = document.getElementById("headerAbortBtn");
+      const hdrReset = document.getElementById("headerResetBtn");
+      if (hdrAbort) hdrAbort.style.display = data.running ? "inline-flex" : "none";
+      if (hdrReset) {
+        const hasSessionState = Boolean(data.active_run_id || data.last_error || st);
+        hdrReset.style.display = (!data.running && hasSessionState) ? "inline-flex" : "none";
+      }
+
+      // Never leave pixel desks spinning in "working" after run has stopped/errored
+      if (!data.running && !demoTimer) {
+        const hasWorking = Object.values(stationStates).some((v) => v && v.state === "working");
+        if (hasWorking) {
+          stopAllWorkingStations(statusText === "completed" ? "待命" : "已停止");
+          renderWorkstationFloor();
+        }
+      }
+
+      if (!data.running && (data.last_error || (st && st.status === "escalated" && st.escalation_summary))) {
+        const errHint = data.last_error || st.escalation_summary;
+        document.getElementById("composerHintLine").textContent = "⚠ 上次运行异常中断: " + String(errHint).slice(0, 140);
       }
 
       // Composer running vs idle mode

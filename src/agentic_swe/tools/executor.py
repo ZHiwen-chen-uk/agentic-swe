@@ -45,7 +45,11 @@ from agentic_swe.tools.schemas import (
     ToolResult,
     get_tool_definitions_for_policy,
 )
-from agentic_swe.tools.scrubber import build_safe_shell_env, scrub_secrets
+from agentic_swe.tools.scrubber import (
+    build_safe_shell_env,
+    scrub_secrets,
+    win_subprocess_kwargs,
+)
 
 _SKIP_DIRS = {
     ".git",
@@ -640,6 +644,7 @@ class LocalExecutor(BaseExecutor):
                     errors="replace",
                     timeout=20,
                     check=False,
+                    **win_subprocess_kwargs(),
                 )
                 if proc.returncode not in (0, 1):
                     return ToolResult(
@@ -942,7 +947,7 @@ class LocalExecutor(BaseExecutor):
             "shell": True,
         }
         if os.name == "nt":
-            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            popen_kwargs.update(win_subprocess_kwargs(subprocess.CREATE_NEW_PROCESS_GROUP))
         else:
             popen_kwargs["start_new_session"] = True
 
@@ -1007,6 +1012,7 @@ class LocalExecutor(BaseExecutor):
             errors="replace",
             timeout=timeout_sec,
             check=False,
+            **win_subprocess_kwargs(),
         )
 
     def git_audit_changed_files(self, *, enforce_restore_forbidden: bool = True) -> ToolResult:

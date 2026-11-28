@@ -10,7 +10,7 @@ from typing import Any, Literal, TypeVar
 from pydantic import BaseModel, Field, ValidationError
 
 from agentic_swe.core.cost_tracker import BudgetExceededError
-from agentic_swe.core.llm_router import LLMMessage, LLMRequest, LLMRouter
+from agentic_swe.core.llm_router import LLMMessage, LLMRequest, LLMRouter, LLMRouterError
 from agentic_swe.core.steering import SteeringSignal
 from agentic_swe.tools.executor import BaseExecutor
 
@@ -21,6 +21,8 @@ AgentStatus = Literal[
     "max_steps_exceeded",
     "budget_exceeded",
     "validation_failed",
+    "llm_error",
+    "self_exited",
     "paused",
     "aborted",
 ]
@@ -94,6 +96,7 @@ class BaseAgent:
         compact_char_threshold: int = 800,
         audit_after_shell: bool = True,
         model_override: str | None = None,
+        max_consecutive_tool_error_steps: int = 4,
     ) -> None:
         self.role = role
         self.system_prompt = system_prompt
@@ -105,6 +108,7 @@ class BaseAgent:
         self.compact_char_threshold = compact_char_threshold
         self.audit_after_shell = audit_after_shell
         self.model_override = model_override
+        self.max_consecutive_tool_error_steps = max(2, max_consecutive_tool_error_steps)
 
     def _compact_dynamic_tail(self, tail: list[LLMMessage]) -> tuple[list[LLMMessage], int]:
         """Fold older verbose tool outputs while keeping recent tool turns verbatim."""
@@ -171,45 +175,56 @@ class BaseAgent:
         tool_calls_count = 0
         total_compacted = 0
         validation_attempts = 0
+        consecutive_failed_tool_steps = 0
+        last_failed_step_sig: str | None = None
+        same_failed_step_streak = 0
         reasoning_trace: list[str] = []
         tool_traces: list[ToolTrace] = []
+
+        def _poll_steering(step_num: int, completed_steps: int) -> AgentRunResult[T] | None:
+            if steering_callback is None:
+                return None
+            signal = steering_callback(step_num)
+            if signal is None:
+                return None
+            if signal.action == "abort":
+                return AgentRunResult(
+                    status="aborted",
+                    role=self.role,
+                    steps=completed_steps,
+                    tool_calls_count=tool_calls_count,
+                    compacted_count=total_compacted,
+                    reasoning_trace=reasoning_trace,
+                    tool_traces=tool_traces,
+                    error=signal.hint or "Aborted by steering control.",
+                )
+            if signal.action == "pause":
+                return AgentRunResult(
+                    status="paused",
+                    role=self.role,
+                    steps=completed_steps,
+                    tool_calls_count=tool_calls_count,
+                    compacted_count=total_compacted,
+                    reasoning_trace=reasoning_trace,
+                    tool_traces=tool_traces,
+                    error=signal.hint or "Paused by steering control.",
+                )
+            if signal.action == "inject_hint" and signal.hint:
+                dynamic_tail.append(
+                    LLMMessage(
+                        role="user",
+                        content=f"[HUMAN STEERING HINT]: {signal.hint}",
+                    )
+                )
+            return None
 
         while steps < self.max_steps:
             steps += 1
 
             # Check real-time steering control channel before issuing an LLM call
-            if steering_callback is not None:
-                signal = steering_callback(steps)
-                if signal is not None:
-                    if signal.action == "abort":
-                        return AgentRunResult(
-                            status="aborted",
-                            role=self.role,
-                            steps=steps - 1,
-                            tool_calls_count=tool_calls_count,
-                            compacted_count=total_compacted,
-                            reasoning_trace=reasoning_trace,
-                            tool_traces=tool_traces,
-                            error=signal.hint or "Aborted by steering control.",
-                        )
-                    if signal.action == "pause":
-                        return AgentRunResult(
-                            status="paused",
-                            role=self.role,
-                            steps=steps - 1,
-                            tool_calls_count=tool_calls_count,
-                            compacted_count=total_compacted,
-                            reasoning_trace=reasoning_trace,
-                            tool_traces=tool_traces,
-                            error=signal.hint or "Paused by steering control.",
-                        )
-                    if signal.action == "inject_hint" and signal.hint:
-                        dynamic_tail.append(
-                            LLMMessage(
-                                role="user",
-                                content=f"[HUMAN STEERING HINT]: {signal.hint}",
-                            )
-                        )
+            steered = _poll_steering(steps, steps - 1)
+            if steered is not None:
+                return steered
 
             effective_tail, newly_compacted = self._compact_dynamic_tail(dynamic_tail)
             total_compacted += newly_compacted
@@ -239,9 +254,25 @@ class BaseAgent:
                     tool_traces=tool_traces,
                     error=str(exc),
                 )
+            except LLMRouterError as exc:
+                return AgentRunResult(
+                    status="llm_error",
+                    role=self.role,
+                    steps=steps,
+                    tool_calls_count=tool_calls_count,
+                    compacted_count=total_compacted,
+                    reasoning_trace=reasoning_trace,
+                    tool_traces=tool_traces,
+                    error=str(exc),
+                )
 
             if resp.reasoning:
                 reasoning_trace.append(resp.reasoning)
+
+            # Re-check steering immediately after LLM return so manual Abort halts before tool execution
+            steered_post_llm = _poll_steering(steps, steps)
+            if steered_post_llm is not None:
+                return steered_post_llm
 
             # Branch A: Assistant requested one or more tool calls
             if resp.tool_calls:
@@ -253,11 +284,25 @@ class BaseAgent:
                     )
                 )
                 ran_shell = False
+                step_any_ok = False
+                step_last_err = ""
+                step_call_sigs: list[str] = []
                 for tc in resp.tool_calls:
+                    steered_mid_step = _poll_steering(steps, steps)
+                    if steered_mid_step is not None:
+                        return steered_mid_step
+
                     tool_calls_count += 1
                     result = self.executor.dispatch(tc.name, tc.arguments)
                     if tc.name == "run_shell":
                         ran_shell = True
+                    if result.ok:
+                        step_any_ok = True
+                    else:
+                        step_last_err = result.error or f"tool '{tc.name}' failed"
+                        step_call_sigs.append(
+                            f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
+                        )
 
                     tool_traces.append(
                         ToolTrace(
@@ -294,6 +339,39 @@ class BaseAgent:
                             tool_name=tc.name,
                         )
                     )
+
+                # Harness self-exit guard: break out cleanly on consecutive failed tool loops
+                if step_any_ok:
+                    consecutive_failed_tool_steps = 0
+                    last_failed_step_sig = None
+                    same_failed_step_streak = 0
+                else:
+                    consecutive_failed_tool_steps += 1
+                    sig = "|".join(step_call_sigs)
+                    if sig and sig == last_failed_step_sig:
+                        same_failed_step_streak += 1
+                    else:
+                        last_failed_step_sig = sig
+                        same_failed_step_streak = 1
+
+                    if (
+                        same_failed_step_streak >= 3
+                        or consecutive_failed_tool_steps >= self.max_consecutive_tool_error_steps
+                    ):
+                        return AgentRunResult(
+                            status="self_exited",
+                            role=self.role,
+                            steps=steps,
+                            tool_calls_count=tool_calls_count,
+                            compacted_count=total_compacted,
+                            reasoning_trace=reasoning_trace,
+                            tool_traces=tool_traces,
+                            error=(
+                                f"Agent '{self.role}' self-exited after "
+                                f"{consecutive_failed_tool_steps} consecutive failed tool step(s) "
+                                f"(identical_streak={same_failed_step_streak}): {step_last_err}"
+                            ),
+                        )
                 continue
 
             # Branch B: Final text response (optionally validated against Pydantic output_model)

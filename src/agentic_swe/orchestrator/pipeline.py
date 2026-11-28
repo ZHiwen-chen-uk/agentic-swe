@@ -50,7 +50,7 @@ from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfi
 from agentic_swe.orchestrator.validators import validate_task_dag
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy
-from agentic_swe.tools.scrubber import build_safe_shell_env
+from agentic_swe.tools.scrubber import build_safe_shell_env, win_subprocess_kwargs
 
 PlanApprovalCallback = Callable[[ProjectState], ApprovalDecision]
 AmendmentApprovalCallback = Callable[[ContractAmendmentRequest, ProjectState], ApprovalDecision]
@@ -164,6 +164,7 @@ class SerialPipeline:
             errors="replace",
             timeout=30,
             check=False,
+            **win_subprocess_kwargs(),
         )
 
     def _make_admin_executor(self, tool_log_dir: Path) -> LocalExecutor:
@@ -558,7 +559,7 @@ class SerialPipeline:
                 steering_callback=self.steering_callback,
             )
 
-            if res.status in ("paused", "aborted", "budget_exceeded"):
+            if res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
                 terminal: PipelineStatus = (
                     "paused"
                     if res.status == "paused"
@@ -1114,7 +1115,12 @@ class SerialPipeline:
                     data=coder_audit.metadata,
                 )
 
-            if coder_res is not None and coder_res.status in ("budget_exceeded", "paused", "aborted"):
+            if coder_res is not None and coder_res.status in (
+                "budget_exceeded",
+                "paused",
+                "aborted",
+                "llm_error",
+            ):
                 return (
                     self._abort_or_escalate_node(
                         state=state,
@@ -1366,7 +1372,7 @@ class SerialPipeline:
                     data=tester_audit.metadata,
                 )
 
-            if tester_res.status in ("budget_exceeded", "paused", "aborted"):
+            if tester_res.status in ("budget_exceeded", "paused", "aborted", "llm_error"):
                 return (
                     self._abort_or_escalate_node(
                         state=state,

@@ -54,6 +54,7 @@ class ToolCall(BaseModel):
     id: str = Field(default_factory=lambda: f"call_{uuid.uuid4().hex[:12]}")
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
+    thought_signature: str | None = None
 
 
 class ToolDefinition(BaseModel):
@@ -449,6 +450,126 @@ class AnthropicAdapter(BaseLLMAdapter):
         )
 
 
+_GEMINI_SYNTHETIC_THOUGHT_SIG = "skip_thought_signature_validator"
+
+_GEMINI_ALLOWED_SCHEMA_KEYS = {
+    "type",
+    "format",
+    "description",
+    "nullable",
+    "enum",
+    "maxItems",
+    "minItems",
+    "minimum",
+    "maximum",
+    "properties",
+    "required",
+    "items",
+}
+
+
+def _sanitize_gemini_schema(
+    schema: dict[str, Any],
+    root_defs: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Convert Pydantic v2 JSON Schema 2020-12 into Gemini REST API OpenAPI 3.0 subset.
+
+    Handles nullable `anyOf`/`oneOf` unions (e.g. `float | None`), resolves local `$ref`,
+    and strips unsupported fields such as `exclusiveMinimum`, `exclusiveMaximum`,
+    `additionalProperties`, `default`, `title`, and `$defs`.
+    """
+    if not isinstance(schema, dict):
+        return {"type": "string"}
+
+    defs = root_defs
+    if defs is None:
+        raw_defs = schema.get("$defs") or schema.get("definitions")
+        defs = raw_defs if isinstance(raw_defs, dict) else {}
+
+    if "$ref" in schema and isinstance(schema["$ref"], str):
+        ref_name = schema["$ref"].rsplit("/", 1)[-1]
+        target = defs.get(ref_name)
+        if isinstance(target, dict):
+            merged = dict(target)
+            if "description" in schema and "description" not in merged:
+                merged["description"] = schema["description"]
+            return _sanitize_gemini_schema(merged, defs)
+
+    # Unwrap Pydantic v2 nullable / union schemas (`anyOf` / `oneOf`)
+    for union_key in ("anyOf", "oneOf"):
+        variants = schema.get(union_key)
+        if isinstance(variants, list) and variants:
+            non_null: list[dict[str, Any]] = []
+            has_null = False
+            for variant in variants:
+                if isinstance(variant, dict) and variant.get("type") == "null":
+                    has_null = True
+                elif isinstance(variant, dict):
+                    non_null.append(variant)
+            chosen = dict(non_null[0]) if non_null else {"type": "string"}
+            if "description" in schema and "description" not in chosen:
+                chosen["description"] = schema["description"]
+            cleaned = _sanitize_gemini_schema(chosen, defs)
+            if has_null:
+                cleaned["nullable"] = True
+            return cleaned
+
+    out: dict[str, Any] = {}
+    desc_notes: list[str] = []
+
+    raw_type = schema.get("type")
+    if isinstance(raw_type, list):
+        non_null_types = [t for t in raw_type if t != "null"]
+        if non_null_types:
+            out["type"] = str(non_null_types[0])
+        if "null" in raw_type:
+            out["nullable"] = True
+    elif isinstance(raw_type, str) and raw_type != "null":
+        out["type"] = raw_type
+
+    if "exclusiveMinimum" in schema:
+        desc_notes.append(f"> {schema['exclusiveMinimum']}")
+    if "exclusiveMaximum" in schema:
+        desc_notes.append(f"< {schema['exclusiveMaximum']}")
+
+    for key in _GEMINI_ALLOWED_SCHEMA_KEYS:
+        if key in ("type", "properties", "required", "items") or key not in schema:
+            continue
+        val = schema[key]
+        if val is not None:
+            out[key] = val
+
+    if desc_notes:
+        base_desc = str(out.get("description") or "").strip()
+        constraint = f"({', '.join(desc_notes)})"
+        out["description"] = f"{base_desc} {constraint}".strip() if base_desc else constraint
+
+    raw_props = schema.get("properties")
+    if isinstance(raw_props, dict):
+        sanitized_props: dict[str, Any] = {}
+        for prop_name, prop_schema in raw_props.items():
+            sanitized_props[str(prop_name)] = _sanitize_gemini_schema(prop_schema, defs)
+        out["properties"] = sanitized_props
+        if "type" not in out:
+            out["type"] = "object"
+        raw_req = schema.get("required")
+        if isinstance(raw_req, list):
+            req_filtered = [str(r) for r in raw_req if str(r) in sanitized_props]
+            if req_filtered:
+                out["required"] = req_filtered
+
+    raw_items = schema.get("items")
+    if isinstance(raw_items, dict):
+        out["items"] = _sanitize_gemini_schema(raw_items, defs)
+        if "type" not in out:
+            out["type"] = "array"
+
+    if "type" not in out:
+        out["type"] = "object" if "properties" in out else "string"
+
+    return out
+
+
 class GeminiAdapter(BaseLLMAdapter):
     """Adapter for Google Gemini generateContent REST API."""
 
@@ -511,8 +632,16 @@ class GeminiAdapter(BaseLLMAdapter):
                 parts: list[dict[str, Any]] = []
                 if msg.content:
                     parts.append({"text": msg.content})
-                for tc in msg.tool_calls:
-                    parts.append({"functionCall": {"name": tc.name, "args": tc.arguments}})
+                has_real_sig = any(tc.thought_signature for tc in msg.tool_calls)
+                for idx, tc in enumerate(msg.tool_calls):
+                    fc_part: dict[str, Any] = {
+                        "functionCall": {"name": tc.name, "args": tc.arguments}
+                    }
+                    if tc.thought_signature:
+                        fc_part["thoughtSignature"] = tc.thought_signature
+                    elif not has_real_sig and idx == 0:
+                        fc_part["thoughtSignature"] = _GEMINI_SYNTHETIC_THOUGHT_SIG
+                    parts.append(fc_part)
                 contents.append({"role": "model", "parts": parts or [{"text": ""}]})
             else:
                 contents.append({"role": "user", "parts": [{"text": msg.content}]})
@@ -536,7 +665,7 @@ class GeminiAdapter(BaseLLMAdapter):
                         {
                             "name": t.name,
                             "description": t.description,
-                            "parameters": t.parameters,
+                            "parameters": _sanitize_gemini_schema(t.parameters),
                         }
                         for t in request.tools
                     ]
@@ -558,10 +687,12 @@ class GeminiAdapter(BaseLLMAdapter):
         for part in parts:
             if "functionCall" in part:
                 fc = part["functionCall"]
+                sig = part.get("thoughtSignature") or part.get("thought_signature")
                 tool_calls.append(
                     ToolCall(
                         name=fc["name"],
                         arguments=_safe_json_loads(fc.get("args")),
+                        thought_signature=str(sig) if sig else None,
                     )
                 )
             elif "text" in part:
@@ -632,8 +763,22 @@ class LLMRouter:
             self.cost_tracker.check_budget()
 
         if model_override:
-            chain = [self.registry.get_model(model_override)]
-            default_temp = self.registry.defaults.temperature
+            override_model = self.registry.get_model(model_override)
+            if role in self.registry.roles:
+                role_chain = self.registry.get_role_chain(role)
+                chain = [
+                    override_model,
+                    *[m for m in role_chain if m.alias != override_model.alias],
+                ]
+                route = self.registry.roles[role]
+                default_temp = (
+                    route.temperature
+                    if route.temperature is not None
+                    else self.registry.defaults.temperature
+                )
+            else:
+                chain = [override_model]
+                default_temp = self.registry.defaults.temperature
         else:
             chain = self.registry.get_role_chain(role)
             route = self.registry.roles[role]

@@ -318,6 +318,7 @@ class DashboardApp:
 
             if self.runtime is None and path in (
                 "/api/runs/start",
+                "/api/runs/reset",
                 "/api/steering",
                 "/api/approvals/plan",
                 "/api/approvals/amendment",
@@ -451,6 +452,11 @@ class DashboardApp:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 except RuntimeError as exc:
                     return self._json_resp(HTTPStatus.CONFLICT, {"error": str(exc)})
+
+            if path == "/api/runs/reset" and self.runtime is not None:
+                reason = str(raw_data.get("reason") or "Reset from Cockpit UI.").strip()
+                res = self.runtime.reset_workspace_state(reason=reason)
+                return self._json_resp(HTTPStatus.OK, res)
 
             if path == "/api/steering" and self.runtime is not None:
                 try:

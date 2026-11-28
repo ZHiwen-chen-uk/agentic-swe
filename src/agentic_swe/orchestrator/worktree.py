@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from agentic_swe.tools.scrubber import build_safe_shell_env
+from agentic_swe.tools.scrubber import build_safe_shell_env, win_subprocess_kwargs
 
 
 def _safe_slug(raw: str) -> str:
@@ -61,6 +61,7 @@ class WorktreeManager:
             errors="replace",
             timeout=timeout_sec,
             check=False,
+            **win_subprocess_kwargs(),
         )
 
     def create_worktree(

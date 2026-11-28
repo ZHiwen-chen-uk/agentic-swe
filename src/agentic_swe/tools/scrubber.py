@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Anthropic keys
@@ -148,3 +150,11 @@ def build_safe_shell_env(
             env[k] = v
 
     return env
+
+
+def win_subprocess_kwargs(extra_flags: int = 0) -> dict[str, Any]:
+    """Return Windows creationflags that suppress flashing console windows under pythonw."""
+    if os.name != "nt":
+        return {}
+    no_window = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    return {"creationflags": no_window | extra_flags}

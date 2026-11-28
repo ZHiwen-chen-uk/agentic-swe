@@ -9,7 +9,11 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from agentic_swe.tools.scrubber import build_safe_shell_env, scrub_secrets
+from agentic_swe.tools.scrubber import (
+    build_safe_shell_env,
+    scrub_secrets,
+    win_subprocess_kwargs,
+)
 
 
 class BootstrapResult(BaseModel):
@@ -74,6 +78,7 @@ class EnvironmentBootstrapper:
                 errors="replace",
                 timeout=timeout_sec,
                 check=False,
+                **win_subprocess_kwargs(),
             )
             if proc.returncode != 0:
                 return BootstrapResult(
@@ -117,6 +122,7 @@ class EnvironmentBootstrapper:
                     errors="replace",
                     timeout=timeout_sec,
                     check=False,
+                    **win_subprocess_kwargs(),
                 )
                 combined = scrub_secrets((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
                 if proc.returncode != 0:
