@@ -40,6 +40,7 @@ from agentic_swe.core.steering import BudgetDecision, SteeringController, Steeri
 from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.dashboard.server import DashboardApp
 from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfig
+from agentic_swe.orchestrator.parallel_pipeline import ParallelDAGPipeline, ParallelPipelineConfig
 from agentic_swe.orchestrator.pipeline import PipelineConfig, SerialPipeline
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy, get_tool_definitions_for_policy
@@ -972,5 +973,240 @@ def test_cockpit_budget_apis_mid_run_pause_dialog_and_ui_tokens(tmp_path: Path) 
         "0 / 20",
     ):
         assert token in html
+
+
+def test_base_agent_final_step_schema_repair_and_unstructured_nudge(tmp_path: Path) -> None:
+    from pydantic import BaseModel as _BaseModel
+
+    class _StrictPlan(_BaseModel):
+        summary: str
+        node_count: int
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    ex = LocalExecutor(tmp_path, policy=ExecutorPolicy.for_role("architect"))
+    registry = ModelsRegistry(
+        models={
+            "m1": ModelConfig(
+                alias="m1", provider="gemini", model_id="m1", api_key_env="GEMINI_API_KEY"
+            )
+        },
+        roles={"architect": RoleRouteConfig(primary="m1", max_tokens=16384)},
+    )
+
+    # 1. Step 3/3 emits schema-invalid JSON -> BaseAgent MUST allow tool-free repair step 4 instead of max_steps_exceeded!
+    seen_reqs: list[LLMRequest] = []
+    resps = [
+        LLMResponse(tool_calls=[ToolCall(name="list_dir", arguments={})]),
+        LLMResponse(tool_calls=[ToolCall(name="list_dir", arguments={})]),
+        LLMResponse(content='{"summary": "missing node_count"}'),
+        LLMResponse(content='{"summary": "fixed on repair step", "node_count": 2}'),
+    ]
+
+    class _RepairAdapter(BaseLLMAdapter):
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            seen_reqs.append(request.model_copy(deep=True))
+            return resps.pop(0)
+
+    router = LLMRouter(registry=registry, adapters={"gemini": _RepairAdapter()})
+    res = BaseAgent(role="architect", system_prompt="sys", router=router, executor=ex, max_steps=3).run(
+        "plan", output_model=_StrictPlan, max_validation_retries=2
+    )
+    assert res.status == "completed", res.error
+    assert res.parsed is not None and res.parsed.node_count == 2
+    assert len(seen_reqs) == 4
+    assert seen_reqs[2].tools == []
+    assert seen_reqs[3].tools == []
+    assert "[SCHEMA VALIDATION ERROR]" in seen_reqs[3].messages[-1].content
+
+    # 2. Exhausted repair retries at max_steps surfaces real validation_failed (never swallows under max_steps_exceeded)
+    bad_resps = [
+        LLMResponse(tool_calls=[ToolCall(name="list_dir", arguments={})]),
+        LLMResponse(tool_calls=[ToolCall(name="list_dir", arguments={})]),
+        LLMResponse(content='{"summary": "bad1"}'),
+        LLMResponse(content='{"summary": "bad2"}'),
+    ]
+
+    class _AlwaysBadAdapter(BaseLLMAdapter):
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            return bad_resps.pop(0)
+
+    res_bad = BaseAgent(
+        role="architect",
+        system_prompt="sys",
+        router=LLMRouter(registry=registry, adapters={"gemini": _AlwaysBadAdapter()}),
+        executor=ex,
+        max_steps=3,
+    ).run("plan", output_model=_StrictPlan, max_validation_retries=1)
+    assert res_bad.status == "validation_failed"
+    assert "node_count" in (res_bad.error or "")
+
+    # 3. Unstructured audit (output_model=None) also gets tool-free finalization nudge on last step!
+    audit_reqs: list[LLMRequest] = []
+    audit_resps = [
+        LLMResponse(tool_calls=[ToolCall(name="list_dir", arguments={})]),
+        LLMResponse(tool_calls=[ToolCall(name="list_dir", arguments={})]),
+        LLMResponse(content="### 最终只读自检报告\n完成。"),
+    ]
+
+    class _AuditNudgeAdapter(BaseLLMAdapter):
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            audit_reqs.append(request.model_copy(deep=True))
+            return audit_resps.pop(0)
+
+    res_audit = BaseAgent(
+        role="architect",
+        system_prompt="sys",
+        router=LLMRouter(registry=registry, adapters={"gemini": _AuditNudgeAdapter()}),
+        executor=ex,
+        max_steps=3,
+    ).run("audit", output_model=None)
+    assert res_audit.status == "completed"
+    assert audit_reqs[2].tools == []
+    assert "[FINAL STEP BUDGET REACHED" in audit_reqs[2].messages[-1].content
+
+
+def test_dual_perspective_read_only_audit_with_critic_and_swap_api(tmp_path: Path) -> None:
+    repo = tmp_path / "dual_audit_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "core.py").write_text("VALUE = 42\n", encoding="utf-8")
+
+    models_yaml = Path(__file__).resolve().parents[1] / "models.yaml"
+    cfg = AppConfig.load(project_root=tmp_path, models_yaml=models_yaml)
+    # Use isolated copy of models.yaml so swap persist test never mutates repo models.yaml
+    isolated_yaml = tmp_path / "models.yaml"
+    isolated_yaml.write_text(models_yaml.read_text(encoding="utf-8"), encoding="utf-8")
+    cfg.models_yaml_path = isolated_yaml
+
+    class _DualAuditAdapter(BaseLLMAdapter):
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            if model.alias == cfg.registry.roles["critic"].primary:
+                return LLMResponse(
+                    content="### 反方核查与优化意见\n- [Major] 建议补充边界单测\n- [Minor] 优化日志格式",
+                    reasoning="Verified src/core.py and challenged architect assumptions.",
+                )
+            return LLMResponse(
+                content="### 决策层架构自检\n- 核心结构清晰，建议提升容错率",
+                reasoning="Reviewed src/core.py architecture.",
+            )
+
+    adapter = _DualAuditAdapter()
+    router = LLMRouter(
+        registry=cfg.registry,
+        adapters={
+            "anthropic": adapter,
+            "openai": adapter,
+            "gemini": adapter,
+            "openai_compatible": adapter,
+        },
+    )
+    run_dir = tmp_path / "dual_run"
+    bus = EventBus(run_id="r_dual_audit", events_path=run_dir / "events.jsonl")
+    billing = BillingService.from_app_config(cfg)
+    runtime = CockpitRuntime(app_config=cfg, billing_service=billing)
+    bus.subscribe(runtime._on_event)
+
+    pipe = ParallelDAGPipeline(
+        workspace_root=repo,
+        router=router,
+        config=ParallelPipelineConfig(read_only_audit=True, enable_critic_review=True),
+        run_dir=run_dir,
+        event_bus=bus,
+    )
+    res = pipe.run("自我检查并由反方给出优化意见", run_id="r_dual_audit")
+    assert res.status == "completed", res.message
+    assert "决策层架构自检" in res.state.plan_summary
+    assert "反方核查与优化意见" in res.state.plan_summary
+    assert len(res.state.debate_history) == 1
+
+    ev_types = [e.event_type for e in bus.events]
+    assert "ARCHITECT_PLAN_CREATED" in ev_types
+    assert "CRITIC_REVIEW_STARTED" in ev_types
+    assert "CRITIC_REVIEW_FINISHED" in ev_types
+    assert "PIPELINE_COMPLETED" in ev_types
+
+    traces = runtime.cockpit_status()["agent_traces"]
+    assert "architect" in traces and "critic" in traces
+    assert "反方核查与优化意见" in traces["critic"]["output_summary"]
+
+    # Test one-click Architect <-> Critic swap API (and persistence to isolated YAML)
+    app = DashboardApp(billing, runtime=runtime)
+    arch_before = cfg.registry.roles["architect"].primary
+    crit_before = cfg.registry.roles["critic"].primary
+    arch_temp_before = cfg.registry.roles["architect"].temperature
+    crit_temp_before = cfg.registry.roles["critic"].temperature
+    assert arch_before != crit_before
+
+    sw1 = app.handle(
+        "POST",
+        "/api/cockpit/roster/swap",
+        json.dumps({"role_a": "architect", "role_b": "critic", "persist": True}).encode("utf-8"),
+    )
+    assert sw1.status == 200
+    d1 = sw1.json()
+    assert d1["ok"] is True
+    assert d1["swapped"] == {"architect": crit_before, "critic": arch_before}
+    assert cfg.registry.roles["architect"].primary == crit_before
+    assert cfg.registry.roles["critic"].primary == arch_before
+    # Each role preserves its own temperature setting
+    assert cfg.registry.roles["architect"].temperature == arch_temp_before
+    assert cfg.registry.roles["critic"].temperature == crit_temp_before
+
+    # Swapping a second time restores original assignment cleanly
+    sw2 = app.handle(
+        "POST",
+        "/api/cockpit/roster/swap",
+        json.dumps({"role_a": "architect", "role_b": "critic", "persist": True}).encode("utf-8"),
+    )
+    assert sw2.status == 200
+    assert cfg.registry.roles["architect"].primary == arch_before
+    assert cfg.registry.roles["critic"].primary == crit_before
+
+    # Verify UI contains the Executive Swap button & handler
+    html = app.handle("GET", "/").text
+    for token in (
+        'id="swapExecRolesBtn"',
+        "swapExecutiveRoles",
+        "/api/cockpit/roster/swap",
+        "card-exec-swap-btn",
+    ):
+        assert token in html
+
+
+def test_isolated_budget_dialog_subprocess_smoke() -> None:
+    import sys
+
+    py_exe = resolve_console_python(sys.executable)
+    payload = json.dumps(
+        {
+            "spent_usd": 1.80,
+            "budget_usd": 2.0,
+            "pct_used": 90.0,
+            "stage_summary": "方案规划阶段 · Step 14/15",
+            "by_role_usd": {"architect": 1.32, "critic": 0.48},
+        },
+        ensure_ascii=False,
+    )
+    create_no_window = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)) if os.name == "nt" else 0
+    proc = subprocess.run(
+        [py_exe, "-m", "agentic_swe.dashboard.budget_dialog", "--auto-close-ms", "120"],
+        input=payload,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+        creationflags=create_no_window,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
 
 

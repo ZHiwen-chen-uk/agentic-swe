@@ -138,6 +138,12 @@ class BatchAssignRolesRequest(BaseModel):
     persist: bool = False
 
 
+class SwapRolesRequest(BaseModel):
+    role_a: str = "architect"
+    role_b: str = "critic"
+    persist: bool = True
+
+
 class WorkspacePickRequest(BaseModel):
     initial_dir: str | None = None
 
@@ -444,6 +450,16 @@ class DashboardApp:
                     req = BatchAssignRolesRequest.model_validate(raw_data)
                     res = self.runtime.assign_roles_batch(
                         assignments=req.assignments, persist=req.persist
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/cockpit/roster/swap" and self.runtime is not None:
+                try:
+                    req = SwapRolesRequest.model_validate(raw_data)
+                    res = self.runtime.swap_role_models(
+                        role_a=req.role_a, role_b=req.role_b, persist=req.persist
                     )
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:

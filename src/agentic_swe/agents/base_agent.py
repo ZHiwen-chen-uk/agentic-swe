@@ -184,6 +184,8 @@ class BaseAgent:
         tool_calls_count = 0
         total_compacted = 0
         validation_attempts = 0
+        in_validation_repair = False
+        last_validation_error: str | None = None
         consecutive_failed_tool_steps = 0
         last_failed_step_sig: str | None = None
         same_failed_step_streak = 0
@@ -228,7 +230,9 @@ class BaseAgent:
                 )
             return None
 
-        while steps < self.max_steps:
+        while steps < self.max_steps or (
+            in_validation_repair and validation_attempts <= max_validation_retries
+        ):
             steps += 1
 
             # Check real-time steering control channel before issuing an LLM call
@@ -240,26 +244,28 @@ class BaseAgent:
             total_compacted += newly_compacted
             messages = [static_prefix, task_snapshot, *effective_tail]
 
-            # Finalization nudge: on the last allowed step of a structured-output turn (max_steps >= 3),
-            # disable further tool calls so Critic/Tester/Architect emit their JSON verdict cleanly.
+            # Finalization nudge: on the last allowed exploration step (max_steps >= 3),
+            # disable further tool calls so Architect/Critic/Tester deliver their final output cleanly.
             is_final_nudge = (
-                output_model is not None
-                and self.max_steps >= 3
-                and steps == self.max_steps
+                self.max_steps >= 3
+                and steps >= self.max_steps
                 and bool(tools)
+                and not in_validation_repair
             )
-            step_tools = [] if is_final_nudge else tools
+            step_tools = [] if (is_final_nudge or in_validation_repair) else tools
             if is_final_nudge:
-                messages.append(
-                    LLMMessage(
-                        role="user",
-                        content=(
-                            f"[FINAL STEP BUDGET REACHED ({steps}/{self.max_steps})] "
-                            "Do NOT call any more tools. Using the evidence you already gathered, "
-                            f"return ONLY a complete, valid JSON object matching '{output_model.__name__}'."
-                        ),
+                nudge_text = (
+                    f"[FINAL STEP BUDGET REACHED ({steps}/{self.max_steps})] "
+                    "Do NOT call any more tools. Using the evidence you already gathered, "
+                    f"return ONLY a complete, valid JSON object matching '{output_model.__name__}'."
+                    if output_model is not None
+                    else (
+                        f"[FINAL STEP BUDGET REACHED ({steps}/{self.max_steps})] "
+                        "Do NOT call any more tools. Using the evidence you already gathered, "
+                        "write your complete, well-structured final response directly."
                     )
                 )
+                messages.append(LLMMessage(role="user", content=nudge_text))
 
             req_kwargs: dict[str, Any] = {
                 "messages": messages,
@@ -342,6 +348,7 @@ class BaseAgent:
 
             # Branch A: Assistant requested one or more tool calls
             if resp.tool_calls:
+                in_validation_repair = False
                 dynamic_tail.append(
                     LLMMessage(
                         role="assistant",
@@ -452,6 +459,7 @@ class BaseAgent:
                     and validation_attempts < max_validation_retries
                 ):
                     validation_attempts += 1
+                    in_validation_repair = True
                     dynamic_max_tokens = min(
                         32_768, max(dynamic_max_tokens or 16_384, 8_192) * 2
                     )
@@ -493,6 +501,7 @@ class BaseAgent:
                     tool_traces=tool_traces,
                 )
             except (ValidationError, json.JSONDecodeError) as exc:
+                last_validation_error = str(exc)
                 validation_attempts += 1
                 if validation_attempts > max_validation_retries:
                     return AgentRunResult(
@@ -506,6 +515,7 @@ class BaseAgent:
                         tool_traces=tool_traces,
                         error=f"Structured output validation failed after {validation_attempts} attempts: {exc}",
                     )
+                in_validation_repair = True
                 if resp.content:
                     dynamic_tail.append(LLMMessage(role="assistant", content=resp.content))
                 if truncated_stop:
@@ -527,6 +537,18 @@ class BaseAgent:
                     )
                 dynamic_tail.append(LLMMessage(role="user", content=retry_msg))
                 continue
+
+        if last_validation_error is not None:
+            return AgentRunResult(
+                status="validation_failed",
+                role=self.role,
+                steps=steps,
+                tool_calls_count=tool_calls_count,
+                compacted_count=total_compacted,
+                reasoning_trace=reasoning_trace,
+                tool_traces=tool_traces,
+                error=f"Structured output validation failed after {validation_attempts} attempts: {last_validation_error}",
+            )
 
         return AgentRunResult(
             status="max_steps_exceeded",

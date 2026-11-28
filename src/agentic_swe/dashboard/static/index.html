@@ -594,11 +594,52 @@
       overflow-y: auto;
       background: #1a110c;
     }
+    .pixel-canvas-stage {
+      position: relative;
+      width: 100%;
+    }
     #pixelOfficeCanvas {
       display: block;
       width: 100%;
       height: auto;
       cursor: pointer;
+    }
+    .exec-swap-btn {
+      position: absolute;
+      left: 50%;
+      top: 23%;
+      transform: translate(-50%, -50%);
+      z-index: 6;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      padding: 2px 7px;
+      min-width: 30px;
+      height: 22px;
+      border-radius: 999px;
+      border: 1.5px solid #e9c46a;
+      background: linear-gradient(180deg, #421a26 0%, #240f17 100%);
+      color: #fde68a;
+      font-size: 11px;
+      font-weight: 800;
+      line-height: 1;
+      cursor: pointer;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(233, 196, 106, 0.25);
+      transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .exec-swap-btn:hover {
+      transform: translate(-50%, -50%) scale(1.1);
+      background: linear-gradient(180deg, #5e2436 0%, #381421 100%);
+      border-color: #fde047;
+      color: #ffffff;
+      box-shadow: 0 4px 14px rgba(250, 204, 21, 0.38);
+    }
+    .exec-swap-btn:active { transform: translate(-50%, -50%) scale(0.94); }
+    .exec-swap-btn.swapping { animation: execSwapSpin 0.34s ease; }
+    @keyframes execSwapSpin {
+      0% { transform: translate(-50%, -50%) rotate(0deg) scale(1.06); }
+      100% { transform: translate(-50%, -50%) rotate(180deg) scale(1); }
     }
     /* On-Demand Pop-up Stardew Cubicles (Hidden when idle, spawned when active!) */
     .routing-mode-bar {
@@ -837,6 +878,17 @@
     }
 
     .tier-exec { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; }
+    .tier-exec.has-swap { grid-template-columns: 1fr auto 1fr; align-items: center; gap: 6px; }
+    .card-exec-swap-btn {
+      padding: 6px 7px; border-radius: 999px;
+      border: 1px solid rgba(233, 196, 106, 0.65);
+      background: #28151f; color: #fde68a;
+      font-size: 13px; font-weight: 800; cursor: pointer;
+      transition: transform 0.15s, border-color 0.15s, background 0.15s;
+    }
+    .card-exec-swap-btn:hover {
+      background: #421d2b; border-color: #fde047; color: #ffffff; transform: scale(1.08);
+    }
     .tier-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 7px; }
     .tier-support { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; }
 
@@ -1136,7 +1188,7 @@
                 <label><input type="checkbox" id="optCritic" checked /> Critic 红队</label>
                 <label><input type="checkbox" id="optApproval" /> 人工审批</label>
                 <label><input type="checkbox" id="optLibrarian" /> Librarian 蒸馏</label>
-                <label title="仅由方案决策官只读查阅源码并输出报告，不修改代码、不派发开发与测试"><input type="checkbox" id="optReadOnly" /> 📖 只读分析</label>
+                <label title="严格只读查阅源码并输出报告，不修改代码；勾选「Critic 红队」时将由决策层与反方共同给出双视角自检与优化意见"><input type="checkbox" id="optReadOnly" /> 📖 只读分析</label>
               </div>
               <div class="composer-right">
                 <label class="budget-pill-wrap" for="optBudgetUsd" title="单次任务最大花费上限 (USD)：运行前或运行中均可手动修改；接近 85% 时自动暂停并弹窗报告阶段，询问是否允许追加预算">
@@ -1268,7 +1320,16 @@
         <div id="pixelStageContainer">
           <div class="pixel-stage-wrap" id="pixelStageWrap">
             <div class="pixel-canvas-scroll">
-              <canvas id="pixelOfficeCanvas" width="1080" height="804"></canvas>
+              <div class="pixel-canvas-stage">
+                <canvas id="pixelOfficeCanvas" width="1080" height="804"></canvas>
+                <button
+                  type="button"
+                  id="swapExecRolesBtn"
+                  class="exec-swap-btn"
+                  title="一键互换「方案决策」与「红队反方」的模型（同步保存至 models.yaml）"
+                  aria-label="互换方案决策与红队反方模型"
+                >⇄ 互换</button>
+              </div>
             </div>
             <div class="pixel-hud-bar">
               <span class="pixel-hud-speech" id="pixelHudSpeech">🏡 工作室就绪 · 二楼：方案决策 ⚔ 红队反方</span>
@@ -2181,6 +2242,20 @@
       if (canvas) {
         if (canvas.width !== PX_W * PX_SCALE) canvas.width = PX_W * PX_SCALE;
         if (canvas.height !== PX_H * PX_SCALE) canvas.height = PX_H * PX_SCALE;
+      }
+      const swapBtn = document.getElementById("swapExecRolesBtn");
+      if (swapBtn) {
+        const hasArch = execStations.some((s) => s.role === "architect");
+        const hasCrit = execStations.some((s) => s.role === "critic");
+        if (hasArch && hasCrit && execStations.length === 2) {
+          swapBtn.style.display = "inline-flex";
+          swapBtn.style.top = `${((84 / totalH) * 100).toFixed(2)}%`;
+        } else if (hasArch && hasCrit) {
+          swapBtn.style.display = "inline-flex";
+          swapBtn.style.top = `${((68 / totalH) * 100).toFixed(2)}%`;
+        } else {
+          swapBtn.style.display = "none";
+        }
       }
       return dynamicLayout;
     }
@@ -3440,6 +3515,48 @@
       renderWorkstationFloor();
     }
 
+    let execSwapInFlight = false;
+    async function swapExecutiveRoles(evt = null) {
+      if (evt) evt.stopPropagation();
+      if (execSwapInFlight) return;
+      execSwapInFlight = true;
+      const btn = document.getElementById("swapExecRolesBtn");
+      if (btn) {
+        btn.classList.remove("swapping");
+        void btn.offsetWidth;
+        btn.classList.add("swapping");
+      }
+      spawnPixelPacket("architect", "critic", "#fde047", false);
+      spawnPixelPacket("critic", "architect", "#60a5fa", false);
+      try {
+        const resp = await fetch("/api/cockpit/roster/swap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role_a: "architect", role_b: "critic", persist: true }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data.roster) {
+          currentRoster = data.roster;
+          renderWorkstationFloor();
+          if (inspectedTarget) renderAgentInspector();
+          const sw = data.swapped || {};
+          const hudEl = document.getElementById("pixelHudSpeech");
+          if (hudEl && sw.architect && sw.critic) {
+            hudEl.textContent = `⇄ 已互换模型：方案决策 → ${sw.architect} ｜ 红队反方 → ${sw.critic}`;
+          }
+          const hintEl = document.getElementById("composerHintLine");
+          if (hintEl && sw.architect && sw.critic) {
+            hintEl.textContent = `⇄ 方案决策 (${sw.architect}) 与 红队反方 (${sw.critic}) 已互换并保存`;
+          }
+        }
+      } catch (err) {
+        console.error("Failed to swap architect and critic:", err);
+      } finally {
+        execSwapInFlight = false;
+      }
+    }
+    document.getElementById("swapExecRolesBtn")?.addEventListener("click", swapExecutiveRoles);
+
     document.getElementById("toggleEditModeBtn")?.addEventListener("click", () => {
       setStudioEditMode(!studioEditMode);
     });
@@ -3932,7 +4049,17 @@
         `;
       }
 
-      document.getElementById("tierExecutive").innerHTML = execList.map((s) => renderDesk(s, true)).join("");
+      const tierExecEl = document.getElementById("tierExecutive");
+      if (execList.length === 2 && execList[0].role === "architect" && execList[1].role === "critic") {
+        tierExecEl.classList.add("has-swap");
+        tierExecEl.innerHTML =
+          renderDesk(execList[0], true) +
+          `<button type="button" class="card-exec-swap-btn" onclick="swapExecutiveRoles(event)" title="一键互换「方案决策」与「红队反方」模型">⇄</button>` +
+          renderDesk(execList[1], true);
+      } else {
+        tierExecEl.classList.remove("has-swap");
+        tierExecEl.innerHTML = execList.map((s) => renderDesk(s, true)).join("");
+      }
       document.getElementById("tierEngineering").innerHTML = engList.map((s) => renderDesk(s, false)).join("");
 
       const extSlotHtml = `
@@ -4071,7 +4198,15 @@
         stationStates.critic = { state: "working", text: "红队查证 · 找漏洞" };
       } else if (et === "CRITIC_REVIEW_FINISHED") {
         const ok = ev.data?.approved !== false;
-        if (ok) {
+        const isAudit = Boolean(ev.data?.read_only_audit);
+        if (isAudit) {
+          stationStates.critic = { state: "done", text: "反方自检完成 ✓" };
+          if (!seenChatEventIds.has(evKey)) {
+            seenChatEventIds.add(evKey);
+            const criticTxt = ev.data?.summary || ev.summary || "";
+            if (criticTxt) appendChatBubble("⚔ 红队反方 (Critic) 修改与优化意见", criticTxt, "plan");
+          }
+        } else if (ok) {
           stationStates.critic = { state: "done", text: "无 Blocker · 放行 ✓" };
           spawnPixelPacket("critic", "coder", "#22c55e", false);
         } else {

@@ -81,6 +81,44 @@ class CriticAmendmentVerdict(BaseModel):
     note: str = ""
 
 
+CRITIC_AUDIT_SYSTEM_PROMPT = """\
+You are the Red-Team Critic Agent operating in READ-ONLY SELF-AUDIT & OPTIMIZATION MODE.
+You have STRICT READ-ONLY access to the repository (no writes, no shell execution).
+
+Your job:
+1. Fact-check the Architect's self-audit report against real source files using `read_file`, `list_dir`, and `ripgrep_search`.
+2. Challenge blind spots, optimistic claims, missing failure modes, concurrency/harness gaps, or cost/latency inefficiencies.
+3. Produce a clear, concise, well-structured Markdown report (in the same language as the user's goal) covering:
+   - **对决策层结论的核查与反驳** (fact-checked corrections with exact file paths & line evidence)
+   - **具体修改意见（Blocker / Major / Minor）** (actionable fixes ordered by severity)
+   - **架构与工程优化建议** (concrete high-ROI improvements for reliability, cost, and developer UX)
+4. Do NOT output raw JSON wrappers and do NOT claim to have edited files.
+"""
+
+
+def build_critic_audit_prompt(
+    *,
+    goal: str,
+    architect_report: str,
+    repo_overview: str = "",
+    repo_map: str = "",
+) -> str:
+    sections: list[str] = [
+        f"# Red-Team Read-Only Audit & Optimization Review\n## User Request\n{goal.strip()}",
+        f"## Architect's Self-Audit Report (Fact-Check & Challenge)\n{architect_report.strip()}",
+    ]
+    if repo_overview:
+        sections.append(f"## Repository Overview\n```\n{repo_overview.strip()}\n```")
+    if repo_map:
+        sections.append(f"## Global AST Repo Map\n```\n{repo_map.strip()}\n```")
+    sections.append(
+        "## Output Requirement\n"
+        "Verify key claims directly against the repository with read tools, then emit a clear, "
+        "evidence-backed Markdown critique with concrete modification and optimization proposals."
+    )
+    return "\n\n".join(sections)
+
+
 def build_critic_review_prompt(
     *,
     goal: str,
@@ -209,6 +247,40 @@ class CriticAgent:
             node_id=f"critic_arbitrate_{node.id}",
             output_model=CriticAmendmentVerdict,
             max_validation_retries=max_validation_retries,
+            steering_callback=steering_callback,
+            step_callback=step_callback,
+        )
+
+    def review_audit(
+        self,
+        *,
+        goal: str,
+        architect_report: str,
+        repo_overview: str = "",
+        repo_map: str = "",
+        steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+        step_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AgentRunResult[BaseModel]:
+        """Run a read-only red-team audit review returning evidence-backed Markdown critique."""
+        prompt = build_critic_audit_prompt(
+            goal=goal,
+            architect_report=architect_report,
+            repo_overview=repo_overview,
+            repo_map=repo_map,
+        )
+        audit_agent = BaseAgent(
+            role="critic",
+            system_prompt=CRITIC_AUDIT_SYSTEM_PROMPT,
+            router=self._agent.router,
+            executor=self._agent.executor,
+            max_steps=self._agent.max_steps,
+            audit_after_shell=False,
+            model_override=self._agent.model_override,
+        )
+        return audit_agent.run(
+            prompt,
+            node_id="critic_audit",
+            output_model=None,
             steering_callback=steering_callback,
             step_callback=step_callback,
         )

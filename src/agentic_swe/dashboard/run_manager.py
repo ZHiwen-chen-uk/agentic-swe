@@ -7,7 +7,9 @@ import logging
 import os
 import queue
 import subprocess
+import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -34,7 +36,7 @@ from agentic_swe.knowledge.wiki_manager import WikiManager, compute_dependencies
 from agentic_swe.orchestrator.gates import IntegrationGateConfig
 from agentic_swe.orchestrator.parallel_pipeline import ParallelDAGPipeline, ParallelPipelineConfig
 from agentic_swe.orchestrator.pipeline import PipelineResult
-from agentic_swe.tools.scrubber import win_subprocess_kwargs
+from agentic_swe.tools.scrubber import resolve_console_python, win_subprocess_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -120,11 +122,14 @@ def prompt_native_budget_dialog(
 ) -> tuple[bool, float] | None:
     """Display a topmost Windows prompt when task spend nears the budget cap.
 
-    Reports the current task stage & spend breakdown and lets the user approve adding
-    extra USD budget (with custom amount / quick presets) or decline and stop cleanly.
+    Launches the Tkinter UI inside an isolated short-lived subprocess (zero console flash
+    via CREATE_NO_WINDOW, zero cross-thread Tcl GC crashes in the Cockpit backend).
+    Falls back to native Win32 MessageBoxW if the GUI subprocess is unavailable.
     Returns `(approved, add_usd)` or `None` if resolved externally (e.g. via Cockpit UI).
     """
     if os.name != "nt":
+        return None
+    if should_close_fn is not None and should_close_fn():
         return None
 
     spent = float(request_info.get("spent_usd") or 0.0)
@@ -137,198 +142,53 @@ def prompt_native_budget_dialog(
         f"{k}: ${float(v):.3f}" for k, v in sorted(by_role.items(), key=lambda kv: -float(kv[1]))
     )
 
+    # 1. Preferred: isolated Tkinter subprocess (CREATE_NO_WINDOW without SW_HIDE so GUI renders topmost
+    #    with zero cmd flash and Tcl/Tk never touches the main Cockpit process!)
+    py_exe = resolve_console_python(sys.executable)
+    create_no_window = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
     try:
-        import ctypes
+        proc = subprocess.Popen(
+            [py_exe, "-m", "agentic_swe.dashboard.budget_dialog"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            creationflags=create_no_window,
+        )
+        if proc.stdin is not None:
+            proc.stdin.write(json.dumps(request_info, ensure_ascii=False))
+            proc.stdin.close()
 
-        ctypes.windll.user32.MessageBeep(0x00000030)
-    except (OSError, AttributeError):
-        pass
-
-    # Prefer a clean topmost Tkinter dialog with custom add-budget amount + quick presets
-    try:
-        import tkinter as tk
-    except ImportError:
-        tk = None  # type: ignore[assignment]
-
-    if tk is not None:
-        try:
-            result_holder: dict[str, tuple[bool, float] | None] = {"value": None}
-            root = tk.Tk()
-            root.title("Agentic SWE — 即将达到花费上限")
-            root.configure(bg="#0f141f")
-            root.resizable(False, False)
-            root.attributes("-topmost", True)
-
-            w, h = 470, 355
-            sw = root.winfo_screenwidth()
-            sh = root.winfo_screenheight()
-            root.geometry(f"{w}x{h}+{max(40, (sw - w) // 2)}+{max(40, (sh - h) // 2)}")
-
-            header_lbl = tk.Label(
-                root,
-                text="⚠ 即将达到本次任务花费上限（任务流已暂停）",
-                bg="#0f141f",
-                fg="#facc15",
-                font=("Microsoft YaHei UI", 11, "bold"),
-                anchor="w",
-            )
-            header_lbl.pack(fill="x", padx=18, pady=(14, 6))
-
-            cost_lbl = tk.Label(
-                root,
-                text=f"当前已花费：${spent:.4f} / 最大上限：${budget:.2f}（已使用 {pct:.1f}%）",
-                bg="#161f31",
-                fg="#f8fafc",
-                font=("Consolas", 10, "bold"),
-                padx=10,
-                pady=7,
-                anchor="w",
-            )
-            cost_lbl.pack(fill="x", padx=18, pady=(0, 8))
-
-            stage_box = tk.Frame(root, bg="#131b2b", highlightbackground="#2c3e5e", highlightthickness=1)
-            stage_box.pack(fill="x", padx=18, pady=(0, 10))
-            tk.Label(
-                stage_box,
-                text="当前任务阶段报告：",
-                bg="#131b2b",
-                fg="#93c5fd",
-                font=("Microsoft YaHei UI", 9, "bold"),
-                anchor="w",
-            ).pack(fill="x", padx=10, pady=(7, 2))
-            tk.Label(
-                stage_box,
-                text=stage_text,
-                bg="#131b2b",
-                fg="#e2e8f0",
-                font=("Microsoft YaHei UI", 9),
-                justify="left",
-                wraplength=415,
-                anchor="w",
-            ).pack(fill="x", padx=10, pady=(0, 4))
-            if role_lines:
-                tk.Label(
-                    stage_box,
-                    text=f"角色花费：{role_lines}",
-                    bg="#131b2b",
-                    fg="#94a3b8",
-                    font=("Consolas", 8),
-                    justify="left",
-                    wraplength=415,
-                    anchor="w",
-                ).pack(fill="x", padx=10, pady=(0, 7))
-
-            add_var = tk.StringVar(value=f"{suggested_add:.2f}")
-            input_row = tk.Frame(root, bg="#0f141f")
-            input_row.pack(fill="x", padx=18, pady=(2, 6))
-            tk.Label(
-                input_row,
-                text="允许追加预算 (USD $)：",
-                bg="#0f141f",
-                fg="#e2e8f0",
-                font=("Microsoft YaHei UI", 9, "bold"),
-            ).pack(side="left")
-            entry = tk.Entry(
-                input_row,
-                textvariable=add_var,
-                width=10,
-                bg="#090d16",
-                fg="#fef08a",
-                insertbackground="#fef08a",
-                font=("Consolas", 10, "bold"),
-                relief="solid",
-                bd=1,
-            )
-            entry.pack(side="left", padx=(6, 10))
-
-            for preset in (1.0, 2.0, 5.0, 10.0):
-                tk.Button(
-                    input_row,
-                    text=f"+${preset:g}",
-                    bg="#1e293b",
-                    fg="#e2e8f0",
-                    activebackground="#334155",
-                    activeforeground="#ffffff",
-                    relief="flat",
-                    padx=6,
-                    pady=2,
-                    font=("Consolas", 9),
-                    command=lambda p=preset: add_var.set(f"{p:.2f}"),
-                ).pack(side="left", padx=2)
-
-            err_var = tk.StringVar(value="")
-            tk.Label(
-                root,
-                textvariable=err_var,
-                bg="#0f141f",
-                fg="#f87171",
-                font=("Microsoft YaHei UI", 8),
-                anchor="w",
-            ).pack(fill="x", padx=18)
-
-            def _approve() -> None:
+        externally_closed = False
+        while proc.poll() is None:
+            if should_close_fn is not None and should_close_fn():
+                externally_closed = True
+                proc.terminate()
                 try:
-                    val = float(add_var.get().strip())
-                except ValueError:
-                    err_var.set("请输入有效的正数金额（例如 2.00）")
-                    return
-                if val <= 0:
-                    err_var.set("追加金额必须大于 0")
-                    return
-                result_holder["value"] = (True, round(val, 4))
-                root.destroy()
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                break
+            time.sleep(0.15)
 
-            def _decline() -> None:
-                result_holder["value"] = (False, 0.0)
-                root.destroy()
+        if externally_closed:
+            return None
 
-            btn_row = tk.Frame(root, bg="#0f141f")
-            btn_row.pack(fill="x", padx=18, pady=(8, 12))
-            tk.Button(
-                btn_row,
-                text="⏹ 拒绝加额并停止任务",
-                bg="#7f1d1d",
-                fg="#fecaca",
-                activebackground="#991b1b",
-                activeforeground="#ffffff",
-                relief="flat",
-                padx=12,
-                pady=7,
-                font=("Microsoft YaHei UI", 9, "bold"),
-                command=_decline,
-            ).pack(side="left")
-            tk.Button(
-                btn_row,
-                text="✅ 允许增加预算并继续",
-                bg="#16a34a",
-                fg="#ffffff",
-                activebackground="#15803d",
-                activeforeground="#ffffff",
-                relief="flat",
-                padx=14,
-                pady=7,
-                font=("Microsoft YaHei UI", 9, "bold"),
-                command=_approve,
-            ).pack(side="right")
+        stdout_text = proc.stdout.read() if proc.stdout is not None else ""
+        if proc.returncode == 0:
+            lines = [ln.strip() for ln in stdout_text.splitlines() if ln.strip()]
+            if lines:
+                parsed = json.loads(lines[-1])
+                approved = bool(parsed.get("approved"))
+                add_usd = round(float(parsed.get("add_usd") or 0.0), 4) if approved else 0.0
+                return (approved, add_usd)
+            return None
+        logger.debug("Budget dialog subprocess exited with rc=%s; falling back to Win32.", proc.returncode)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        logger.debug("Budget dialog subprocess unavailable; falling back to Win32 MessageBoxW.")
 
-            root.protocol("WM_DELETE_WINDOW", _decline)
-
-            def _poll_external() -> None:
-                if should_close_fn is not None and should_close_fn():
-                    result_holder["value"] = None
-                    root.destroy()
-                    return
-                root.after(250, _poll_external)
-
-            root.after(250, _poll_external)
-            root.lift()
-            root.focus_force()
-            root.mainloop()
-            return result_holder["value"]
-        except (tk.TclError, OSError, RuntimeError):
-            logger.debug("Tkinter budget dialog unavailable; falling back to Win32 MessageBoxW.")
-
-    # Fallback: native Win32 topmost MessageBoxW
+    # 2. Fallback: native Win32 topmost MessageBoxW (pure user32 C call, thread-safe)
     try:
         import ctypes
 
@@ -975,6 +835,52 @@ class CockpitRuntime:
         saved_path = self._persist_registry_if_requested(persist)
         return {"ok": True, "saved_to": saved_path, "roster": self.get_roster()}
 
+    def swap_role_models(
+        self,
+        *,
+        role_a: str = "architect",
+        role_b: str = "critic",
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        """Atomically swap primary and fallback model chains between two roles (default: architect <-> critic)."""
+        reg = self.app_config.registry
+        ra = role_a.strip()
+        rb = role_b.strip()
+        if ra == rb:
+            raise ValueError("Cannot swap a role with itself.")
+        if ra not in reg.roles:
+            raise ValueError(f"Unknown role '{ra}'.")
+        if rb not in reg.roles:
+            raise ValueError(f"Unknown role '{rb}'.")
+
+        route_a = reg.roles[ra]
+        route_b = reg.roles[rb]
+
+        new_a_primary = route_b.primary
+        new_b_primary = route_a.primary
+        new_a_fbs = [fb for fb in route_b.fallbacks if fb != new_a_primary]
+        new_b_fbs = [fb for fb in route_a.fallbacks if fb != new_b_primary]
+
+        reg.roles[ra] = RoleRouteConfig(
+            primary=new_a_primary,
+            fallbacks=new_a_fbs,
+            temperature=route_a.temperature,
+            max_tokens=route_a.max_tokens,
+        )
+        reg.roles[rb] = RoleRouteConfig(
+            primary=new_b_primary,
+            fallbacks=new_b_fbs,
+            temperature=route_b.temperature,
+            max_tokens=route_b.max_tokens,
+        )
+        saved_path = self._persist_registry_if_requested(persist)
+        return {
+            "ok": True,
+            "swapped": {ra: new_a_primary, rb: new_b_primary},
+            "saved_to": saved_path,
+            "roster": self.get_roster(),
+        }
+
     # === SSE Fanout ===
 
     def subscribe_sse(self) -> tuple[queue.Queue[PipelineEvent], Callable[[], None]]:
@@ -1071,7 +977,9 @@ class CockpitRuntime:
                 entry["action_summary"] = ev.summary
                 if data.get("summary"):
                     entry["output_summary"] = str(data["summary"])
-                if data.get("blocker_details"):
+                if data.get("allocation_text"):
+                    entry["allocation_text"] = str(data["allocation_text"])
+                elif data.get("blocker_details"):
                     entry["allocation_text"] = "发现 Blocker 反对意见：\n" + "\n".join(
                         f"- {b}" for b in data["blocker_details"]
                     )

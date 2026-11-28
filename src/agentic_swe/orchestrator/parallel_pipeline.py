@@ -153,6 +153,217 @@ class ParallelDAGPipeline(SerialPipeline):
         entry = pool[slot_offset % len(pool)]
         return entry.get("station_id") or f"station_{role}", entry.get("model_alias") or None
 
+    # === Read-Only Dual-Perspective Audit Override (Architect + Red-Team Critic) ===
+
+    def _run_read_only_audit(
+        self,
+        *,
+        state: ProjectState,
+        admin_exec: LocalExecutor,
+        event_bus: EventBus,
+        state_path: Path,
+        events_path: Path,
+        repo_map: str = "",
+    ) -> PipelineResult:
+        """Run read-only self-audit with Architect and (when enabled) Red-Team Critic."""
+        if not self.p3_config.enable_critic_review:
+            return super()._run_read_only_audit(
+                state=state,
+                admin_exec=admin_exec,
+                event_bus=event_bus,
+                state_path=state_path,
+                events_path=events_path,
+                repo_map=repo_map,
+            )
+
+        state.status = "planning"
+        state.save(state_path)
+        list_res = admin_exec.list_dir(".", max_depth=3)
+        repo_overview = list_res.output if list_res.ok else ""
+        wiki_index = self.context_packer.wiki_repo.list_index()
+
+        # 1. Decision Layer (Architect) read-only self-audit
+        event_bus.emit(
+            "ARCHITECT_STARTED",
+            role="architect",
+            summary="Architect read-only audit & consultation started.",
+            data={"read_only_audit": True, "worker_id": "station_architect"},
+        )
+        architect = ArchitectAgent(
+            router=self.router,
+            executor=admin_exec,
+            max_steps=self.config.architect_max_steps,
+        )
+        a_res = architect.audit(
+            goal=state.goal,
+            repo_overview=repo_overview,
+            repo_map=repo_map,
+            wiki_index=wiki_index,
+            steering_callback=self.steering_callback,
+            step_callback=self._make_step_emitter(
+                event_bus, role="architect", worker_id="station_architect"
+            ),
+        )
+        if a_res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
+            terminal: PipelineStatus = (
+                "paused"
+                if a_res.status == "paused"
+                else ("aborted" if a_res.status == "aborted" else "escalated")
+            )
+            state.status = terminal
+            state.escalation_summary = a_res.error or f"Architect audit stopped with {a_res.status}."
+            self._sync_cost_summary(state)
+            state.save(state_path)
+            ev_type = (
+                "PIPELINE_PAUSED"
+                if terminal == "paused"
+                else ("PIPELINE_ABORTED" if terminal == "aborted" else "PIPELINE_ESCALATED")
+            )
+            event_bus.emit(ev_type, role="architect", summary=state.escalation_summary)
+            return PipelineResult(
+                status=terminal,
+                state=state,
+                state_path=str(state_path),
+                events_path=str(events_path),
+                completed_nodes=[],
+                message=state.escalation_summary,
+            )
+
+        arch_report = a_res.content.strip() or "决策层只读分析已完成，但未返回正文内容。"
+        arch_reasoning = "\n\n".join(a_res.reasoning_trace[-3:])[:2500]
+        event_bus.emit(
+            "ARCHITECT_PLAN_CREATED",
+            role="architect",
+            summary=f"方案决策官只读自检完成：{arch_report[:120]}",
+            data={
+                "read_only_audit": True,
+                "dual_audit": True,
+                "node_ids": [],
+                "summary": arch_report,
+                "allocation": [],
+                "allocation_text": "当前处于「📖 只读分析」双视角自检模式：方案决策官已完成源码核查，正在交由红队反方补充修改与优化意见。",
+                "reasoning_preview": arch_reasoning,
+                "tool_traces": [t.model_dump() for t in a_res.tool_traces[-10:]],
+                "worker_id": "station_architect",
+            },
+        )
+
+        # 2. Red-Team Critic independent read-only audit & optimization critique
+        event_bus.emit(
+            "CRITIC_REVIEW_STARTED",
+            role="critic",
+            summary="红队反方 (Critic) 开始独立只读核查并提出修改与优化意见。",
+            data={"read_only_audit": True, "worker_id": "station_critic"},
+        )
+        critic_exec = LocalExecutor(
+            self.workspace_root,
+            policy=ExecutorPolicy(
+                role="critic",
+                write_allowlist=[],
+                allow_shell=False,
+                shell_timeout_sec=self.config.shell_timeout_sec,
+            ),
+            log_dir=admin_exec.log_dir,
+        )
+        critic = CriticAgent(
+            router=self.router,
+            executor=critic_exec,
+            max_steps=self.p3_config.critic_max_steps,
+        )
+        c_res = critic.review_audit(
+            goal=state.goal,
+            architect_report=arch_report,
+            repo_overview=repo_overview,
+            repo_map=repo_map,
+            steering_callback=self.steering_callback,
+            step_callback=self._make_step_emitter(
+                event_bus, role="critic", worker_id="station_critic"
+            ),
+        )
+        if c_res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
+            c_term: PipelineStatus = (
+                "paused"
+                if c_res.status == "paused"
+                else ("aborted" if c_res.status == "aborted" else "escalated")
+            )
+            state.plan_summary = arch_report
+            state.status = c_term
+            state.escalation_summary = c_res.error or f"Critic audit stopped with {c_res.status}."
+            self._sync_cost_summary(state)
+            state.save(state_path)
+            ev_type = (
+                "PIPELINE_PAUSED"
+                if c_term == "paused"
+                else ("PIPELINE_ABORTED" if c_term == "aborted" else "PIPELINE_ESCALATED")
+            )
+            event_bus.emit(ev_type, role="critic", summary=state.escalation_summary)
+            return PipelineResult(
+                status=c_term,
+                state=state,
+                state_path=str(state_path),
+                events_path=str(events_path),
+                completed_nodes=[],
+                message=state.escalation_summary,
+            )
+
+        critic_report = c_res.content.strip() or "红队反方只读复核已完成，未返回补充正文。"
+        critic_reasoning = "\n\n".join(c_res.reasoning_trace[-3:])[:2500]
+        rec = DebateRoundRecord(
+            round_num=1,
+            approved=True,
+            blocker_count=0,
+            major_count=0,
+            minor_count=0,
+            summary=critic_report[:1500],
+            blocker_details=[],
+        )
+        state.debate_history.append(rec)
+        event_bus.emit(
+            "CRITIC_REVIEW_FINISHED",
+            role="critic",
+            summary=f"红队反方只读自检与优化意见完成：{critic_report[:120]}",
+            data={
+                **rec.model_dump(),
+                "read_only_audit": True,
+                "approved": True,
+                "summary": critic_report,
+                "allocation_text": "当前处于「📖 只读分析」双视角自检：红队反方已完成独立源码核查、修改意见与优化建议评审。",
+                "reasoning_preview": critic_reasoning,
+                "tool_traces": [t.model_dump() for t in c_res.tool_traces[-10:]],
+                "worker_id": "station_critic",
+            },
+        )
+
+        combined_report = (
+            "## 🧭 方案决策官 (Architect) 自检分析\n\n"
+            f"{arch_report}\n\n"
+            "---\n\n"
+            "## ⚔ 红队反方 (Critic) 核查、修改意见与优化建议\n\n"
+            f"{critic_report}"
+        )
+        state.plan_summary = combined_report
+        state.status = "completed"
+        self._sync_cost_summary(state)
+        state.save(state_path)
+        event_bus.emit(
+            "PIPELINE_COMPLETED",
+            role="critic",
+            summary="双视角只读自检已完成（方案决策官 + 红队反方均已给出分析与优化意见，未修改代码）。",
+            data={
+                "read_only_audit": True,
+                "dual_audit": True,
+                "cost_summary": state.cost_summary,
+            },
+        )
+        return PipelineResult(
+            status="completed",
+            state=state,
+            state_path=str(state_path),
+            events_path=str(events_path),
+            completed_nodes=[],
+            message="Dual-perspective read-only audit completed successfully.",
+        )
+
     # === Phase A Override: RepoMap + DAG Validation + Bounded Architect vs Critic Debate ===
 
     def _run_architect_and_validate(
