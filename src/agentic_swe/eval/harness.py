@@ -34,7 +34,7 @@ def _seed_git_workspace(repo_dir: Path, setup_files: dict[str, str]) -> None:
         target.write_text(content, encoding="utf-8")
 
     env = build_safe_shell_env()
-    win_kw = win_subprocess_kwargs()
+    win_kw = {"stdin": subprocess.DEVNULL, **win_subprocess_kwargs()}
     subprocess.run(
         ["git", "init"], cwd=str(repo_dir), env=env, check=True, capture_output=True, **win_kw
     )

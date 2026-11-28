@@ -30,10 +30,11 @@ from agentic_swe.core.state import ProjectState
 from agentic_swe.core.steering import SteeringSignal
 from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.dashboard.server import DashboardApp
+from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfig
 from agentic_swe.orchestrator.pipeline import PipelineConfig, SerialPipeline
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy, get_tool_definitions_for_policy
-from agentic_swe.tools.scrubber import win_subprocess_kwargs
+from agentic_swe.tools.scrubber import resolve_console_python, win_subprocess_kwargs
 
 
 def _collect_keys_recursive(obj: Any) -> set[str]:
@@ -463,3 +464,220 @@ def test_cockpit_runs_reset_endpoint_clears_stuck_state(tmp_path: Path) -> None:
     assert after["active_run_id"] is None
     assert after["last_error"] is None
     assert after["running"] is False
+
+
+def test_resolve_console_python_and_win_startupinfo(tmp_path: Path) -> None:
+    kw = win_subprocess_kwargs()
+    if os.name == "nt":
+        assert "startupinfo" in kw
+        assert kw["startupinfo"].wShowWindow == 0
+        py_exe = tmp_path / "python.exe"
+        pyw_exe = tmp_path / "pythonw.exe"
+        py_exe.write_bytes(b"")
+        pyw_exe.write_bytes(b"")
+        assert Path(resolve_console_python(str(pyw_exe))) == py_exe
+        assert Path(resolve_console_python(str(py_exe))) == py_exe
+    else:
+        assert kw == {}
+
+
+def test_router_propagates_role_max_tokens_and_honors_override() -> None:
+    registry = ModelsRegistry(
+        models={
+            "m1": ModelConfig(
+                alias="m1", provider="openai", model_id="m1", api_key_env="OPENAI_API_KEY"
+            )
+        },
+        roles={"architect": RoleRouteConfig(primary="m1", max_tokens=16384)},
+    )
+    seen_max: list[int] = []
+
+    class _CapAdapter(BaseLLMAdapter):
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            seen_max.append(request.max_tokens)
+            return LLMResponse(content="ok")
+
+    router = LLMRouter(registry=registry, adapters={"openai": _CapAdapter()})
+    router.complete_for_role(
+        "architect", LLMRequest(messages=[LLMMessage(role="user", content="plan")])
+    )
+    router.complete_for_role(
+        "architect",
+        LLMRequest(messages=[LLMMessage(role="user", content="plan")], max_tokens=32768),
+    )
+    assert seen_max == [16384, 32768]
+
+
+def test_base_agent_truncation_boost_compaction_and_finalization_nudge(tmp_path: Path) -> None:
+    from pydantic import BaseModel as _BaseModel
+
+    class _MiniPlan(_BaseModel):
+        summary: str
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "sample.py").write_text(
+        'RE = r"\\[full_log:\\s*([^\\]]+)\\]"\n' + ("# pad line\n" * 60),
+        encoding="utf-8",
+    )
+    ex = LocalExecutor(tmp_path, policy=ExecutorPolicy.for_role("architect"))
+    registry = ModelsRegistry(
+        models={
+            "m1": ModelConfig(
+                alias="m1", provider="gemini", model_id="m1", api_key_env="GEMINI_API_KEY"
+            )
+        },
+        roles={"architect": RoleRouteConfig(primary="m1", max_tokens=16384)},
+    )
+
+    # 1. Truncated JSON triggers max_tokens boost + explicit truncation retry hint
+    seen_reqs: list[LLMRequest] = []
+    responses = [
+        LLMResponse(content='{"summary": "cut off mid', stop_reason="MAX_TOKENS"),
+        LLMResponse(content='{"summary": "complete"}', stop_reason="STOP"),
+    ]
+
+    class _SeqAdapter(BaseLLMAdapter):
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            seen_reqs.append(request.model_copy(deep=True))
+            return responses.pop(0)
+
+    steps_seen: list[dict[str, Any]] = []
+    router = LLMRouter(registry=registry, adapters={"gemini": _SeqAdapter()})
+    res = BaseAgent(role="architect", system_prompt="sys", router=router, executor=ex).run(
+        "plan", output_model=_MiniPlan, step_callback=steps_seen.append
+    )
+    assert res.status == "completed"
+    assert seen_reqs[0].max_tokens == 16384
+    assert seen_reqs[1].max_tokens == 32768
+    assert "[OUTPUT TRUNCATED" in seen_reqs[1].messages[-1].content
+    assert len(steps_seen) == 2
+
+    # 2. Compaction ignores literal regex inside source code and preserves header
+    agent = BaseAgent(
+        role="architect",
+        system_prompt="sys",
+        router=router,
+        executor=ex,
+        keep_recent_tool_messages=1,
+        compact_trigger_chars=100,
+        compact_char_threshold=100,
+    )
+    tail = [
+        LLMMessage(
+            role="tool",
+            tool_name="read_file",
+            content=(
+                "[read_file] OK\nFile: src/sample.py (lines 1-50 of 50)\n"
+                'code = re.search(r"\\[full_log:\\s*([^\\]]+)\\]", text)\n'
+                + ("x" * 200)
+            ),
+        ),
+        LLMMessage(role="tool", tool_name="list_dir", content="src/"),
+    ]
+    compacted, count = agent._compact_dynamic_tail(tail)
+    assert count == 1
+    assert "full_log=N/A" in compacted[0].content
+    assert "File: src/sample.py" in compacted[0].content
+
+    # 3. Finalization nudge disables tools on the last step so agent delivers JSON instead of max_steps
+    nudge_reqs: list[LLMRequest] = []
+    nudge_resps = [
+        LLMResponse(tool_calls=[ToolCall(name="list_dir", arguments={})]),
+        LLMResponse(tool_calls=[ToolCall(name="list_dir", arguments={})]),
+        LLMResponse(content='{"summary": "finalized on step 3"}'),
+    ]
+
+    class _NudgeAdapter(BaseLLMAdapter):
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            nudge_reqs.append(request.model_copy(deep=True))
+            return nudge_resps.pop(0)
+
+    router_n = LLMRouter(registry=registry, adapters={"gemini": _NudgeAdapter()})
+    res_n = BaseAgent(
+        role="architect", system_prompt="sys", router=router_n, executor=ex, max_steps=3
+    ).run("plan", output_model=_MiniPlan)
+    assert res_n.status == "completed"
+    assert nudge_reqs[2].tools == []
+    assert "[FINAL STEP BUDGET REACHED" in nudge_reqs[2].messages[-1].content
+
+
+def test_read_only_audit_mode_and_cockpit_agent_traces(tmp_path: Path) -> None:
+    repo = tmp_path / "audit_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "main.py").write_text("print('hi')\n", encoding="utf-8")
+
+    registry = ModelsRegistry(
+        models={
+            "arch": ModelConfig(
+                alias="arch", provider="gemini", model_id="arch", api_key_env="K"
+            )
+        },
+        roles={"architect": RoleRouteConfig(primary="arch", max_tokens=16384)},
+    )
+
+    class _AuditAdapter(BaseLLMAdapter):
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            return LLMResponse(
+                content="### 自检结论\n1. 架构清晰\n2. 建议增强测试覆盖",
+                reasoning="Checked src/main.py layout and formulated audit report.",
+            )
+
+    router = LLMRouter(registry=registry, adapters={"gemini": _AuditAdapter()})
+    run_dir = tmp_path / "audit_run"
+    bus = EventBus(run_id="r_audit", events_path=run_dir / "events.jsonl")
+
+    models_yaml = Path(__file__).resolve().parents[1] / "models.yaml"
+    cfg = AppConfig.load(project_root=tmp_path, models_yaml=models_yaml)
+    billing = BillingService.from_app_config(cfg)
+    runtime = CockpitRuntime(app_config=cfg, billing_service=billing)
+    bus.subscribe(runtime._on_event)
+
+    pipe = SerialPipeline(
+        workspace_root=repo,
+        router=router,
+        config=PipelineConfig(read_only_audit=True),
+        run_dir=run_dir,
+        event_bus=bus,
+    )
+    res = pipe.run("Self audit", run_id="r_audit")
+    assert res.status == "completed"
+    assert "自检结论" in res.state.plan_summary
+
+    traces = runtime.cockpit_status()["agent_traces"]
+    assert "architect" in traces
+    assert "只读分析" in traces["architect"]["allocation_text"]
+    assert "Checked src/main.py" in traces["architect"]["reasoning"]
+    assert "自检结论" in traces["architect"]["output_summary"]
+
+    # Verify IntegrationGate default timeout is raised to 180s
+    assert IntegrationGateConfig().timeout_sec == 180.0
+    gate = IntegrationGate(repo, config=IntegrationGateConfig(require_tests=False))
+    assert gate.verify().passed is True
+
+    # Verify Edit mode banner, Agent Inspector modal, and rich formatting hooks exist in index.html
+    html = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "agentic_swe"
+        / "dashboard"
+        / "static"
+        / "index.html"
+    ).read_text(encoding="utf-8")
+    for token in (
+        'id="toggleEditModeBtn"',
+        'id="studioEditBanner"',
+        "🚧 编辑中",
+        'id="agentInspectorModal"',
+        "formatChatRichText",
+        'id="optReadOnly"',
+    ):
+        assert token in html
+

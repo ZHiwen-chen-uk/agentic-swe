@@ -638,6 +638,7 @@ class LocalExecutor(BaseExecutor):
                 proc = subprocess.run(
                     cmd,
                     cwd=str(self.workspace_root),
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -1006,6 +1007,7 @@ class LocalExecutor(BaseExecutor):
             ["git", *args],
             cwd=str(self.workspace_root),
             env=build_safe_shell_env(),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

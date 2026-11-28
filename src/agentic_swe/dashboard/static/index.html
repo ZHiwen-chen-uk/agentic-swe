@@ -251,9 +251,28 @@
 
     .chat-msg { display: flex; flex-direction: column; gap: 6px; max-width: 820px; width: 100%; margin: 0 auto; }
     .chat-bubble {
-      padding: 12px 15px; border-radius: 12px; font-size: 13px; line-height: 1.55;
+      padding: 13px 16px; border-radius: 12px; font-size: 13px; line-height: 1.68;
       border: 1px solid var(--border); background: var(--surface);
+      white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
     }
+    .chat-bubble .md-h {
+      display: block; font-size: 13.5px; font-weight: 700; color: #dbeafe;
+      margin: 10px 0 4px; padding-bottom: 3px; border-bottom: 1px solid rgba(56,189,248,0.22);
+    }
+    .chat-bubble .md-h:first-child { margin-top: 0; }
+    .chat-bubble .md-code, .insp-rich .md-code {
+      font-family: var(--mono); font-size: 11.5px; padding: 1px 5px; border-radius: 5px;
+      background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.25); color: #93c5fd;
+    }
+    .chat-bubble .md-pre, .insp-rich .md-pre {
+      margin: 8px 0; padding: 10px 12px; border-radius: 8px; overflow-x: auto;
+      background: #090d16; border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 11.5px; line-height: 1.5; white-space: pre;
+    }
+    .chat-bubble .md-li, .insp-rich .md-li {
+      display: block; padding-left: 12px; text-indent: -10px; margin: 2px 0;
+    }
+    .chat-bubble strong, .insp-rich strong { color: #f8fafc; font-weight: 700; }
     .chat-bubble.user {
       background: #17233b; border-color: rgba(91,140,255,0.4);
       align-self: flex-end; max-width: 85%;
@@ -354,6 +373,172 @@
     }
     .mini-btn:hover { border-color: var(--accent); color: #b7d0ff; }
     .mini-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #9ec0ff; }
+    .mini-btn.edit-active {
+      background: rgba(250, 204, 21, 0.2);
+      border-color: #facc15;
+      color: #fef08a;
+    }
+
+    /* Construction Hazard Caution-Stripe Edit Mode Banner */
+    .edit-mode-banner {
+      overflow: hidden;
+      max-height: 0;
+      opacity: 0;
+      margin-bottom: 0;
+      border-radius: 9px;
+      transition: max-height 0.18s ease-out, opacity 0.16s ease-out, margin-bottom 0.18s ease-out;
+    }
+    .edit-mode-banner.open {
+      max-height: 58px;
+      opacity: 1;
+      margin-bottom: 8px;
+    }
+    .edit-banner-stripes {
+      padding: 4px 5px;
+      border-radius: 9px;
+      border: 1.5px solid #facc15;
+      background: repeating-linear-gradient(
+        -45deg,
+        #facc15 0px,
+        #facc15 9px,
+        #18181b 9px,
+        #18181b 18px
+      );
+      box-shadow: 0 4px 14px rgba(250, 204, 21, 0.2);
+    }
+    .edit-banner-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: rgba(13, 16, 23, 0.93);
+      border: 1px solid rgba(250, 204, 21, 0.55);
+    }
+    .edit-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .edit-banner-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: #facc15;
+      color: #111318;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+    .edit-banner-hint {
+      font-size: 10.5px;
+      color: #fef08a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .edit-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .edit-banner-btn {
+      padding: 3px 7px;
+      font-size: 10.5px;
+      font-weight: 700;
+      border-radius: 6px;
+      background: rgba(250, 204, 21, 0.16);
+      border: 1px solid rgba(250, 204, 21, 0.65);
+      color: #fef08a;
+      cursor: pointer;
+    }
+    .edit-banner-btn:hover { background: rgba(250, 204, 21, 0.3); color: #fff; }
+    .pixel-stage-wrap.editing-outline {
+      border-color: #facc15;
+      box-shadow: inset 0 0 0 1px rgba(250, 204, 21, 0.55), 0 0 16px rgba(250, 204, 21, 0.18);
+    }
+
+    /* Independent Agent Thinking & Output Inspector Modal */
+    .insp-modal {
+      width: 100%;
+      max-width: 620px;
+      max-height: 86vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 18px 20px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.62);
+    }
+    .insp-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      padding-right: 2px;
+      margin: 10px 0 12px;
+    }
+    .insp-section {
+      background: #0c111d;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .insp-sec-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #93c5fd;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .insp-rich {
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .insp-thinking-box {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: #cbd5e1;
+      background: #080c14;
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      border-radius: 8px;
+      padding: 9px 11px;
+      max-height: 200px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .insp-step-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .insp-step-item {
+      padding: 4px 7px;
+      border-radius: 6px;
+      background: rgba(255,255,255,0.03);
+      border-left: 2px solid var(--accent);
+    }
 
     /* Stardew Valley Cozy Pixel-Art AI Studio Canvas */
     .pixel-stage-wrap {
@@ -910,6 +1095,7 @@
                 <label><input type="checkbox" id="optCritic" checked /> Critic 红队</label>
                 <label><input type="checkbox" id="optApproval" /> 人工审批</label>
                 <label><input type="checkbox" id="optLibrarian" /> Librarian 蒸馏</label>
+                <label title="仅由方案决策官只读查阅源码并输出报告，不修改代码、不派发开发与测试"><input type="checkbox" id="optReadOnly" /> 📖 只读分析</label>
               </div>
               <div class="composer-right">
                 <span id="liveSteerBtns" style="display:none;gap:5px;align-items:center;">
@@ -1003,13 +1189,29 @@
           <div class="stage-actions">
             <button class="mini-btn" id="demoSimBtn" title="模拟红队辩论、多 Coder 并行及按需小隔间弹出动画">▶ 演示</button>
             <button class="mini-btn active" id="toggleStageModeBtn" title="切换星露谷像素风 / 卡片模式">像素</button>
-            <button class="mini-btn" id="openAddAiBtn" title="新增复数并行工位或接入更多厂商模型">＋ AI</button>
+            <button class="mini-btn" id="toggleEditModeBtn" title="进入编辑模式以切换工位模型、配置会员 CLI 或新增 AI 工位">✎ 编辑</button>
+          </div>
+        </div>
+
+        <!-- Yellow Construction Caution-Stripe Banner (Expanded ONLY in Edit Mode) -->
+        <div class="edit-mode-banner" id="studioEditBanner" aria-live="polite">
+          <div class="edit-banner-stripes">
+            <div class="edit-banner-inner">
+              <div class="edit-banner-left">
+                <span class="edit-banner-tag">🚧 编辑中</span>
+                <span class="edit-banner-hint">点击任意模型切换配置</span>
+              </div>
+              <div class="edit-banner-actions">
+                <button type="button" class="edit-banner-btn" id="openAddAiBtn" title="新增复数并行工位或接入新厂商模型">＋ 新增 AI</button>
+                <button type="button" class="edit-banner-btn" id="exitEditModeBtn">完成</button>
+              </div>
+            </div>
           </div>
         </div>
 
         <!-- Default Active: Auto-Expanding Hi-Bit Stardew Studio Canvas + On-Demand Pop-up Cubicles -->
         <div id="pixelStageContainer">
-          <div class="pixel-stage-wrap">
+          <div class="pixel-stage-wrap" id="pixelStageWrap">
             <div class="pixel-canvas-scroll">
               <canvas id="pixelOfficeCanvas" width="1080" height="804"></canvas>
             </div>
@@ -1330,6 +1532,66 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL 5: AGENT THINKING & OUTPUT INSPECTOR ==================== -->
+  <div class="modal-backdrop" id="agentInspectorModal">
+    <div class="insp-modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+          <div id="inspBrandIcon" style="flex-shrink:0;"></div>
+          <div style="min-width:0;">
+            <h3 id="inspTitle" style="margin:0;font-size:15px;">模型思考与输出</h3>
+            <div style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;">
+              <span class="mono" id="inspModelAlias">--</span>
+              <span id="inspStepBadge" class="pill" style="padding:1px 7px;font-size:10px;">待命</span>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <span class="pill" id="inspStatusPill">待命</span>
+          <button type="button" class="mini-btn" id="closeInspModalTopBtn" title="关闭窗口">✕</button>
+        </div>
+      </div>
+
+      <div class="insp-body">
+        <div class="insp-section" id="inspAllocationSec">
+          <div class="insp-sec-title">
+            <span id="inspAllocationTitle">🧭 任务拆分与分配简报</span>
+            <span class="mono" id="inspNodeBadge" style="font-size:10px;color:var(--muted);"></span>
+          </div>
+          <div class="insp-rich" id="inspAllocationBody">暂无任务分配记录。</div>
+        </div>
+
+        <div class="insp-section" id="inspThinkingSec">
+          <div class="insp-sec-title">
+            <span>🧠 实时思考状态 (Thinking / Reasoning)</span>
+            <span class="mono" id="inspActionHint" style="font-size:10px;color:var(--amber);"></span>
+          </div>
+          <div class="insp-thinking-box" id="inspThinkingBody">模型当前待命；任务运行期间将实时展示思考过程与当前动作。</div>
+        </div>
+
+        <div class="insp-section" id="inspOutputSec">
+          <div class="insp-sec-title">
+            <span>📄 模型输出摘要</span>
+            <span class="mono" id="inspUpdatedAt" style="font-size:10px;color:var(--muted);"></span>
+          </div>
+          <div class="insp-rich" id="inspOutputBody">暂无输出内容。</div>
+        </div>
+
+        <div class="insp-section" id="inspStepsSec" style="display:none;">
+          <div class="insp-sec-title">
+            <span>🛠 最近执行步骤与工具轨迹</span>
+          </div>
+          <div class="insp-step-list" id="inspStepsList"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer" style="margin-top:4px;">
+        <span style="font-size:11px;color:var(--muted);">💡 提示：如需更换模型，请点击动画区右上角「✎ 编辑」</span>
+        <button type="button" class="primary" id="closeInspModalBtn">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     let currentBilling = null;
     let currentRoster = null;
@@ -1338,6 +1600,9 @@
     let routingMode = "cli_first"; // "cli_first" | "api_first"
     let activeWorkspace = "";
     let stationStates = {}; // role/station_id/seat_id -> { state: idle|working|done|alert|cooldown, text: string }
+    let agentTraces = {}; // role/station_id/seat_id -> live thinking, allocation, output & step history
+    let studioEditMode = false;
+    let inspectedTarget = null; // { kind: 'station'|'vip_cli', role, stationId, seatId }
     let demoTimer = null;
     let demoStepIdx = 0;
     let editingRole = null;
@@ -1362,6 +1627,35 @@
       return String(s ?? "")
         .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    // Safe Markdown-lite rich text formatter with clean line breaks (strictly HTML-escaped first!)
+    function formatChatRichText(raw) {
+      const normalized = String(raw ?? "").replace(/\r\n/g, "\n");
+      const segments = normalized.split(/(```[\s\S]*?```)/g);
+      return segments.map((seg) => {
+        if (seg.startsWith("```") && seg.endsWith("```") && seg.length >= 6) {
+          const inner = seg.slice(3, -3).replace(/^[A-Za-z0-9_+-]*\n/, "");
+          return `<pre class="md-pre">${escapeHtml(inner)}</pre>`;
+        }
+        const lines = seg.split("\n");
+        return lines.map((line) => {
+          const trimmed = line.trim();
+          const renderInline = (txt) => escapeHtml(txt)
+            .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
+            .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+          if (/^#{1,4}\s+/.test(trimmed)) {
+            return `<span class="md-h">${renderInline(trimmed.replace(/^#{1,4}\s+/, ""))}</span>`;
+          }
+          if (/^【[^】]+】/.test(trimmed) || /^[一二三四五六七八九十]+、/.test(trimmed)) {
+            return `<span class="md-h">${renderInline(trimmed)}</span>`;
+          }
+          if (/^([-*•]|\d+[.)、])\s+/.test(trimmed)) {
+            return `<span class="md-li">${renderInline(trimmed)}</span>`;
+          }
+          return renderInline(line);
+        }).join("\n");
+      }).join("");
     }
     function safeHttpUrl(u) {
       if (!u) return null;
@@ -3077,6 +3371,202 @@
       return null;
     }
 
+    function setStudioEditMode(enabled) {
+      studioEditMode = Boolean(enabled);
+      const btn = document.getElementById("toggleEditModeBtn");
+      const banner = document.getElementById("studioEditBanner");
+      const wrap = document.getElementById("pixelStageWrap");
+      if (btn) {
+        btn.classList.toggle("edit-active", studioEditMode);
+        btn.textContent = studioEditMode ? "✓ 完成编辑" : "✎ 编辑";
+      }
+      if (banner) banner.classList.toggle("open", studioEditMode);
+      if (wrap) wrap.classList.toggle("editing-outline", studioEditMode);
+      renderWorkstationFloor();
+    }
+
+    document.getElementById("toggleEditModeBtn")?.addEventListener("click", () => {
+      setStudioEditMode(!studioEditMode);
+    });
+    document.getElementById("exitEditModeBtn")?.addEventListener("click", () => {
+      setStudioEditMode(false);
+    });
+
+    function handleStationClick(roleKey, stationId = null) {
+      if (studioEditMode) {
+        openStationModal(roleKey, stationId);
+      } else {
+        openAgentInspector({ kind: "station", role: roleKey, stationId });
+      }
+    }
+
+    function handleCliSeatClick(seatId) {
+      if (studioEditMode) {
+        openCliSeatModal(seatId);
+      } else {
+        openAgentInspector({ kind: "vip_cli", role: "coder", stationId: seatId, seatId });
+      }
+    }
+
+    function synthesizeAllocationFromState(roleKey) {
+      const st = currentStatus?.state;
+      if (!st) return "";
+      if (roleKey === "architect") {
+        const order = st.execution_order || [];
+        if (order.length) {
+          const lines = [`已将本次任务拆分为 ${order.length} 个执行节点：`];
+          order.forEach((nid, idx) => {
+            const n = (st.nodes || {})[nid];
+            if (!n) return;
+            const targets = (n.target_files || []).join(", ") || "无改动";
+            const tests = (n.test_files || []).join(", ") || "自动测试";
+            const deps = (n.depends_on || []).length ? n.depends_on.join(", ") : "无（可并行）";
+            lines.push(
+              `${idx + 1}. [${n.id}] ${n.title}（状态：${n.status}）\n` +
+              `   · 分配核心开发（Coder）：${targets}\n` +
+              `   · 分配质量测试（Tester）：${tests}\n` +
+              `   · 前置依赖：${deps}`
+            );
+          });
+          return lines.join("\n");
+        }
+      }
+      if (roleKey === "critic" && (st.debate_history || []).length) {
+        return st.debate_history.map((d) =>
+          `第 ${d.round_num} 轮红队复核：${d.approved ? "✅ 批准放行" : "⛔ 提出 Blocker 反对意见"}\n${d.summary || ""}`
+        ).join("\n\n");
+      }
+      if (roleKey === "coder" || roleKey === "tester") {
+        const nodes = Object.values(st.nodes || {});
+        if (nodes.length) {
+          return nodes.map((n) => {
+            const detail = roleKey === "coder" ? (n.last_coder_summary || "待执行") : (n.last_tester_summary || (n.last_failure?.summary || "待验证"));
+            return `· [${n.id}] ${n.title}（${n.status} · 第 ${n.fix_rounds || 0} 轮）\n  ${detail}`;
+          }).join("\n");
+        }
+      }
+      return "";
+    }
+
+    function openAgentInspector(target) {
+      inspectedTarget = target;
+      renderAgentInspector();
+      document.getElementById("agentInspectorModal")?.classList.add("open");
+    }
+
+    function renderAgentInspector() {
+      if (!inspectedTarget) return;
+      const modal = document.getElementById("agentInspectorModal");
+      if (!modal) return;
+
+      let title = "模型工位";
+      let modelAlias = "--";
+      let brand = "custom";
+      let live = { state: "idle", text: "待命" };
+      let trace = null;
+      let allocationTitle = "🧭 任务拆分与分配简报";
+      let allocationText = "";
+      let outputText = "";
+
+      if (inspectedTarget.kind === "vip_cli") {
+        const seat = (currentCliWorkers?.seats || []).find((s) => s.seat_id === inspectedTarget.seatId);
+        title = seat ? `👑 ${seat.title}` : "👑 会员 CLI 专席";
+        modelAlias = seat ? `${seat.provider_name} · ${seat.window_calls}/${seat.window_limit} (5h窗口)` : "--";
+        brand = seat?.brand || "gpt";
+        live = stationStates[inspectedTarget.seatId] || { state: seat?.status === "cooldown" ? "alert" : "idle", text: seat?.status_label || "就绪" };
+        trace = agentTraces[inspectedTarget.seatId] || null;
+        allocationTitle = "👑 会员 CLI 专席状态与配额";
+        allocationText = seat
+          ? `当前状态：${seat.status_label}（今日已调用 ${seat.today_calls} 次 · 累计 ${seat.total_calls} 次）\n` +
+            `执行路径：${seat.binary_path || "未检测到"}\n` +
+            (seat.cooldown_reason ? `冷却原因：${seat.cooldown_reason}` : "运行正常，按当前优先策略自动接单。")
+          : "";
+        outputText = trace?.output_summary || seat?.last_error || "暂无本次会话的 CLI 执行输出。";
+      } else {
+        const stations = currentRoster?.stations || [];
+        const stObj = (inspectedTarget.stationId ? stations.find((s) => s.station_id === inspectedTarget.stationId) : null)
+          || stations.find((s) => s.role === inspectedTarget.role);
+        const roleKey = stObj?.role || inspectedTarget.role || "";
+        title = stObj?.title || roleKey;
+        modelAlias = stObj?.model_alias || "--";
+        brand = stObj?.brand || "custom";
+        live = getStationLive(stObj || { role: roleKey, station_id: inspectedTarget.stationId });
+        trace = agentTraces[stObj?.station_id || ""] || agentTraces[roleKey] || null;
+
+        if (roleKey === "architect") allocationTitle = "🧭 决策拆分与任务分配（通俗简报）";
+        else if (roleKey === "critic") allocationTitle = "⚔ 红队审查与异议结论";
+        else if (roleKey === "coder") allocationTitle = "💻 负责模块与代码改动摘要";
+        else if (roleKey === "tester") allocationTitle = "🧪 测试校验与门禁结果";
+        else allocationTitle = "📋 当前职能状态";
+
+        allocationText = trace?.allocation_text || synthesizeAllocationFromState(roleKey);
+        if (!allocationText) {
+          allocationText = roleKey === "architect"
+            ? "尚未下达任务或正在查阅仓库源码，方案定案后将在此用简明方式展示任务拆解与各工位分配。"
+            : "当前暂无分配记录，任务流转到此工位时会自动更新。";
+        }
+        outputText = trace?.output_summary
+          || (roleKey === "architect" ? (currentStatus?.state?.plan_summary || "") : "")
+          || "暂无最终输出。";
+      }
+
+      const stateLabels = { working: "思考 / 执行中", done: "已完成", alert: "异常 / 警告", cooldown: "冷却保护", idle: "待命" };
+      const pillClsMap = { working: "running", done: "completed", alert: "failed", cooldown: "warning", idle: "" };
+      const stState = trace?.status || live.state || "idle";
+
+      document.getElementById("inspBrandIcon").innerHTML = renderBrandIcon(brand, 26);
+      document.getElementById("inspTitle").textContent = title;
+      document.getElementById("inspModelAlias").textContent = trace?.model_alias || modelAlias;
+      const statusPill = document.getElementById("inspStatusPill");
+      statusPill.className = "pill " + (pillClsMap[stState] || "");
+      statusPill.textContent = stateLabels[stState] || live.text || "待命";
+
+      const stepBadge = document.getElementById("inspStepBadge");
+      if (trace && trace.step) {
+        stepBadge.textContent = trace.max_steps ? `Step ${trace.step}/${trace.max_steps}` : `Step ${trace.step}`;
+        stepBadge.className = "pill " + (stState === "working" ? "running" : "");
+      } else {
+        stepBadge.textContent = live.text || "待命";
+        stepBadge.className = "pill";
+      }
+
+      document.getElementById("inspAllocationTitle").textContent = allocationTitle;
+      document.getElementById("inspNodeBadge").textContent = trace?.node_id ? `节点: ${trace.node_id}` : "";
+      document.getElementById("inspAllocationBody").innerHTML = formatChatRichText(allocationText);
+
+      document.getElementById("inspActionHint").textContent = trace?.action_summary || "";
+      const thinkingText = trace?.reasoning
+        || (stState === "working" ? `正在执行：${trace?.action_summary || live.text || "处理中..."}` : "暂无思维链记录（部分轻量模型或尚未运行的工位不返回独立 reasoning 文本）。");
+      document.getElementById("inspThinkingBody").textContent = thinkingText;
+
+      document.getElementById("inspUpdatedAt").textContent = trace?.updated_at ? `更新于 ${fmtTime(trace.updated_at).slice(11)}` : "";
+      document.getElementById("inspOutputBody").innerHTML = formatChatRichText(outputText);
+
+      const stepsSec = document.getElementById("inspStepsSec");
+      const stepsList = document.getElementById("inspStepsList");
+      const recentSteps = trace?.recent_steps || [];
+      const toolTraces = trace?.tool_traces || [];
+      if (recentSteps.length || toolTraces.length) {
+        stepsSec.style.display = "block";
+        const rows = recentSteps.length
+          ? recentSteps.slice(-8).map((s) => `<div class="insp-step-item">Step ${escapeHtml(s.step)} · ${escapeHtml(s.action)}</div>`).join("")
+          : toolTraces.slice(-8).map((t) => `<div class="insp-step-item">Step ${escapeHtml(t.step)} · ${escapeHtml(t.tool)} ${t.ok ? "✓" : "✕ " + escapeHtml(t.error || "")}</div>`).join("");
+        stepsList.innerHTML = rows;
+      } else {
+        stepsSec.style.display = "none";
+      }
+    }
+
+    function closeAgentInspector() {
+      inspectedTarget = null;
+      document.getElementById("agentInspectorModal")?.classList.remove("open");
+    }
+    document.getElementById("closeInspModalBtn")?.addEventListener("click", closeAgentInspector);
+    document.getElementById("closeInspModalTopBtn")?.addEventListener("click", closeAgentInspector);
+    document.getElementById("agentInspectorModal")?.addEventListener("click", (e) => {
+      if (e.target.id === "agentInspectorModal") closeAgentInspector();
+    });
+
     const pxCanvas = document.getElementById("pixelOfficeCanvas");
     if (pxCanvas) {
       pxCanvas.addEventListener("mousemove", (e) => {
@@ -3088,12 +3578,12 @@
         const hit = findPixelSlotAtEvent(e);
         if (!hit) return;
         if (hit.tier === "vip_cli" && hit.seat_id) {
-          openCliSeatModal(hit.seat_id);
+          handleCliSeatClick(hit.seat_id);
           return;
         }
         const { station, occupied } = resolvePixelSlotBinding(hit);
-        if (occupied && station) openStationModal(station.role, station.station_id);
-        else openAddAiModal();
+        if (occupied && station) handleStationClick(station.role, station.station_id);
+        else if (studioEditMode) openAddAiModal();
       });
     }
 
@@ -3268,7 +3758,7 @@
             if (stationStates[st.role]) stationStates[st.role] = { state: "idle", text: "待命" };
             renderWorkstationFloor();
           });
-          card.querySelector(".cubicle-canvas").addEventListener("click", () => openStationModal(st.role, st.station_id));
+          card.querySelector(".cubicle-canvas").addEventListener("click", () => handleStationClick(st.role, st.station_id));
           tray.appendChild(card);
         }
         const foot = card.querySelector(".cubicle-foot");
@@ -3315,8 +3805,9 @@
         const coreChips = coreStations.map((st) => {
           const live = getStationLive(st);
           const col = BRAND_COLORS[st.brand] || "#5b8cff";
+          const tip = studioEditMode ? `点击切换模型 · ${st.subtitle}` : `点击查看思考状态与输出 · ${st.subtitle}`;
           return `
-            <span class="pixel-chip ${escapeHtml(live.state)}" onclick="openStationModal('${escapeHtml(st.role)}','${escapeHtml(st.station_id)}')" title="${escapeHtml(st.subtitle)}">
+            <span class="pixel-chip ${escapeHtml(live.state)}" onclick="handleStationClick('${escapeHtml(st.role)}','${escapeHtml(st.station_id)}')" title="${escapeHtml(tip)}">
               <i class="dot-sq" style="background:${col};"></i>
               <span>${escapeHtml(st.title)}</span>
               <span style="opacity:0.7;font-family:var(--mono);">${escapeHtml(st.model_alias)}</span>
@@ -3330,8 +3821,9 @@
             : (seat.status === "ready" ? "vip" : "disabled"));
           const dot = cls === "cooldown" ? "#ef4444" : (seat.status === "ready" ? "#22c55e" : "#64748b");
           const tag = cls === "cooldown" ? (seat.status_label || "冷却中") : (seat.status === "ready" ? `${seat.window_calls}/${seat.window_limit}` : seat.status_label);
+          const tip = studioEditMode ? `点击配置会员 CLI 专席 · ${seat.provider_name}` : `点击查看会员 CLI 状态与输出 · ${seat.provider_name}`;
           return `
-            <span class="pixel-chip ${cls}" onclick="openCliSeatModal('${escapeHtml(seat.seat_id)}')" title="点击配置会员 CLI 专席 · ${escapeHtml(seat.provider_name)}">
+            <span class="pixel-chip ${cls}" onclick="handleCliSeatClick('${escapeHtml(seat.seat_id)}')" title="${escapeHtml(tip)}">
               <i class="dot-sq" style="background:${dot};"></i>
               <span>👑 ${escapeHtml(seat.short_label)}</span>
               <span style="opacity:0.8;font-family:var(--mono);">${escapeHtml(tag)}</span>
@@ -3355,8 +3847,8 @@
           const color = BRAND_COLORS[seat.brand] || "#f5d07a";
           return `
             <div class="desk-card ${escapeHtml(live.state)}" style="--desk-color:${color};border-color:rgba(233,196,106,0.45);"
-                 onclick="openCliSeatModal('${escapeHtml(seat.seat_id)}')"
-                 title="点击配置会员 CLI 专席">
+                 onclick="handleCliSeatClick('${escapeHtml(seat.seat_id)}')"
+                 title="${studioEditMode ? "点击配置会员 CLI 专席" : "点击查看会员 CLI 状态与输出"}">
               <div class="avatar-ring">${renderBrandIcon(seat.brand, 19)}</div>
               <div class="desk-title">👑 ${escapeHtml(seat.short_label)}</div>
               <div class="desk-model">${escapeHtml(seat.provider_name)}</div>
@@ -3371,11 +3863,12 @@
         const color = BRAND_COLORS[st.brand] || "#5b8cff";
         const dots = live.state === "working" ? `<span class="typing-dots"><i></i><i></i><i></i></span>` : "";
         const criticCls = st.role === "critic" ? "critic-seat" : "";
+        const tip = studioEditMode ? `点击切换该工位模型 · ${st.subtitle}` : `点击查看该工位思考状态与输出 · ${st.subtitle}`;
         return `
           <div class="desk-card ${isExec ? "executive" : ""} ${criticCls} ${escapeHtml(live.state)}"
                style="--desk-color:${color};"
-               onclick="openStationModal('${escapeHtml(st.role)}','${escapeHtml(st.station_id)}')"
-               title="点击切换该工位模型 · ${escapeHtml(st.subtitle)}">
+               onclick="handleStationClick('${escapeHtml(st.role)}','${escapeHtml(st.station_id)}')"
+               title="${escapeHtml(tip)}">
             <div class="avatar-ring">${renderBrandIcon(st.brand, isExec ? 22 : 19)}</div>
             <div class="desk-title">${escapeHtml(st.title)}</div>
             <div class="desk-model">${escapeHtml(st.model_alias)}</div>
@@ -3422,12 +3915,94 @@
       }
     }
 
+    function updateLocalAgentTrace(ev) {
+      const et = ev.event_type || "";
+      const data = ev.data || {};
+      const role = ev.role || "";
+      const wid = data.worker_id || (role ? `station_${role}` : "");
+      const keys = [wid, role].filter(Boolean);
+      for (const k of keys) {
+        if (!agentTraces[k]) {
+          agentTraces[k] = {
+            key: k, role: role || k, model_alias: "", status: "idle",
+            step: 0, max_steps: 0, node_id: null, action_summary: "",
+            reasoning: "", allocation_text: "", allocation: [],
+            output_summary: "", recent_steps: [], tool_traces: [], updated_at: ev.timestamp,
+          };
+        }
+        const entry = agentTraces[k];
+        entry.updated_at = ev.timestamp || entry.updated_at;
+        if (ev.node_id) entry.node_id = ev.node_id;
+        if (data.model_alias) entry.model_alias = data.model_alias;
+        if (et === "AGENT_STEP") {
+          entry.status = "working";
+          if (data.step) entry.step = data.step;
+          if (data.max_steps) entry.max_steps = data.max_steps;
+          entry.action_summary = data.action_summary || ev.summary || "";
+          if (data.reasoning_snippet) entry.reasoning = data.reasoning_snippet;
+          if (data.content_preview) entry.output_summary = data.content_preview;
+          entry.recent_steps = [...(entry.recent_steps || []), { step: entry.step, action: entry.action_summary }].slice(-12);
+        } else if (et === "ARCHITECT_PLAN_CREATED") {
+          entry.status = "done";
+          entry.action_summary = data.read_only_audit ? "只读分析完成" : "方案规划完成";
+          if (data.summary) entry.output_summary = data.summary;
+          if (data.allocation_text) entry.allocation_text = data.allocation_text;
+          if (data.reasoning_preview) entry.reasoning = data.reasoning_preview;
+          if (Array.isArray(data.tool_traces)) entry.tool_traces = data.tool_traces;
+        } else if (et === "CRITIC_REVIEW_FINISHED") {
+          const ok = data.approved !== false;
+          entry.status = ok ? "done" : "alert";
+          entry.action_summary = ev.summary || "";
+          if (data.summary) entry.output_summary = data.summary;
+          if (Array.isArray(data.blocker_details) && data.blocker_details.length) {
+            entry.allocation_text = "发现 Blocker 反对意见：\n" + data.blocker_details.map((b) => `- ${b}`).join("\n");
+          } else if (ok) {
+            entry.allocation_text = "红队查证完成：未发现 Blocker 级别漏洞，批准放行。";
+          }
+          if (data.reasoning_preview) entry.reasoning = data.reasoning_preview;
+          if (Array.isArray(data.tool_traces)) entry.tool_traces = data.tool_traces;
+        } else if (et === "CODER_FINISHED") {
+          entry.status = data.status === "completed" ? "done" : "alert";
+          entry.action_summary = ev.summary || "";
+          if (data.output_summary) entry.output_summary = data.output_summary;
+          if (Array.isArray(data.modified_files) && data.modified_files.length) {
+            entry.allocation_text = "本次修改文件：" + data.modified_files.join(", ");
+          }
+          if (data.reasoning_preview) entry.reasoning = data.reasoning_preview;
+          if (Array.isArray(data.tool_traces)) entry.tool_traces = data.tool_traces;
+        } else if (et === "TESTER_FINISHED") {
+          entry.status = data.reported_passed ? "done" : "alert";
+          entry.action_summary = ev.summary || "";
+          const outSum = data.output_summary || "";
+          const failOut = data.failure_output || "";
+          entry.output_summary = failOut ? `${outSum}\n\n${failOut}`.trim() : outSum;
+          if (data.reasoning_preview) entry.reasoning = data.reasoning_preview;
+          if (Array.isArray(data.tool_traces)) entry.tool_traces = data.tool_traces;
+        } else if (et === "CLI_WORKER_COOLDOWN") {
+          entry.status = "cooldown";
+          entry.action_summary = ev.summary || "";
+          entry.output_summary = data.reason || ev.summary || "";
+        } else if (et === "PIPELINE_ESCALATED" || et === "PIPELINE_ABORTED" || et === "PIPELINE_PAUSED") {
+          entry.status = "alert";
+          entry.action_summary = ev.summary || "";
+        }
+      }
+      if (inspectedTarget) renderAgentInspector();
+    }
+
     function applyEventToStations(ev) {
+      updateLocalAgentTrace(ev);
       const et = ev.event_type || "";
       const wid = ev.data?.worker_id || null;
       const nodeLabel = ev.node_id ? ` [${ev.node_id}]` : "";
       const evKey = ev.event_id || `${et}:${ev.timestamp || ""}:${(ev.summary || "").slice(0, 40)}`;
-      if (et === "ARCHITECT_STARTED") {
+      if (et === "AGENT_STEP") {
+        const target = wid || ev.role || "";
+        if (target) {
+          const stepTxt = ev.data?.step ? `Step ${ev.data.step}/${ev.data.max_steps || "?"}` : "思考中";
+          stationStates[target] = { state: "working", text: `${stepTxt}${nodeLabel}` };
+        }
+      } else if (et === "ARCHITECT_STARTED") {
         stationStates.architect = { state: "working", text: "起草 DAG 决策方案" };
       } else if (et === "ARCHITECT_PLAN_CREATED" || et === "DAG_VALIDATED") {
         stationStates.architect = { state: "done", text: "方案已提审" };
@@ -4134,9 +4709,10 @@
       const box = document.getElementById("chatMessages");
       const wrap = document.createElement("div");
       wrap.className = "chat-msg";
+      const isRight = cls === "user" || cls === "hint";
       wrap.innerHTML = `
-        <div class="chat-role ${cls ? "right" : ""}">${escapeHtml(roleLabel)}</div>
-        <div class="chat-bubble ${cls}">${escapeHtml(text)}</div>
+        <div class="chat-role ${isRight ? "right" : ""}">${escapeHtml(roleLabel)}</div>
+        <div class="chat-bubble ${cls}">${formatChatRichText(text)}</div>
       `;
       box.appendChild(wrap);
       const thread = document.getElementById("codexThread");
@@ -4176,6 +4752,7 @@
       }
       if (demoTimer) { clearInterval(demoTimer); demoTimer = null; document.getElementById("demoSimBtn").classList.remove("active"); document.getElementById("demoSimBtn").textContent = "▶ 演示"; }
       stationStates = {};
+      agentTraces = {};
       seenChatEventIds.clear();
       renderWorkstationFloor();
 
@@ -4189,6 +4766,7 @@
           enable_critic: document.getElementById("optCritic").checked,
           require_approval: document.getElementById("optApproval").checked,
           enable_librarian: document.getElementById("optLibrarian").checked,
+          read_only_audit: document.getElementById("optReadOnly").checked,
         }),
       });
       const data = await resp.json();
@@ -4229,6 +4807,7 @@
         document.getElementById("composerHintLine").textContent = data.message || "已发送强制中止信号，等待当前调用退出...";
       } else {
         stationStates = {};
+        agentTraces = {};
         seenChatEventIds.clear();
         document.getElementById("chatMessages").innerHTML = "";
         document.getElementById("inlineApprovalSlot").innerHTML = "";
@@ -4270,6 +4849,10 @@
       if (!resp.ok) return;
       const data = await resp.json();
       currentStatus = data;
+      if (data.agent_traces && typeof data.agent_traces === "object") {
+        agentTraces = { ...agentTraces, ...data.agent_traces };
+        if (inspectedTarget) renderAgentInspector();
+      }
 
       if (!activeWorkspace && data.workspace_root) {
         setActiveWorkspace(data.workspace_root, data.recent_workspaces);

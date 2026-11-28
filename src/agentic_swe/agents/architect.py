@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -131,6 +132,17 @@ def build_architect_task_prompt(
     return "\n\n".join(sections)
 
 
+ARCHITECT_AUDIT_SYSTEM_PROMPT = """\
+You are the Architect Agent operating in READ-ONLY AUDIT & CONSULTATION MODE.
+You have READ-ONLY access to the repository (no writes, no shell execution).
+
+Your job:
+1. Inspect the relevant source files directly with `read_file`, `list_dir`, and `ripgrep_search` so every claim is backed by real file paths and line evidence.
+2. Answer the user's architectural review, self-audit, or consultation request directly in clear, well-structured Markdown (with headings, bullet points, pros/cons, concrete improvement proposals, and underlying principles).
+3. Do NOT output raw JSON wrappers and do NOT fabricate code edits — your response will be displayed directly to the user for review before any code changes are approved.
+"""
+
+
 class ArchitectAgent:
     """Thin role wrapper around BaseAgent enforcing read-only planning & DAG output."""
 
@@ -166,6 +178,7 @@ class ArchitectAgent:
         validation_errors: list[str] | None = None,
         max_validation_retries: int = 2,
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+        step_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentRunResult[ArchitectPlan]:
         prompt = build_architect_task_prompt(
             goal=goal,
@@ -183,4 +196,46 @@ class ArchitectAgent:
             output_model=ArchitectPlan,
             max_validation_retries=max_validation_retries,
             steering_callback=steering_callback,
+            step_callback=step_callback,
+        )
+
+    def audit(
+        self,
+        *,
+        goal: str,
+        repo_overview: str = "",
+        repo_map: str = "",
+        wiki_index: list[str] | None = None,
+        steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+        step_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AgentRunResult[BaseModel]:
+        """Run a read-only architecture audit / consultation returning Markdown directly."""
+        sections: list[str] = [f"# Read-Only Audit Request\n{goal.strip()}"]
+        if repo_overview:
+            sections.append(f"## Repository Overview\n```\n{repo_overview.strip()}\n```")
+        if repo_map:
+            sections.append(f"## Global AST Repo Map\n```\n{repo_map.strip()}\n```")
+        if wiki_index:
+            sections.append(
+                "## Available Wiki Sections\n" + "\n".join(f"- {item}" for item in wiki_index)
+            )
+        sections.append(
+            "## Output Requirement\n"
+            "Inspect key files using read tools, then return a clear, structured Markdown report directly."
+        )
+        audit_agent = BaseAgent(
+            role="architect",
+            system_prompt=ARCHITECT_AUDIT_SYSTEM_PROMPT,
+            router=self._agent.router,
+            executor=self._agent.executor,
+            max_steps=self._agent.max_steps,
+            audit_after_shell=False,
+            model_override=self._agent.model_override,
+        )
+        return audit_agent.run(
+            "\n\n".join(sections),
+            node_id="architect_audit",
+            output_model=None,
+            steering_callback=steering_callback,
+            step_callback=step_callback,
         )

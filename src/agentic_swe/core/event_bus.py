@@ -59,6 +59,7 @@ EventType = Literal[
     "REPLAN_TRIGGERED",
     "LIBRARIAN_DISTILLED",
     "STEERING_SIGNAL",
+    "AGENT_STEP",
     "COST_TICK",
 ]
 

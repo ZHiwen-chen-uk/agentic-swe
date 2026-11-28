@@ -234,6 +234,9 @@ class ParallelDAGPipeline(SerialPipeline):
                 debate_round=debate_round,
                 prior_findings=prior_findings or None,
                 steering_callback=self.steering_callback,
+                step_callback=self._make_step_emitter(
+                    event_bus, role="critic", worker_id="station_critic"
+                ),
             )
 
             if c_res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
@@ -297,7 +300,13 @@ class ParallelDAGPipeline(SerialPipeline):
                     f"Critic round {debate_round}: approved={effectively_approved} "
                     f"(Blocker={len(blockers)}, Major={len(majors)}, Minor={len(minors)})"
                 ),
-                data=rec.model_dump(),
+                data={
+                    **rec.model_dump(),
+                    "worker_id": "station_critic",
+                    "reasoning_preview": "\n\n".join(c_res.reasoning_trace[-3:])[:2000],
+                    "findings": [f.model_dump() for f in review.findings[:8]],
+                    "tool_traces": [t.model_dump() for t in c_res.tool_traces[-10:]],
+                },
             )
 
             if effectively_approved:
@@ -428,6 +437,9 @@ class ParallelDAGPipeline(SerialPipeline):
                 critic_feedback=critic_feedback,
                 validation_errors=validation_errors,
                 steering_callback=self.steering_callback,
+                step_callback=self._make_step_emitter(
+                    event_bus, role="architect", worker_id="station_architect"
+                ),
             )
             if res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
                 terminal: PipelineStatus = (
@@ -469,11 +481,20 @@ class ParallelDAGPipeline(SerialPipeline):
                 continue
 
             plan: ArchitectPlan = res.parsed
+            alloc_items, alloc_text = self._build_plan_allocation(plan)
             event_bus.emit(
                 "ARCHITECT_PLAN_CREATED",
                 role="architect",
                 summary=f"Architect proposed {len(plan.nodes)} node(s): {plan.summary[:120]}",
-                data={"node_ids": [n.id for n in plan.nodes], "summary": plan.summary},
+                data={
+                    "node_ids": [n.id for n in plan.nodes],
+                    "summary": plan.summary,
+                    "allocation": alloc_items,
+                    "allocation_text": alloc_text,
+                    "reasoning_preview": "\n\n".join(res.reasoning_trace[-3:])[:2500],
+                    "tool_traces": [t.model_dump() for t in res.tool_traces[-10:]],
+                    "worker_id": "station_architect",
+                },
             )
             dag_res = validate_task_dag(
                 plan,
@@ -606,6 +627,20 @@ class ParallelDAGPipeline(SerialPipeline):
                     data={"git_commit_sha": baseline_sha, "label": "baseline"},
                 )
             state.save(state_path)
+
+            if self.config.read_only_audit:
+                repo_map_text = ""
+                if self.p3_config.enable_repo_map:
+                    rmap = RepoMapBuilder(self.workspace_root).build_for_role("architect")
+                    repo_map_text = rmap.content
+                return self._run_read_only_audit(
+                    state=state,
+                    admin_exec=admin_exec,
+                    event_bus=event_bus,
+                    state_path=state_path,
+                    events_path=events_path,
+                    repo_map=repo_map_text,
+                )
 
             replan_feedback = ""
             wt_manager = WorktreeManager(self.workspace_root, worktrees_root=worktrees_dir)
@@ -844,10 +879,11 @@ class ParallelDAGPipeline(SerialPipeline):
                 rag_store=self.context_packer.rag_store,
                 role_default_wiki_sections=self.context_packer.role_default_wiki_sections,
             )
+            worker_cfg = self.config.model_copy(update={"scoped_node_tests": True})
             worker_pipeline = SerialPipeline(
                 workspace_root=wt_path,
                 router=self.router,
-                config=self.config,
+                config=worker_cfg,
                 context_packer=worker_packer,
                 run_dir=worker_run_dir,
                 venv_path=self.venv_path,

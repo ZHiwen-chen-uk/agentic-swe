@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Callable
 from typing import Any, Literal, TypeVar
@@ -13,6 +14,8 @@ from agentic_swe.core.cost_tracker import BudgetExceededError
 from agentic_swe.core.llm_router import LLMMessage, LLMRequest, LLMRouter, LLMRouterError
 from agentic_swe.core.steering import SteeringSignal
 from agentic_swe.tools.executor import BaseExecutor
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -97,6 +100,7 @@ class BaseAgent:
         audit_after_shell: bool = True,
         model_override: str | None = None,
         max_consecutive_tool_error_steps: int = 4,
+        max_tokens: int | None = None,
     ) -> None:
         self.role = role
         self.system_prompt = system_prompt
@@ -109,6 +113,7 @@ class BaseAgent:
         self.audit_after_shell = audit_after_shell
         self.model_override = model_override
         self.max_consecutive_tool_error_steps = max(2, max_consecutive_tool_error_steps)
+        self.max_tokens = max_tokens
 
     def _compact_dynamic_tail(self, tail: list[LLMMessage]) -> tuple[list[LLMMessage], int]:
         """Fold older verbose tool outputs while keeping recent tool turns verbatim."""
@@ -130,13 +135,16 @@ class BaseAgent:
                 and idx not in protected
                 and len(msg.content) > self.compact_char_threshold
             ):
-                log_match = re.search(r"\[full_log:\s*([^\]]+)\]", msg.content)
-                log_ref = log_match.group(1) if log_match else "N/A"
-                preview = msg.content[:180].replace("\n", " ").strip()
+                # Anchor [full_log: ...] strictly to a standalone footer line so reading source
+                # files containing regex literals never corrupts `log_ref`.
+                log_matches = re.findall(r"(?m)^\[full_log:\s*([^\]]+)\]\s*$", msg.content)
+                log_ref = log_matches[-1].strip() if log_matches else "N/A"
+                non_empty_lines = [ln.strip() for ln in msg.content.splitlines() if ln.strip()]
+                header_summary = " | ".join(non_empty_lines[:2])[:220]
                 folded = (
                     f"[COMPACTED earlier tool output: tool={msg.tool_name or 'unknown'}, "
                     f"original_chars={len(msg.content)}, full_log={log_ref}] "
-                    f"Preview: {preview}..."
+                    f"Header: {header_summary}"
                 )
                 out.append(msg.model_copy(update={"content": folded}))
                 compacted_count += 1
@@ -153,6 +161,7 @@ class BaseAgent:
         output_model: type[T] | None = None,
         max_validation_retries: int = 2,
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+        step_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentRunResult[T]:
         # Layer 1 (Static Prefix) & Layer 2 (Task Snapshot): immutable throughout the run
         static_prefix = LLMMessage(
@@ -178,6 +187,7 @@ class BaseAgent:
         consecutive_failed_tool_steps = 0
         last_failed_step_sig: str | None = None
         same_failed_step_streak = 0
+        dynamic_max_tokens: int | None = self.max_tokens
         reasoning_trace: list[str] = []
         tool_traces: list[ToolTrace] = []
 
@@ -230,11 +240,35 @@ class BaseAgent:
             total_compacted += newly_compacted
             messages = [static_prefix, task_snapshot, *effective_tail]
 
-            req = LLMRequest(
-                messages=messages,
-                tools=tools,
-                json_schema=json_schema,
+            # Finalization nudge: on the last allowed step of a structured-output turn (max_steps >= 3),
+            # disable further tool calls so Critic/Tester/Architect emit their JSON verdict cleanly.
+            is_final_nudge = (
+                output_model is not None
+                and self.max_steps >= 3
+                and steps == self.max_steps
+                and bool(tools)
             )
+            step_tools = [] if is_final_nudge else tools
+            if is_final_nudge:
+                messages.append(
+                    LLMMessage(
+                        role="user",
+                        content=(
+                            f"[FINAL STEP BUDGET REACHED ({steps}/{self.max_steps})] "
+                            "Do NOT call any more tools. Using the evidence you already gathered, "
+                            f"return ONLY a complete, valid JSON object matching '{output_model.__name__}'."
+                        ),
+                    )
+                )
+
+            req_kwargs: dict[str, Any] = {
+                "messages": messages,
+                "tools": step_tools,
+                "json_schema": json_schema,
+            }
+            if dynamic_max_tokens is not None:
+                req_kwargs["max_tokens"] = dynamic_max_tokens
+            req = LLMRequest(**req_kwargs)
 
             try:
                 resp = self.router.complete_for_role(
@@ -268,6 +302,38 @@ class BaseAgent:
 
             if resp.reasoning:
                 reasoning_trace.append(resp.reasoning)
+
+            if step_callback is not None:
+                tool_labels = [
+                    f"{tc.name}({tc.arguments.get('path') or tc.arguments.get('command') or tc.arguments.get('pattern') or ''})"
+                    for tc in resp.tool_calls[:4]
+                ]
+                action_desc = (
+                    f"调用工具: {', '.join(tool_labels)}"
+                    if tool_labels
+                    else (
+                        "输出阶段响应"
+                        if output_model is None
+                        else f"生成结构化输出 ({output_model.__name__})"
+                    )
+                )
+                try:
+                    step_callback(
+                        {
+                            "role": self.role,
+                            "node_id": node_id,
+                            "step": steps,
+                            "max_steps": self.max_steps,
+                            "model_alias": resp.model_alias or self.model_override or "",
+                            "stop_reason": resp.stop_reason,
+                            "reasoning_snippet": (resp.reasoning or "")[:1200],
+                            "action_summary": action_desc[:260],
+                            "tools_called": tool_labels,
+                            "content_preview": (resp.content or "")[:800],
+                        }
+                    )
+                except (RuntimeError, ValueError, TypeError, OSError):
+                    logger.debug("step_callback failed for role '%s'", self.role, exc_info=True)
 
             # Re-check steering immediately after LLM return so manual Abort halts before tool execution
             steered_post_llm = _poll_steering(steps, steps)
@@ -375,7 +441,32 @@ class BaseAgent:
                 continue
 
             # Branch B: Final text response (optionally validated against Pydantic output_model)
+            truncated_stop = (resp.stop_reason or "").strip().lower() in (
+                "max_tokens",
+                "length",
+            )
             if output_model is None:
+                if (
+                    truncated_stop
+                    and not resp.content.strip()
+                    and validation_attempts < max_validation_retries
+                ):
+                    validation_attempts += 1
+                    dynamic_max_tokens = min(
+                        32_768, max(dynamic_max_tokens or 16_384, 8_192) * 2
+                    )
+                    dynamic_tail.append(
+                        LLMMessage(
+                            role="user",
+                            content=(
+                                f"[OUTPUT TRUNCATED (stop_reason={resp.stop_reason})] "
+                                "Your previous reply hit the output token limit during reasoning before "
+                                f"emitting text. Output budget has been raised to {dynamic_max_tokens}; "
+                                "please write a concise, complete final answer directly."
+                            ),
+                        )
+                    )
+                    continue
                 return AgentRunResult(
                     status="completed",
                     role=self.role,
@@ -415,17 +506,26 @@ class BaseAgent:
                         tool_traces=tool_traces,
                         error=f"Structured output validation failed after {validation_attempts} attempts: {exc}",
                     )
-                dynamic_tail.append(LLMMessage(role="assistant", content=resp.content))
-                dynamic_tail.append(
-                    LLMMessage(
-                        role="user",
-                        content=(
-                            "[SCHEMA VALIDATION ERROR] Your previous output did not match the "
-                            f"required JSON schema '{output_model.__name__}':\n{exc}\n"
-                            "Return ONLY a valid JSON object conforming strictly to the schema."
-                        ),
+                if resp.content:
+                    dynamic_tail.append(LLMMessage(role="assistant", content=resp.content))
+                if truncated_stop:
+                    dynamic_max_tokens = min(
+                        32_768, max(dynamic_max_tokens or 16_384, 8_192) * 2
                     )
-                )
+                    retry_msg = (
+                        f"[OUTPUT TRUNCATED (stop_reason={resp.stop_reason})] "
+                        "Your previous JSON output was cut off at the token limit before closing. "
+                        f"Output token budget has been raised to {dynamic_max_tokens}. "
+                        f"Keep descriptions concise and return ONLY a complete, valid JSON object "
+                        f"conforming strictly to '{output_model.__name__}'."
+                    )
+                else:
+                    retry_msg = (
+                        "[SCHEMA VALIDATION ERROR] Your previous output did not match the "
+                        f"required JSON schema '{output_model.__name__}':\n{exc}\n"
+                        "Return ONLY a valid JSON object conforming strictly to the schema."
+                    )
+                dynamic_tail.append(LLMMessage(role="user", content=retry_msg))
                 continue
 
         return AgentRunResult(

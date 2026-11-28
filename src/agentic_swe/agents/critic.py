@@ -10,7 +10,7 @@ Implements ARCHITECTURE_v2.md §2.2 Decision Defense Line #3:
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -171,6 +171,7 @@ class CriticAgent:
         prior_findings: list[CriticFinding] | None = None,
         max_validation_retries: int = 2,
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+        step_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentRunResult[CriticReview]:
         prompt = build_critic_review_prompt(
             goal=goal,
@@ -185,6 +186,7 @@ class CriticAgent:
             output_model=CriticReview,
             max_validation_retries=max_validation_retries,
             steering_callback=steering_callback,
+            step_callback=step_callback,
         )
 
     def arbitrate_amendment(
@@ -195,6 +197,7 @@ class CriticAgent:
         git_diff: str = "",
         max_validation_retries: int = 2,
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+        step_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentRunResult[CriticAmendmentVerdict]:
         prompt = build_critic_arbitration_prompt(
             request=request,
@@ -207,4 +210,5 @@ class CriticAgent:
             output_model=CriticAmendmentVerdict,
             max_validation_retries=max_validation_retries,
             steering_callback=steering_callback,
+            step_callback=step_callback,
         )

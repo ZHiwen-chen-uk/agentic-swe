@@ -63,6 +63,7 @@ class StartRunRequest(BaseModel):
     enable_critic: bool = True
     require_approval: bool = False
     enable_librarian: bool = False
+    read_only_audit: bool = False
     budget_usd: float | None = Field(default=None, gt=0.0)
 
 
@@ -445,6 +446,7 @@ class DashboardApp:
                         enable_critic=req.enable_critic,
                         require_approval=req.require_approval,
                         enable_librarian=req.enable_librarian,
+                        read_only_audit=req.read_only_audit,
                         budget_usd=req.budget_usd,
                     )
                     return self._json_resp(HTTPStatus.OK, info)

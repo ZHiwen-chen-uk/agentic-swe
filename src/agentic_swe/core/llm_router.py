@@ -762,6 +762,7 @@ class LLMRouter:
         if self.cost_tracker is not None:
             self.cost_tracker.check_budget()
 
+        route_max_tokens: int | None = None
         if model_override:
             override_model = self.registry.get_model(model_override)
             if role in self.registry.roles:
@@ -771,6 +772,7 @@ class LLMRouter:
                     *[m for m in role_chain if m.alias != override_model.alias],
                 ]
                 route = self.registry.roles[role]
+                route_max_tokens = route.max_tokens
                 default_temp = (
                     route.temperature
                     if route.temperature is not None
@@ -782,19 +784,21 @@ class LLMRouter:
         else:
             chain = self.registry.get_role_chain(role)
             route = self.registry.roles[role]
+            route_max_tokens = route.max_tokens
             default_temp = (
                 route.temperature
                 if route.temperature is not None
                 else self.registry.defaults.temperature
             )
 
-        effective_request = request.model_copy(
-            update={
-                "temperature": (
-                    request.temperature if request.temperature is not None else default_temp
-                )
-            }
-        )
+        req_updates: dict[str, Any] = {
+            "temperature": (
+                request.temperature if request.temperature is not None else default_temp
+            )
+        }
+        if "max_tokens" not in request.model_fields_set and route_max_tokens is not None:
+            req_updates["max_tokens"] = route_max_tokens
+        effective_request = request.model_copy(update=req_updates)
 
         defaults = self.registry.defaults
         errors: list[str] = []

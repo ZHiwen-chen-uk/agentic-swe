@@ -55,6 +55,7 @@ class WorktreeManager:
             ["git", *args],
             cwd=str(cwd or self.repo_root),
             env=build_safe_shell_env(),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

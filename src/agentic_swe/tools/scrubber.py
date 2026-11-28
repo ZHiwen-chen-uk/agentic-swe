@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -152,9 +153,33 @@ def build_safe_shell_env(
     return env
 
 
+def resolve_console_python(executable: str | None = None) -> str:
+    """Resolve `python.exe` when running under Windows GUI `pythonw.exe`.
+
+    Spawning `pytest` or `venv` via `pythonw.exe` detaches from hidden headless consoles,
+    causing child CUI tools (e.g. `git.exe`) to flash visible cmd windows and hit
+    `WinError 6` / `WinError 50` on inherited invalid standard handles.
+    """
+    exe = executable or sys.executable
+    if os.name == "nt":
+        p = Path(exe)
+        if p.name.lower() == "pythonw.exe":
+            sibling = p.with_name("python.exe")
+            if sibling.is_file():
+                return str(sibling)
+    return exe
+
+
 def win_subprocess_kwargs(extra_flags: int = 0) -> dict[str, Any]:
-    """Return Windows creationflags that suppress flashing console windows under pythonw."""
+    """Return Windows creationflags + SW_HIDE startupinfo to suppress console flashes."""
     if os.name != "nt":
         return {}
     no_window = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
-    return {"creationflags": no_window | extra_flags}
+    kwargs: dict[str, Any] = {"creationflags": no_window | extra_flags}
+    startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+    if startupinfo_cls is not None:
+        si = startupinfo_cls()
+        si.dwFlags |= int(getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001))
+        si.wShowWindow = int(getattr(subprocess, "SW_HIDE", 0))
+        kwargs["startupinfo"] = si
+    return kwargs

@@ -236,23 +236,28 @@ roles:
     primary: gemini-4-neon
     fallbacks: [gemini-3.1-pro, gemini-3.8-flash, gpt-5.5]
     temperature: 0.2
+    max_tokens: 16384
   # 反对层（红队反方）：OpenAI 最高级可调用旗舰 gpt-5.5
   critic:
     primary: gpt-5.5
     fallbacks: [gpt-5.4, gemini-3-flash]
     temperature: 0.1
+    max_tokens: 16384
   # 核心开发：轻量高速高性价比编码主力 gpt-5.4-mini
   coder:
     primary: gpt-5.4-mini
     fallbacks: [gemini-3-flash, gpt-5.4, local-qwen-coder]
     temperature: 0.0
+    max_tokens: 16384
   # 质量测试与运行校验：极速免费可用 gemini-3-flash
   tester:
     primary: gemini-3-flash
     fallbacks: [gemini-3.1-flash-lite, gpt-5.4-mini]
     temperature: 0.0
+    max_tokens: 16384
   # 记忆蒸馏（按需小隔间）：超轻量无冗余思考 gemini-3.1-flash-lite
   librarian:
     primary: gemini-3.1-flash-lite
     fallbacks: [gemini-3-flash, gpt-5.4-mini]
     temperature: 0.1
+    max_tokens: 8192

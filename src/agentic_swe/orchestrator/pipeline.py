@@ -75,6 +75,8 @@ class PipelineConfig(BaseModel):
     tester_context_budget_chars: int = Field(default=16_000, gt=500)
     auto_init_git: bool = True
     shell_timeout_sec: float = Field(default=60.0, gt=0.0)
+    read_only_audit: bool = False
+    scoped_node_tests: bool = False
     gate: IntegrationGateConfig = Field(default_factory=IntegrationGateConfig)
 
     @classmethod
@@ -158,6 +160,7 @@ class SerialPipeline:
             ["git", *args],
             cwd=str(self.workspace_root),
             env=build_safe_shell_env(),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -165,6 +168,157 @@ class SerialPipeline:
             timeout=30,
             check=False,
             **win_subprocess_kwargs(),
+        )
+
+    @staticmethod
+    def _build_plan_allocation(plan: ArchitectPlan) -> tuple[list[dict[str, Any]], str]:
+        """Synthesize a plain-language task breakdown for UI inspection without altering JSON contracts."""
+        items: list[dict[str, Any]] = []
+        lines: list[str] = [f"共拆分为 {len(plan.nodes)} 个任务节点："]
+        for idx, n in enumerate(plan.nodes, start=1):
+            deps = ", ".join(n.depends_on) if n.depends_on else "无（可直接并行启动）"
+            targets = ", ".join(n.target_files) if n.target_files else "（只读/无改动）"
+            tests = ", ".join(n.test_files) if n.test_files else "（由测试工位自动补全）"
+            items.append(
+                {
+                    "id": n.id,
+                    "title": n.title,
+                    "depends_on": list(n.depends_on),
+                    "target_files": list(n.target_files),
+                    "test_files": list(n.test_files),
+                    "acceptance_criteria": list(n.acceptance_criteria[:4]),
+                }
+            )
+            lines.append(
+                f"{idx}. [{n.id}] {n.title}\n"
+                f"   · 分配给核心开发（Coder）：{targets}\n"
+                f"   · 分配给质量测试（Tester）：{tests}\n"
+                f"   · 前置依赖：{deps}"
+            )
+        return items, "\n".join(lines)
+
+    @staticmethod
+    def _make_step_emitter(
+        event_bus: EventBus,
+        *,
+        role: str,
+        worker_id: str | None = None,
+        node_id: str | None = None,
+    ) -> Callable[[dict[str, Any]], None]:
+        def _emit(info: dict[str, Any]) -> None:
+            step = info.get("step")
+            max_steps = info.get("max_steps")
+            action = str(info.get("action_summary") or "").strip()
+            event_bus.emit(
+                "AGENT_STEP",
+                node_id=node_id or info.get("node_id"),
+                role=role,
+                summary=f"[{role}] Step {step}/{max_steps}: {action}"[:180],
+                data={
+                    **info,
+                    "worker_id": worker_id or f"station_{role}",
+                },
+            )
+
+        return _emit
+
+    def _run_read_only_audit(
+        self,
+        *,
+        state: ProjectState,
+        admin_exec: LocalExecutor,
+        event_bus: EventBus,
+        state_path: Path,
+        events_path: Path,
+        repo_map: str = "",
+    ) -> PipelineResult:
+        """Execute a pure read-only Architect analysis/consultation without modifying repository files."""
+        state.status = "planning"
+        state.save(state_path)
+        list_res = admin_exec.list_dir(".", max_depth=3)
+        repo_overview = list_res.output if list_res.ok else ""
+        wiki_index = self.context_packer.wiki_repo.list_index()
+
+        event_bus.emit(
+            "ARCHITECT_STARTED",
+            role="architect",
+            summary="Architect read-only audit & consultation started.",
+            data={"read_only_audit": True, "worker_id": "station_architect"},
+        )
+        architect = ArchitectAgent(
+            router=self.router,
+            executor=admin_exec,
+            max_steps=self.config.architect_max_steps,
+        )
+        res = architect.audit(
+            goal=state.goal,
+            repo_overview=repo_overview,
+            repo_map=repo_map,
+            wiki_index=wiki_index,
+            steering_callback=self.steering_callback,
+            step_callback=self._make_step_emitter(
+                event_bus, role="architect", worker_id="station_architect"
+            ),
+        )
+        if res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
+            terminal: PipelineStatus = (
+                "paused"
+                if res.status == "paused"
+                else ("aborted" if res.status == "aborted" else "escalated")
+            )
+            state.status = terminal
+            state.escalation_summary = res.error or f"Architect audit stopped with {res.status}."
+            self._sync_cost_summary(state)
+            state.save(state_path)
+            ev_type = (
+                "PIPELINE_PAUSED"
+                if terminal == "paused"
+                else ("PIPELINE_ABORTED" if terminal == "aborted" else "PIPELINE_ESCALATED")
+            )
+            event_bus.emit(ev_type, role="architect", summary=state.escalation_summary)
+            return PipelineResult(
+                status=terminal,
+                state=state,
+                state_path=str(state_path),
+                events_path=str(events_path),
+                completed_nodes=[],
+                message=state.escalation_summary,
+            )
+
+        report_text = res.content.strip() or "只读分析已完成，但模型未返回正文内容。"
+        reasoning_preview = "\n\n".join(res.reasoning_trace[-3:])[:2500]
+        state.plan_summary = report_text
+        state.status = "completed"
+        self._sync_cost_summary(state)
+        state.save(state_path)
+        event_bus.emit(
+            "ARCHITECT_PLAN_CREATED",
+            role="architect",
+            summary=f"只读架构分析完成：{report_text[:120]}",
+            data={
+                "read_only_audit": True,
+                "node_ids": [],
+                "summary": report_text,
+                "allocation": [],
+                "allocation_text": "当前处于「📖 只读分析」模式：仅由方案决策官只读查阅源码并输出报告，未派发任何代码修改任务。",
+                "reasoning_preview": reasoning_preview,
+                "tool_traces": [t.model_dump() for t in res.tool_traces[-10:]],
+                "worker_id": "station_architect",
+            },
+        )
+        event_bus.emit(
+            "PIPELINE_COMPLETED",
+            role="architect",
+            summary="只读架构分析与自检已完成（未对代码仓库进行任何修改）。",
+            data={"read_only_audit": True, "cost_summary": state.cost_summary},
+        )
+        return PipelineResult(
+            status="completed",
+            state=state,
+            state_path=str(state_path),
+            events_path=str(events_path),
+            completed_nodes=[],
+            message="Read-only audit completed successfully.",
         )
 
     def _make_admin_executor(self, tool_log_dir: Path) -> LocalExecutor:
@@ -355,6 +509,15 @@ class SerialPipeline:
                 )
 
             state.save(state_path)
+
+            if self.config.read_only_audit:
+                return self._run_read_only_audit(
+                    state=state,
+                    admin_exec=admin_exec,
+                    event_bus=event_bus,
+                    state_path=state_path,
+                    events_path=events_path,
+                )
 
             replan_feedback = ""
             if state.replan_history:
@@ -557,6 +720,9 @@ class SerialPipeline:
                 replan_feedback=replan_feedback,
                 validation_errors=validation_errors,
                 steering_callback=self.steering_callback,
+                step_callback=self._make_step_emitter(
+                    event_bus, role="architect", worker_id="station_architect"
+                ),
             )
 
             if res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
@@ -597,11 +763,20 @@ class SerialPipeline:
                 continue
 
             plan: ArchitectPlan = res.parsed
+            alloc_items, alloc_text = self._build_plan_allocation(plan)
             event_bus.emit(
                 "ARCHITECT_PLAN_CREATED",
                 role="architect",
                 summary=f"Architect proposed {len(plan.nodes)} node(s): {plan.summary[:120]}",
-                data={"node_ids": [n.id for n in plan.nodes], "summary": plan.summary},
+                data={
+                    "node_ids": [n.id for n in plan.nodes],
+                    "summary": plan.summary,
+                    "allocation": alloc_items,
+                    "allocation_text": alloc_text,
+                    "reasoning_preview": "\n\n".join(res.reasoning_trace[-3:])[:2500],
+                    "tool_traces": [t.model_dump() for t in res.tool_traces[-10:]],
+                    "worker_id": "station_architect",
+                },
             )
 
             dag_res = validate_task_dag(
@@ -692,6 +867,12 @@ class SerialPipeline:
             failure_feedback=failure_feedback,
             amendment_notes=amendment_notes,
             steering_callback=self.steering_callback,
+            step_callback=self._make_step_emitter(
+                event_bus,
+                role="coder",
+                worker_id=coder_worker_id or "station_coder",
+                node_id=node.id,
+            ),
         )
 
     def _run_vip_cli_chain(
@@ -1202,6 +1383,20 @@ class SerialPipeline:
                     "worker_id": active_coder_wid,
                     "model_alias": active_coder_model,
                     "cli_mode": cli_outcome is not None,
+                    "output_summary": node.last_coder_summary,
+                    "modified_files": (
+                        list(coder_report.modified_files) if coder_report is not None else []
+                    ),
+                    "reasoning_preview": (
+                        "\n\n".join(coder_res.reasoning_trace[-3:])[:2000]
+                        if coder_res is not None
+                        else ""
+                    ),
+                    "tool_traces": (
+                        [t.model_dump() for t in coder_res.tool_traces[-10:]]
+                        if coder_res is not None
+                        else []
+                    ),
                 },
             )
 
@@ -1356,6 +1551,12 @@ class SerialPipeline:
                 locked_test_files=effective_locked_tests,
                 amendment_notes=amendment_notes_for_tester,
                 steering_callback=self.steering_callback,
+                step_callback=self._make_step_emitter(
+                    event_bus,
+                    role="tester",
+                    worker_id=tester_worker_id or "station_tester",
+                    node_id=node.id,
+                ),
             )
 
             # Deterministic post-Tester file audit (blocks src/ edits & locked test tampering!)
@@ -1428,8 +1629,15 @@ class SerialPipeline:
                     f"{node.last_tester_summary[:120]}"
                 ),
                 data={
+                    "worker_id": tester_worker_id or "station_tester",
+                    "model_alias": tester_model_override,
                     "status": tester_res.status,
                     "reported_passed": tester_report.passed if tester_report else False,
+                    "output_summary": node.last_tester_summary,
+                    "failed_count": tester_report.failed_count if tester_report else 0,
+                    "failure_output": (tester_report.failure_output[:1000] if tester_report else ""),
+                    "reasoning_preview": "\n\n".join(tester_res.reasoning_trace[-3:])[:2000],
+                    "tool_traces": [t.model_dump() for t in tester_res.tool_traces[-10:]],
                     "locked_test_files": node.locked_test_files,
                     "debug_test_files": node.debug_test_files,
                 },
@@ -1438,7 +1646,12 @@ class SerialPipeline:
             # ------------------------------------------------------------------
             # 3. DETERMINISTIC INTEGRATION GATE (AST + Lint/Typecheck + Pytest)
             # ------------------------------------------------------------------
-            gate_report = gate.verify()
+            scoped_tests = (
+                list(dict.fromkeys([*node.test_files, *node.locked_test_files]))
+                if self.config.scoped_node_tests
+                else None
+            )
+            gate_report = gate.verify(scoped_test_files=scoped_tests)
             if gate_report.passed:
                 event_bus.emit(
                     "INTEGRATION_GATE_PASSED",

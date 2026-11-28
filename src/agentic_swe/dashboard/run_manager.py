@@ -31,6 +31,7 @@ from agentic_swe.core.steering import SteeringController
 from agentic_swe.knowledge.context_packer import ContextPacker, JsonlRAGStore
 from agentic_swe.knowledge.repo_map import RepoMapBuilder
 from agentic_swe.knowledge.wiki_manager import WikiManager, compute_dependencies_hash
+from agentic_swe.orchestrator.gates import IntegrationGateConfig
 from agentic_swe.orchestrator.parallel_pipeline import ParallelDAGPipeline, ParallelPipelineConfig
 from agentic_swe.orchestrator.pipeline import PipelineResult
 from agentic_swe.tools.scrubber import win_subprocess_kwargs
@@ -96,6 +97,7 @@ def pick_native_folder(initial_dir: str | None = None) -> str | None:
         try:
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=120,
@@ -147,6 +149,7 @@ class CockpitRuntime:
         self._run_thread: threading.Thread | None = None
 
         self._recent_events: list[PipelineEvent] = []
+        self._agent_traces: dict[str, dict[str, Any]] = {}
         self._sse_queues: list[queue.Queue[PipelineEvent]] = []
         self._custom_stations: list[dict[str, Any]] = []
         self._extra_role_seats: list[dict[str, Any]] = []
@@ -744,11 +747,138 @@ class CockpitRuntime:
 
         return q, _unsub
 
+    def _record_agent_trace_locked(self, ev: PipelineEvent) -> None:
+        et = ev.event_type
+        data = ev.data or {}
+        role = ev.role or ""
+        wid = str(data.get("worker_id") or (f"station_{role}" if role else ""))
+        keys = [k for k in (wid, role) if k]
+        if not keys:
+            return
+
+        def _ensure(key: str) -> dict[str, Any]:
+            cur = self._agent_traces.get(key)
+            if cur is None:
+                cur = {
+                    "key": key,
+                    "role": role or key,
+                    "model_alias": "",
+                    "status": "idle",
+                    "step": 0,
+                    "max_steps": 0,
+                    "node_id": None,
+                    "action_summary": "",
+                    "reasoning": "",
+                    "allocation_text": "",
+                    "allocation": [],
+                    "output_summary": "",
+                    "recent_steps": [],
+                    "tool_traces": [],
+                    "updated_at": ev.timestamp,
+                }
+                self._agent_traces[key] = cur
+            return cur
+
+        for key in keys:
+            entry = _ensure(key)
+            entry["updated_at"] = ev.timestamp
+            if ev.node_id:
+                entry["node_id"] = ev.node_id
+            if data.get("model_alias"):
+                entry["model_alias"] = str(data["model_alias"])
+
+            if et == "AGENT_STEP":
+                entry["status"] = "working"
+                entry["step"] = int(data.get("step") or entry["step"])
+                entry["max_steps"] = int(data.get("max_steps") or entry["max_steps"])
+                action = str(data.get("action_summary") or ev.summary or "")
+                entry["action_summary"] = action
+                if data.get("reasoning_snippet"):
+                    entry["reasoning"] = str(data["reasoning_snippet"])
+                if data.get("content_preview"):
+                    entry["output_summary"] = str(data["content_preview"])
+                hist = entry["recent_steps"]
+                hist.append(
+                    {
+                        "time": ev.timestamp,
+                        "step": entry["step"],
+                        "action": action[:180],
+                    }
+                )
+                if len(hist) > 15:
+                    entry["recent_steps"] = hist[-15:]
+            elif et in ("ARCHITECT_STARTED", "CRITIC_REVIEW_STARTED", "CODER_STARTED", "TESTER_STARTED"):
+                entry["status"] = "working"
+                entry["action_summary"] = ev.summary
+            elif et == "ARCHITECT_PLAN_CREATED":
+                entry["status"] = "done"
+                entry["action_summary"] = "方案规划完成"
+                if data.get("summary"):
+                    entry["output_summary"] = str(data["summary"])
+                if data.get("allocation_text"):
+                    entry["allocation_text"] = str(data["allocation_text"])
+                if isinstance(data.get("allocation"), list):
+                    entry["allocation"] = list(data["allocation"])
+                if data.get("reasoning_preview"):
+                    entry["reasoning"] = str(data["reasoning_preview"])
+                if isinstance(data.get("tool_traces"), list):
+                    entry["tool_traces"] = list(data["tool_traces"])
+            elif et == "CRITIC_REVIEW_FINISHED":
+                approved = data.get("approved") is not False
+                entry["status"] = "done" if approved else "alert"
+                entry["action_summary"] = ev.summary
+                if data.get("summary"):
+                    entry["output_summary"] = str(data["summary"])
+                if data.get("blocker_details"):
+                    entry["allocation_text"] = "发现 Blocker 反对意见：\n" + "\n".join(
+                        f"- {b}" for b in data["blocker_details"]
+                    )
+                elif approved:
+                    entry["allocation_text"] = "红队查证完成：未发现 Blocker 级别漏洞，批准放行。"
+                if data.get("reasoning_preview"):
+                    entry["reasoning"] = str(data["reasoning_preview"])
+                if isinstance(data.get("tool_traces"), list):
+                    entry["tool_traces"] = list(data["tool_traces"])
+            elif et == "CODER_FINISHED":
+                entry["status"] = "done" if data.get("status") == "completed" else "alert"
+                entry["action_summary"] = ev.summary
+                if data.get("output_summary"):
+                    entry["output_summary"] = str(data["output_summary"])
+                if data.get("modified_files"):
+                    entry["allocation_text"] = "本次修改文件：" + ", ".join(
+                        str(f) for f in data["modified_files"]
+                    )
+                if data.get("reasoning_preview"):
+                    entry["reasoning"] = str(data["reasoning_preview"])
+                if isinstance(data.get("tool_traces"), list):
+                    entry["tool_traces"] = list(data["tool_traces"])
+            elif et == "TESTER_FINISHED":
+                passed = bool(data.get("reported_passed"))
+                entry["status"] = "done" if passed else "alert"
+                entry["action_summary"] = ev.summary
+                out_sum = str(data.get("output_summary") or "")
+                fail_out = str(data.get("failure_output") or "")
+                entry["output_summary"] = (
+                    f"{out_sum}\n\n{fail_out}".strip() if fail_out else out_sum
+                )
+                if data.get("reasoning_preview"):
+                    entry["reasoning"] = str(data["reasoning_preview"])
+                if isinstance(data.get("tool_traces"), list):
+                    entry["tool_traces"] = list(data["tool_traces"])
+            elif et == "CLI_WORKER_COOLDOWN":
+                entry["status"] = "cooldown"
+                entry["action_summary"] = ev.summary
+                entry["output_summary"] = str(data.get("reason") or ev.summary)
+            elif et in ("PIPELINE_ESCALATED", "PIPELINE_ABORTED", "PIPELINE_PAUSED"):
+                entry["status"] = "alert"
+                entry["action_summary"] = ev.summary
+
     def _on_event(self, ev: PipelineEvent) -> None:
         with self._lock:
             self._recent_events.append(ev)
             if len(self._recent_events) > 400:
                 self._recent_events = self._recent_events[-300:]
+            self._record_agent_trace_locked(ev)
             subscribers = list(self._sse_queues)
 
         for q in subscribers:
@@ -768,6 +898,7 @@ class CockpitRuntime:
         enable_critic: bool = True,
         require_approval: bool = False,
         enable_librarian: bool = False,
+        read_only_audit: bool = False,
         budget_usd: float | None = None,
     ) -> dict[str, Any]:
         ws_path = Path(workspace_root).expanduser().resolve()
@@ -796,6 +927,7 @@ class CockpitRuntime:
             self._last_result = None
             self._last_error = None
             self._recent_events.clear()
+            self._agent_traces.clear()
             self.steering.reset()
 
         if run_dir not in self.billing_service.scan_roots:
@@ -826,6 +958,9 @@ class CockpitRuntime:
         roster_snap = self.get_roster()
         worker_pools = roster_snap.get("worker_pools") or {}
         coder_pool_len = len(worker_pools.get("coder") or [])
+        gate_timeout = max(180.0, self.app_config.safety.shell_timeout_sec * 3.0)
+        detected_venv = ws_path / ".venv"
+        venv_path = detected_venv if detected_venv.is_dir() else None
         cfg = ParallelPipelineConfig(
             max_fix_rounds=self.app_config.orchestrator.max_fix_rounds,
             max_replans=self.app_config.orchestrator.max_replans,
@@ -835,7 +970,9 @@ class CockpitRuntime:
             enable_parallel_worktrees=enable_parallel,
             max_parallel_workers=min(8, max(2, coder_pool_len)),
             enable_librarian=enable_librarian,
+            read_only_audit=read_only_audit,
             shell_timeout_sec=self.app_config.safety.shell_timeout_sec,
+            gate=IntegrationGateConfig(timeout_sec=gate_timeout),
             role_worker_pools=worker_pools,
         )
 
@@ -847,6 +984,7 @@ class CockpitRuntime:
             wiki_manager=self.wiki_manager,
             rag_jsonl_path=rag_path,
             run_dir=run_dir,
+            venv_path=venv_path,
             event_bus=event_bus,
             approval_callback=lambda st: self.steering.wait_for_plan_approval(st, timeout_sec=3600),
             amendment_callback=lambda req, st: self.steering.wait_for_amendment_approval(
@@ -906,6 +1044,7 @@ class CockpitRuntime:
             state_path = self._active_state_path
             last_err = self._last_error
             last_res = self._last_result
+            traces_copy = {k: dict(v) for k, v in self._agent_traces.items()}
 
         state_dict: dict[str, Any] | None = None
         if state_path is not None and state_path.is_file():
@@ -925,6 +1064,7 @@ class CockpitRuntime:
             "last_error": last_err,
             "steering": self.steering.status_snapshot(),
             "state": state_dict,
+            "agent_traces": traces_copy,
         }
 
     def recent_events(self, *, limit: int = 80) -> list[dict[str, Any]]:
@@ -1004,6 +1144,7 @@ class CockpitRuntime:
             self._last_result = None
             self._last_error = None
             self._recent_events.clear()
+            self._agent_traces.clear()
             self.steering.reset()
 
         return {

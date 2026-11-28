@@ -52,6 +52,7 @@ def is_docker_available(docker_bin: str = "docker") -> bool:
     try:
         proc = subprocess.run(
             [exe, "info", "--format", "{{.ServerVersion}}"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=5,
@@ -202,6 +203,7 @@ class DockerExecutor(LocalExecutor):
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             subprocess.run(
                 [self.sandbox_config.docker_bin, "rm", "-f", container_name],
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=10,

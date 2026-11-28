@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -138,6 +139,7 @@ class TesterAgent:
         amendment_notes: str = "",
         max_validation_retries: int = 2,
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+        step_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentRunResult[TesterReport]:
         prompt = build_tester_task_prompt(
             node=node,
@@ -154,4 +156,5 @@ class TesterAgent:
             output_model=TesterReport,
             max_validation_retries=max_validation_retries,
             steering_callback=steering_callback,
+            step_callback=step_callback,
         )

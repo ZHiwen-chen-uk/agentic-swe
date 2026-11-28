@@ -12,13 +12,13 @@ from __future__ import annotations
 import ast
 import os
 import re
-import sys
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy
+from agentic_swe.tools.scrubber import resolve_console_python
 
 _SKIP_DIRS = {
     ".git",
@@ -56,7 +56,7 @@ class IntegrationGateConfig(BaseModel):
     typecheck_command: str | None = None
     test_command: str | None = None
     require_tests: bool = True
-    timeout_sec: float = Field(default=60.0, gt=0.0)
+    timeout_sec: float = Field(default=180.0, gt=0.0)
 
 
 class IntegrationGateReport(BaseModel):
@@ -129,18 +129,22 @@ class IntegrationGate:
             output=f"AST syntax check passed ({len(files)} Python file(s)).",
         )
 
-    def _has_test_files(self) -> bool:
+    def _count_test_files(self) -> int:
         tests_dir = self.workspace_root / "tests"
         if not tests_dir.is_dir():
-            return False
+            return 0
+        count = 0
         for _, dirs, filenames in os.walk(tests_dir):
             dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
             for fname in filenames:
                 if fname.endswith(".py") and (
                     fname.startswith("test_") or fname.endswith("_test.py")
                 ):
-                    return True
-        return False
+                    count += 1
+        return count
+
+    def _has_test_files(self) -> bool:
+        return self._count_test_files() > 0
 
     def _make_shell_executor(self) -> LocalExecutor:
         py_paths = [str(self.workspace_root)]
@@ -172,7 +176,12 @@ class IntegrationGate:
         failed_cnt = sum(int(m) for m in failed_matches) if failed_matches else None
         return passed_cnt, failed_cnt
 
-    def verify(self, *, files_to_check: list[str] | None = None) -> IntegrationGateReport:
+    def verify(
+        self,
+        *,
+        files_to_check: list[str] | None = None,
+        scoped_test_files: list[str] | None = None,
+    ) -> IntegrationGateReport:
         """Execute all configured deterministic verification checks."""
         checks: list[GateCheckResult] = []
         passed_count: int | None = None
@@ -226,9 +235,22 @@ class IntegrationGate:
 
         # 4. Regression tests
         test_cmd = self.config.test_command
-        has_tests = self._has_test_files()
+        total_test_files = self._count_test_files()
+        has_tests = total_test_files > 0
         if test_cmd is None and has_tests:
-            test_cmd = f'"{sys.executable}" -m pytest -q'
+            py_exe = resolve_console_python()
+            valid_scoped: list[str] = []
+            if scoped_test_files and total_test_files > 5:
+                for rel in scoped_test_files:
+                    norm = rel.replace("\\", "/").lstrip("./")
+                    candidate = (self.workspace_root / norm).resolve()
+                    if candidate.is_relative_to(self.workspace_root) and candidate.is_file():
+                        valid_scoped.append(norm)
+            if valid_scoped:
+                targets = " ".join(f'"{t}"' for t in dict.fromkeys(valid_scoped))
+                test_cmd = f'"{py_exe}" -m pytest -q {targets}'
+            else:
+                test_cmd = f'"{py_exe}" -m pytest -q'
 
         if test_cmd is not None:
             res = shell_exec.run_shell(test_cmd, timeout_sec=self.config.timeout_sec)

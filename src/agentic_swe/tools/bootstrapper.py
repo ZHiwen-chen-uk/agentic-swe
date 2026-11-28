@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from agentic_swe.tools.scrubber import (
     build_safe_shell_env,
+    resolve_console_python,
     scrub_secrets,
     win_subprocess_kwargs,
 )
@@ -45,7 +45,7 @@ class EnvironmentBootstrapper:
             if venv_dir is not None
             else (self.workspace_root / ".venv").resolve()
         )
-        self.base_python = str(base_python or sys.executable)
+        self.base_python = str(base_python or resolve_console_python())
 
     def _bin_paths(self) -> tuple[Path, Path]:
         if os.name == "nt":
@@ -72,6 +72,7 @@ class EnvironmentBootstrapper:
                 [self.base_python, "-m", "venv", str(self.venv_dir)],
                 cwd=str(self.workspace_root),
                 env=build_safe_shell_env(),
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -116,6 +117,7 @@ class EnvironmentBootstrapper:
                     cmd,
                     cwd=str(self.workspace_root),
                     env=safe_env,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

@@ -142,7 +142,7 @@ class RoleRouteConfig(BaseModel):
     primary: str
     fallbacks: list[str] = Field(default_factory=list)
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
-    max_tokens: int = Field(default=4096, gt=0)
+    max_tokens: int = Field(default=8192, gt=0)
 
 
 class RouterDefaults(BaseModel):
