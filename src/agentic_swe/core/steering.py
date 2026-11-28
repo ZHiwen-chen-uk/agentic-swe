@@ -20,6 +20,15 @@ class SteeringSignal(BaseModel):
     hint: str | None = None
 
 
+class BudgetDecision(BaseModel):
+    """Human decision in response to a live near-budget-limit pause prompt."""
+
+    approved: bool
+    add_usd: float = 0.0
+    note: str = ""
+    decided_by: str = "human"
+
+
 class SteeringController:
     """Bridges live Dashboard UI hot-intervention controls with running agent loops.
 
@@ -48,6 +57,10 @@ class SteeringController:
         self._pending_amendments: dict[str, ContractAmendmentRequest] = {}
         self._amendment_decisions: dict[str, ApprovalDecision] = {}
         self._amendment_events: dict[str, threading.Event] = {}
+
+        self._pending_budget_request: dict[str, Any] | None = None
+        self._budget_decision: BudgetDecision | None = None
+        self._budget_event = threading.Event()
 
     @property
     def is_paused(self) -> bool:
@@ -95,6 +108,11 @@ class SteeringController:
                         decision="rejected", note=reason, decided_by="abort"
                     )
                     ev.set()
+            if self._pending_budget_request is not None and self._budget_decision is None:
+                self._budget_decision = BudgetDecision(
+                    approved=False, add_usd=0.0, note=reason, decided_by="abort"
+                )
+                self._budget_event.set()
 
     def reset(self) -> None:
         with self._lock:
@@ -108,6 +126,9 @@ class SteeringController:
             self._pending_amendments.clear()
             self._amendment_decisions.clear()
             self._amendment_events.clear()
+            self._pending_budget_request = None
+            self._budget_decision = None
+            self._budget_event.clear()
 
     def poll(self, _step: int, *, event_bus: EventBus | None = None) -> SteeringSignal:
         """Called by BaseAgent before each LLM invocation."""
@@ -209,6 +230,54 @@ class SteeringController:
             ev.set()
             return True
 
+    def has_pending_budget_request(self) -> bool:
+        with self._lock:
+            return self._pending_budget_request is not None
+
+    def wait_for_budget_decision(
+        self,
+        request_info: dict[str, Any],
+        *,
+        timeout_sec: float | None = None,
+        on_ready: Callable[[], None] | None = None,
+    ) -> BudgetDecision:
+        """Pause the active pipeline and wait for human approval to increase token budget."""
+        with self._lock:
+            if self._aborted:
+                return BudgetDecision(
+                    approved=False, add_usd=0.0, note=self._abort_reason, decided_by="abort"
+                )
+            was_paused = self._paused
+            self._paused = True
+            self._resume_event.clear()
+            self._pending_budget_request = dict(request_info)
+            self._budget_decision = None
+            self._budget_event.clear()
+            ev = self._budget_event
+
+        if on_ready is not None:
+            on_ready()
+
+        signaled = ev.wait(timeout=timeout_sec)
+        with self._lock:
+            self._pending_budget_request = None
+            dec = self._budget_decision
+            self._budget_decision = None
+            if not was_paused and not self._aborted:
+                self._paused = False
+                self._resume_event.set()
+            if signaled and dec is not None:
+                return dec
+            return BudgetDecision(approved=False, add_usd=0.0, note="Budget approval timed out.")
+
+    def submit_budget_decision(self, decision: BudgetDecision) -> bool:
+        with self._lock:
+            if self._pending_budget_request is None:
+                return False
+            self._budget_decision = decision
+            self._budget_event.set()
+            return True
+
     def status_snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -219,4 +288,10 @@ class SteeringController:
                 "pending_amendments": [
                     req.model_dump() for req in self._pending_amendments.values()
                 ],
+                "waiting_budget_approval": self._pending_budget_request is not None,
+                "pending_budget_request": (
+                    dict(self._pending_budget_request)
+                    if self._pending_budget_request is not None
+                    else None
+                ),
             }

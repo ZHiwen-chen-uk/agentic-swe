@@ -76,7 +76,7 @@ CLI_SEAT_SPECS: tuple[CLISeatSpec, ...] = (
         provider_name="Google 会员",
         binary_names=("agy.exe", "agy"),
         default_enabled=True,
-        default_window_limit=40,
+        default_window_limit=20,
         default_window_hours=5.0,
         login_command="agy",
         install_command="irm https://antigravity.google/cli/install.ps1 | iex",
@@ -89,7 +89,7 @@ CLI_SEAT_SPECS: tuple[CLISeatSpec, ...] = (
         provider_name="ChatGPT 会员",
         binary_names=("codex.cmd", "codex.exe", "codex"),
         default_enabled=True,
-        default_window_limit=45,
+        default_window_limit=20,
         default_window_hours=5.0,
         login_command="codex login",
         install_command="npm install -g @openai/codex",
@@ -102,7 +102,7 @@ CLI_SEAT_SPECS: tuple[CLISeatSpec, ...] = (
         provider_name="Claude 会员",
         binary_names=("claude.exe", "claude.cmd", "claude"),
         default_enabled=False,
-        default_window_limit=45,
+        default_window_limit=20,
         default_window_hours=5.0,
         login_command="claude login",
         install_command="npm install -g @anthropic-ai/claude-code",
@@ -116,7 +116,7 @@ class CLISeatState(BaseModel):
     """Persisted configuration & cooldown state for a single VIP CLI seat."""
 
     enabled: bool = True
-    window_limit: int = Field(default=40, ge=1, le=5000)
+    window_limit: int = Field(default=20, ge=1, le=5000)
     window_hours: float = Field(default=5.0, gt=0.1, le=168.0)
     binary_override: str = ""
     cooldown_until: str | None = None

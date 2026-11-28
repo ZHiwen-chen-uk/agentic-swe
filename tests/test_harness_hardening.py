@@ -5,15 +5,24 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from agentic_swe.agents.base_agent import BaseAgent
-from agentic_swe.config import AppConfig, ModelConfig, ModelsRegistry, RoleRouteConfig
+from agentic_swe.config import AppConfig, ModelConfig, ModelPricing, ModelsRegistry, RoleRouteConfig
 from agentic_swe.core.billing import BillingService
-from agentic_swe.core.cost_tracker import CostTracker
+from agentic_swe.core.cli_workers import CLISubscriptionManager
+from agentic_swe.core.cost_tracker import (
+    BudgetExceededError,
+    BudgetWarningContext,
+    CostTracker,
+    TokenUsage,
+)
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.core.llm_router import (
     BaseLLMAdapter,
@@ -27,7 +36,7 @@ from agentic_swe.core.llm_router import (
     _sanitize_gemini_schema,
 )
 from agentic_swe.core.state import ProjectState
-from agentic_swe.core.steering import SteeringSignal
+from agentic_swe.core.steering import BudgetDecision, SteeringController, SteeringSignal
 from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.dashboard.server import DashboardApp
 from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfig
@@ -680,4 +689,288 @@ def test_read_only_audit_mode_and_cockpit_agent_traces(tmp_path: Path) -> None:
         'id="optReadOnly"',
     ):
         assert token in html
+
+
+def test_vip_cli_default_window_limit_is_20(tmp_path: Path) -> None:
+    mgr = CLISubscriptionManager(
+        storage_path=tmp_path / "cli_usage_20.json",
+        binary_resolver_fn=lambda sid, _ov: f"/fake/{sid}",
+    )
+    snap = mgr.build_status_snapshot()
+    limits = {s["seat_id"]: s["window_limit"] for s in snap["seats"]}
+    assert limits == {
+        "cli_antigravity": 20,
+        "cli_codex": 20,
+        "cli_claude": 20,
+    }
+
+
+def test_proactive_budget_warning_approval_decline_and_concurrency() -> None:
+    model = ModelConfig(
+        alias="m_exp",
+        provider="openai",
+        model_id="m_exp",
+        api_key_env="OPENAI_API_KEY",
+        pricing_per_1m=ModelPricing(input=1000.0, output=1000.0),  # $0.001 / token
+    )
+    seen_ctxs: list[BudgetWarningContext] = []
+
+    def _approve_add_two(ctx: BudgetWarningContext) -> float | None:
+        seen_ctxs.append(ctx)
+        return 2.0
+
+    tracker = CostTracker(
+        run_id="r_budget_gate",
+        budget_usd=1.0,
+        budget_warn_ratio=0.85,
+        budget_approval_callback=_approve_add_two,
+    )
+
+    # Spend $0.50 (50% < 85%) -> no warning yet
+    tracker.record(
+        role="architect",
+        model=model,
+        usage=TokenUsage(input_tokens=500),
+        latency_ms=10,
+    )
+    assert len(seen_ctxs) == 0
+    assert tracker.budget_usd == 1.0
+
+    # Spend +$0.40 -> total $0.90 (90% >= 85%) -> triggers warning once, raises budget to $3.00!
+    tracker.record(
+        role="coder",
+        model=model,
+        usage=TokenUsage(input_tokens=400),
+        latency_ms=10,
+    )
+    assert len(seen_ctxs) == 1
+    assert seen_ctxs[0].pct_used >= 85.0
+    assert seen_ctxs[0].exceeded is False
+    assert "coder" in seen_ctxs[0].by_role_usd
+    assert tracker.budget_usd == 3.0
+
+    # Spend +$0.50 -> total $1.40 (46.7% of new $3.00 cap) -> no duplicate warning
+    tracker.record(
+        role="tester",
+        model=model,
+        usage=TokenUsage(input_tokens=500),
+        latency_ms=10,
+    )
+    assert len(seen_ctxs) == 1
+
+    # Concurrent threads hitting warning threshold simultaneously -> only ONE dialog callback fires!
+    concurrent_calls = 0
+    gate_started = threading.Event()
+    gate_release = threading.Event()
+
+    def _slow_approve(ctx: BudgetWarningContext) -> float | None:
+        nonlocal concurrent_calls
+        concurrent_calls += 1
+        gate_started.set()
+        gate_release.wait(timeout=2.0)
+        return 2.0
+
+    c_tracker = CostTracker(
+        run_id="r_conc",
+        budget_usd=1.0,
+        budget_warn_ratio=0.85,
+        budget_approval_callback=_slow_approve,
+    )
+    c_tracker.record(
+        role="coder",
+        model=model,
+        usage=TokenUsage(input_tokens=860),
+        latency_ms=10,
+        enforce_budget=False,
+    )
+    t1 = threading.Thread(target=c_tracker.check_budget)
+    t2 = threading.Thread(target=c_tracker.check_budget)
+    t1.start()
+    assert gate_started.wait(timeout=2.0)
+    t2.start()
+    time.sleep(0.05)
+    gate_release.set()
+    t1.join(timeout=2.0)
+    t2.join(timeout=2.0)
+    assert concurrent_calls == 1
+    assert c_tracker.budget_usd == 3.0
+
+    # Declining at >= 85% immediately stops cleanly with BudgetExceededError
+    d_tracker = CostTracker(
+        run_id="r_decline",
+        budget_usd=1.0,
+        budget_warn_ratio=0.85,
+        budget_approval_callback=lambda _ctx: None,
+    )
+    with pytest.raises(BudgetExceededError):
+        d_tracker.record(
+            role="architect",
+            model=model,
+            usage=TokenUsage(input_tokens=900),
+            latency_ms=10,
+        )
+
+
+def test_steering_budget_wait_pause_resume_and_abort() -> None:
+    ctrl = SteeringController()
+    holder: dict[str, BudgetDecision] = {}
+
+    def _waiter() -> None:
+        holder["dec"] = ctrl.wait_for_budget_decision(
+            {"spent_usd": 1.8, "budget_usd": 2.0, "stage_summary": "核心开发阶段"},
+            timeout_sec=5.0,
+        )
+
+    th = threading.Thread(target=_waiter, daemon=True)
+    th.start()
+    deadline = time.time() + 2.0
+    while not ctrl.has_pending_budget_request() and time.time() < deadline:
+        time.sleep(0.02)
+
+    snap = ctrl.status_snapshot()
+    assert snap["waiting_budget_approval"] is True
+    assert snap["paused"] is True
+    assert snap["pending_budget_request"]["stage_summary"] == "核心开发阶段"
+
+    assert ctrl.submit_budget_decision(BudgetDecision(approved=True, add_usd=3.0)) is True
+    th.join(timeout=2.0)
+    assert holder["dec"].approved is True
+    assert holder["dec"].add_usd == 3.0
+    assert ctrl.status_snapshot()["paused"] is False
+    assert ctrl.status_snapshot()["waiting_budget_approval"] is False
+
+    # Abort while waiting cleanly unblocks as declined
+    holder2: dict[str, BudgetDecision] = {}
+
+    def _waiter2() -> None:
+        holder2["dec"] = ctrl.wait_for_budget_decision({"spent_usd": 1.9, "budget_usd": 2.0})
+
+    th2 = threading.Thread(target=_waiter2, daemon=True)
+    th2.start()
+    while not ctrl.has_pending_budget_request():
+        time.sleep(0.02)
+    ctrl.abort("operator cancelled")
+    th2.join(timeout=2.0)
+    assert holder2["dec"].approved is False
+
+
+def test_cockpit_budget_apis_mid_run_pause_dialog_and_ui_tokens(tmp_path: Path) -> None:
+    repo = tmp_path / "budget_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+    models_yaml = Path(__file__).resolve().parents[1] / "models.yaml"
+    cfg = AppConfig.load(project_root=tmp_path, models_yaml=models_yaml)
+    # Give architect a deterministic expensive unit price so 1st step hits >= 85% of $1.00
+    arch_alias = cfg.registry.roles["architect"].primary
+    cfg.registry.models[arch_alias].pricing_per_1m = ModelPricing(input=1000.0, output=1000.0)
+
+    dialog_requests: list[dict[str, Any]] = []
+
+    def _mock_win_dialog(
+        req_info: dict[str, Any], should_close_fn: Any = None
+    ) -> tuple[bool, float] | None:
+        dialog_requests.append(dict(req_info))
+        # Simulate user clicking "Allow +$2.50 & Continue" on the Windows popup!
+        return (True, 2.5)
+
+    class _TwoStepAuditAdapter(BaseLLMAdapter):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            self.calls += 1
+            if self.calls == 1:
+                # 900 tokens * $0.001 = $0.90 -> 90% of $1.00 triggers proactive pause + popup!
+                return LLMResponse(
+                    tool_calls=[ToolCall(id="c1", name="list_dir", arguments={})],
+                    usage=TokenUsage(input_tokens=900, output_tokens=0),
+                )
+            # 2nd step spends $0.50 -> total $1.40 (would have exceeded $1.00 without the +$2.50 boost!)
+            return LLMResponse(
+                content="### 预算追加后的完整只读报告\n运行成功完成。",
+                usage=TokenUsage(input_tokens=500, output_tokens=0),
+            )
+
+    adapter = _TwoStepAuditAdapter()
+
+    def _router_factory(app_cfg: AppConfig, tracker: CostTracker) -> LLMRouter:
+        return LLMRouter(
+            registry=app_cfg.registry,
+            cost_tracker=tracker,
+            adapters={
+                "anthropic": adapter,
+                "openai": adapter,
+                "gemini": adapter,
+                "openai_compatible": adapter,
+            },
+        )
+
+    billing = BillingService.from_app_config(cfg)
+    runtime = CockpitRuntime(
+        app_config=cfg,
+        billing_service=billing,
+        router_factory=_router_factory,
+        budget_dialog_fn=_mock_win_dialog,
+    )
+    app = DashboardApp(billing, runtime=runtime)
+
+    # 1. Pre-run manual budget update via POST /api/runs/budget
+    upd = app.handle(
+        "POST",
+        "/api/runs/budget",
+        json.dumps({"budget_usd": 4.5}).encode("utf-8"),
+    )
+    assert upd.status == 200
+    assert upd.json()["budget_usd"] == 4.5
+    assert app.handle("GET", "/api/cockpit/status").json()["live_budget"]["default_budget_usd"] == 4.5
+
+    # 2. Launch run with explicit $1.00 max budget -> hits 90% -> Windows dialog approves +$2.50 -> succeeds!
+    start_resp = app.handle(
+        "POST",
+        "/api/runs/start",
+        json.dumps(
+            {
+                "goal": "Read-only audit with proactive budget warning",
+                "workspace_root": str(repo),
+                "budget_usd": 1.0,
+                "read_only_audit": True,
+                "enable_critic": False,
+            }
+        ).encode("utf-8"),
+    )
+    assert start_resp.status == 200
+
+    deadline = time.time() + 10.0
+    while runtime.cockpit_status()["running"] and time.time() < deadline:
+        time.sleep(0.05)
+
+    final_status = runtime.cockpit_status()
+    assert final_status["running"] is False
+    assert final_status["state"]["status"] == "completed"
+    assert final_status["live_budget"]["budget_usd"] == 3.5
+    assert final_status["live_budget"]["spent_usd"] >= 1.39
+    assert len(dialog_requests) == 1
+    assert "阶段" in dialog_requests[0]["stage_summary"]
+
+    ev_types = [e["event_type"] for e in runtime.recent_events(limit=100)]
+    assert "BUDGET_WARNING" in ev_types
+    assert "BUDGET_INCREASED" in ev_types
+
+    # 3. Verify UI contains pre-run budget input, live pill, approval handler & VIP default 20
+    html = app.handle("GET", "/").text
+    for token in (
+        'id="optBudgetUsd"',
+        'id="liveBudgetPill"',
+        "/api/runs/budget",
+        "/api/approvals/budget",
+        "decideBudget",
+        "BUDGET_WARNING",
+        "BUDGET_INCREASED",
+        "0 / 20",
+    ):
+        assert token in html
+
 

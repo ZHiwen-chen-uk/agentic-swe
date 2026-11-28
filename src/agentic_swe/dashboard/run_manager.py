@@ -23,11 +23,11 @@ from agentic_swe.config import (
 )
 from agentic_swe.core.billing import BillingService
 from agentic_swe.core.cli_workers import CLISubscriptionManager
-from agentic_swe.core.cost_tracker import CostTracker
+from agentic_swe.core.cost_tracker import BudgetWarningContext, CostTracker
 from agentic_swe.core.event_bus import EventBus, PipelineEvent
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import ApprovalDecision, ProjectState
-from agentic_swe.core.steering import SteeringController
+from agentic_swe.core.steering import BudgetDecision, SteeringController
 from agentic_swe.knowledge.context_packer import ContextPacker, JsonlRAGStore
 from agentic_swe.knowledge.repo_map import RepoMapBuilder
 from agentic_swe.knowledge.wiki_manager import WikiManager, compute_dependencies_hash
@@ -113,6 +113,243 @@ def pick_native_folder(initial_dir: str | None = None) -> str | None:
     return None
 
 
+def prompt_native_budget_dialog(
+    request_info: dict[str, Any],
+    *,
+    should_close_fn: Callable[[], bool] | None = None,
+) -> tuple[bool, float] | None:
+    """Display a topmost Windows prompt when task spend nears the budget cap.
+
+    Reports the current task stage & spend breakdown and lets the user approve adding
+    extra USD budget (with custom amount / quick presets) or decline and stop cleanly.
+    Returns `(approved, add_usd)` or `None` if resolved externally (e.g. via Cockpit UI).
+    """
+    if os.name != "nt":
+        return None
+
+    spent = float(request_info.get("spent_usd") or 0.0)
+    budget = float(request_info.get("budget_usd") or 2.0)
+    pct = float(request_info.get("pct_used") or 0.0)
+    stage_text = str(request_info.get("stage_summary") or "任务执行中")
+    suggested_add = float(request_info.get("suggested_add_usd") or max(1.0, round(budget, 2)))
+    by_role = request_info.get("by_role_usd") or {}
+    role_lines = " | ".join(
+        f"{k}: ${float(v):.3f}" for k, v in sorted(by_role.items(), key=lambda kv: -float(kv[1]))
+    )
+
+    try:
+        import ctypes
+
+        ctypes.windll.user32.MessageBeep(0x00000030)
+    except (OSError, AttributeError):
+        pass
+
+    # Prefer a clean topmost Tkinter dialog with custom add-budget amount + quick presets
+    try:
+        import tkinter as tk
+    except ImportError:
+        tk = None  # type: ignore[assignment]
+
+    if tk is not None:
+        try:
+            result_holder: dict[str, tuple[bool, float] | None] = {"value": None}
+            root = tk.Tk()
+            root.title("Agentic SWE — 即将达到花费上限")
+            root.configure(bg="#0f141f")
+            root.resizable(False, False)
+            root.attributes("-topmost", True)
+
+            w, h = 470, 355
+            sw = root.winfo_screenwidth()
+            sh = root.winfo_screenheight()
+            root.geometry(f"{w}x{h}+{max(40, (sw - w) // 2)}+{max(40, (sh - h) // 2)}")
+
+            header_lbl = tk.Label(
+                root,
+                text="⚠ 即将达到本次任务花费上限（任务流已暂停）",
+                bg="#0f141f",
+                fg="#facc15",
+                font=("Microsoft YaHei UI", 11, "bold"),
+                anchor="w",
+            )
+            header_lbl.pack(fill="x", padx=18, pady=(14, 6))
+
+            cost_lbl = tk.Label(
+                root,
+                text=f"当前已花费：${spent:.4f} / 最大上限：${budget:.2f}（已使用 {pct:.1f}%）",
+                bg="#161f31",
+                fg="#f8fafc",
+                font=("Consolas", 10, "bold"),
+                padx=10,
+                pady=7,
+                anchor="w",
+            )
+            cost_lbl.pack(fill="x", padx=18, pady=(0, 8))
+
+            stage_box = tk.Frame(root, bg="#131b2b", highlightbackground="#2c3e5e", highlightthickness=1)
+            stage_box.pack(fill="x", padx=18, pady=(0, 10))
+            tk.Label(
+                stage_box,
+                text="当前任务阶段报告：",
+                bg="#131b2b",
+                fg="#93c5fd",
+                font=("Microsoft YaHei UI", 9, "bold"),
+                anchor="w",
+            ).pack(fill="x", padx=10, pady=(7, 2))
+            tk.Label(
+                stage_box,
+                text=stage_text,
+                bg="#131b2b",
+                fg="#e2e8f0",
+                font=("Microsoft YaHei UI", 9),
+                justify="left",
+                wraplength=415,
+                anchor="w",
+            ).pack(fill="x", padx=10, pady=(0, 4))
+            if role_lines:
+                tk.Label(
+                    stage_box,
+                    text=f"角色花费：{role_lines}",
+                    bg="#131b2b",
+                    fg="#94a3b8",
+                    font=("Consolas", 8),
+                    justify="left",
+                    wraplength=415,
+                    anchor="w",
+                ).pack(fill="x", padx=10, pady=(0, 7))
+
+            add_var = tk.StringVar(value=f"{suggested_add:.2f}")
+            input_row = tk.Frame(root, bg="#0f141f")
+            input_row.pack(fill="x", padx=18, pady=(2, 6))
+            tk.Label(
+                input_row,
+                text="允许追加预算 (USD $)：",
+                bg="#0f141f",
+                fg="#e2e8f0",
+                font=("Microsoft YaHei UI", 9, "bold"),
+            ).pack(side="left")
+            entry = tk.Entry(
+                input_row,
+                textvariable=add_var,
+                width=10,
+                bg="#090d16",
+                fg="#fef08a",
+                insertbackground="#fef08a",
+                font=("Consolas", 10, "bold"),
+                relief="solid",
+                bd=1,
+            )
+            entry.pack(side="left", padx=(6, 10))
+
+            for preset in (1.0, 2.0, 5.0, 10.0):
+                tk.Button(
+                    input_row,
+                    text=f"+${preset:g}",
+                    bg="#1e293b",
+                    fg="#e2e8f0",
+                    activebackground="#334155",
+                    activeforeground="#ffffff",
+                    relief="flat",
+                    padx=6,
+                    pady=2,
+                    font=("Consolas", 9),
+                    command=lambda p=preset: add_var.set(f"{p:.2f}"),
+                ).pack(side="left", padx=2)
+
+            err_var = tk.StringVar(value="")
+            tk.Label(
+                root,
+                textvariable=err_var,
+                bg="#0f141f",
+                fg="#f87171",
+                font=("Microsoft YaHei UI", 8),
+                anchor="w",
+            ).pack(fill="x", padx=18)
+
+            def _approve() -> None:
+                try:
+                    val = float(add_var.get().strip())
+                except ValueError:
+                    err_var.set("请输入有效的正数金额（例如 2.00）")
+                    return
+                if val <= 0:
+                    err_var.set("追加金额必须大于 0")
+                    return
+                result_holder["value"] = (True, round(val, 4))
+                root.destroy()
+
+            def _decline() -> None:
+                result_holder["value"] = (False, 0.0)
+                root.destroy()
+
+            btn_row = tk.Frame(root, bg="#0f141f")
+            btn_row.pack(fill="x", padx=18, pady=(8, 12))
+            tk.Button(
+                btn_row,
+                text="⏹ 拒绝加额并停止任务",
+                bg="#7f1d1d",
+                fg="#fecaca",
+                activebackground="#991b1b",
+                activeforeground="#ffffff",
+                relief="flat",
+                padx=12,
+                pady=7,
+                font=("Microsoft YaHei UI", 9, "bold"),
+                command=_decline,
+            ).pack(side="left")
+            tk.Button(
+                btn_row,
+                text="✅ 允许增加预算并继续",
+                bg="#16a34a",
+                fg="#ffffff",
+                activebackground="#15803d",
+                activeforeground="#ffffff",
+                relief="flat",
+                padx=14,
+                pady=7,
+                font=("Microsoft YaHei UI", 9, "bold"),
+                command=_approve,
+            ).pack(side="right")
+
+            root.protocol("WM_DELETE_WINDOW", _decline)
+
+            def _poll_external() -> None:
+                if should_close_fn is not None and should_close_fn():
+                    result_holder["value"] = None
+                    root.destroy()
+                    return
+                root.after(250, _poll_external)
+
+            root.after(250, _poll_external)
+            root.lift()
+            root.focus_force()
+            root.mainloop()
+            return result_holder["value"]
+        except (tk.TclError, OSError, RuntimeError):
+            logger.debug("Tkinter budget dialog unavailable; falling back to Win32 MessageBoxW.")
+
+    # Fallback: native Win32 topmost MessageBoxW
+    try:
+        import ctypes
+
+        body = (
+            f"当前已花费：${spent:.4f} / 预算上限：${budget:.2f}（{pct:.1f}%）\n\n"
+            f"当前任务阶段：\n{stage_text}\n"
+            + (f"\n角色花费：{role_lines}\n" if role_lines else "")
+            + f"\n是否允许追加 ${suggested_add:.2f} 预算并继续运行？\n"
+            "选择「是」追加预算继续，选择「否」立即停止并安全回滚。"
+        )
+        # MB_YESNO (0x4) | MB_ICONWARNING (0x30) | MB_TOPMOST (0x40000) | MB_SETFOREGROUND (0x10000)
+        rc = ctypes.windll.user32.MessageBoxW(
+            0, body, "Agentic SWE — 即将达到花费上限", 0x00050034
+        )
+        if rc == 6:  # IDYES
+            return (True, round(suggested_add, 4))
+        return (False, 0.0)
+    except (OSError, AttributeError):
+        return None
+
+
 class CockpitRuntime:
     """Thread-safe runtime orchestrating live runs, SSE fanout, roster, folder picker & billing."""
 
@@ -124,6 +361,7 @@ class CockpitRuntime:
         wiki_manager: WikiManager | None = None,
         router_factory: RouterFactory | None = None,
         folder_picker_fn: Callable[[str | None], str | None] | None = None,
+        budget_dialog_fn: Callable[..., tuple[bool, float] | None] | None = None,
         cli_workers: CLISubscriptionManager | None = None,
     ) -> None:
         self.app_config = app_config
@@ -136,6 +374,8 @@ class CockpitRuntime:
             lambda cfg, tracker: LLMRouter(registry=cfg.registry, cost_tracker=tracker)
         )
         self._folder_picker = folder_picker_fn or pick_native_folder
+        self._budget_dialog_fn = budget_dialog_fn
+        self._budget_warn_ratio = 0.85
 
         self.steering = SteeringController(block_on_pause=True)
         self._lock = threading.Lock()
@@ -144,6 +384,8 @@ class CockpitRuntime:
         self._active_workspace: str = str(app_config.paths.project_root)
         self._active_state_path: Path | None = None
         self._active_events_path: Path | None = None
+        self._active_cost_tracker: CostTracker | None = None
+        self._active_event_bus: EventBus | None = None
         self._last_result: PipelineResult | None = None
         self._last_error: str | None = None
         self._run_thread: threading.Thread | None = None
@@ -873,6 +1115,64 @@ class CockpitRuntime:
                 entry["status"] = "alert"
                 entry["action_summary"] = ev.summary
 
+    def _describe_current_stage(self, state_path: Path | None) -> str:
+        """Build a concise Chinese status summary of the current pipeline stage for budget prompts."""
+        st: ProjectState | None = None
+        if state_path is not None and state_path.is_file():
+            try:
+                st = ProjectState.load(state_path)
+            except (OSError, ValueError):
+                st = None
+
+        with self._lock:
+            traces = {k: dict(v) for k, v in self._agent_traces.items()}
+
+        latest_trace = None
+        for tr in traces.values():
+            if latest_trace is None or str(tr.get("updated_at") or "") > str(
+                latest_trace.get("updated_at") or ""
+            ):
+                latest_trace = tr
+
+        role_names = {
+            "architect": "方案决策官 (Architect)",
+            "critic": "红队反方 (Critic)",
+            "coder": "核心开发 (Coder)",
+            "tester": "质量测试 (Tester)",
+            "librarian": "记忆蒸馏 (Librarian)",
+        }
+        active_desc = ""
+        if latest_trace is not None:
+            r_label = role_names.get(str(latest_trace.get("role") or ""), str(latest_trace.get("role") or ""))
+            step_txt = f"Step {latest_trace['step']}/{latest_trace['max_steps']}" if latest_trace.get("step") else ""
+            act = str(latest_trace.get("action_summary") or "").strip()
+            active_desc = " · ".join(p for p in (r_label, step_txt, act[:70]) if p)
+
+        if st is None:
+            return f"正在初始化任务{f'（{active_desc}）' if active_desc else ''}"
+
+        status_map = {
+            "planning": "方案规划阶段（Architect 查阅源码并拆解 DAG）",
+            "running": "工程执行与验证阶段（Coder ⇄ Tester）",
+            "replanning": f"重新规划阶段（Replan #{st.replan_count}/{st.max_replans}）",
+            "waiting_for_approval": "等待人工审批阶段",
+            "paused": "任务流已暂停",
+        }
+        stage_head = status_map.get(st.status, f"当前状态：{st.status}")
+        total_nodes = len(st.execution_order)
+        done_nodes = len(st.completed_node_ids())
+        parts = [stage_head]
+        if total_nodes > 0:
+            in_prog = [n for n in st.nodes.values() if n.status == "in_progress"]
+            node_bits = ", ".join(f"{n.id}(第{n.fix_rounds}轮)" for n in in_prog[:2])
+            parts.append(
+                f"DAG 进度：{done_nodes}/{total_nodes} 已完成"
+                + (f"；进行中：{node_bits}" if node_bits else "")
+            )
+        if active_desc:
+            parts.append(f"最近活跃：{active_desc}")
+        return "\n".join(parts)
+
     def _on_event(self, ev: PipelineEvent) -> None:
         with self._lock:
             self._recent_events.append(ev)
@@ -934,13 +1234,111 @@ class CockpitRuntime:
             self.billing_service.scan_roots.append(run_dir)
 
         effective_budget = (
-            budget_usd if budget_usd is not None else self.app_config.safety.default_budget_usd
+            float(budget_usd)
+            if budget_usd is not None
+            else float(self.app_config.safety.default_budget_usd)
         )
+        if budget_usd is not None and budget_usd > 0:
+            self.app_config.safety.default_budget_usd = round(float(budget_usd), 4)
         events_path = run_dir / "events.jsonl"
         event_bus = EventBus(run_id=run_id, events_path=events_path)
         event_bus.subscribe(self._on_event)
 
-        tracker = CostTracker(run_id=run_id, budget_usd=effective_budget)
+        def _handle_budget_warning(ctx: BudgetWarningContext) -> float | None:
+            stage_summary = self._describe_current_stage(run_dir / "state.json")
+            suggested_add = round(max(1.0, min(5.0, ctx.budget_usd)), 2)
+            req_info = {
+                "run_id": ctx.run_id,
+                "spent_usd": round(ctx.spent_usd, 6),
+                "budget_usd": round(ctx.budget_usd, 4),
+                "pct_used": ctx.pct_used,
+                "exceeded": ctx.exceeded,
+                "calls": ctx.calls,
+                "by_role_usd": ctx.by_role_usd,
+                "stage_summary": stage_summary,
+                "suggested_add_usd": suggested_add,
+            }
+            event_bus.emit(
+                "BUDGET_WARNING",
+                summary=(
+                    f"即将达到任务花费上限 (${ctx.spent_usd:.4f} / ${ctx.budget_usd:.2f}, "
+                    f"{ctx.pct_used:.1f}%)，已暂停等待确认是否追加预算。"
+                ),
+                data=req_info,
+            )
+
+            # Determine native Windows popup handler (auto-suppressed under pytest unless explicitly injected)
+            dialog_fn = self._budget_dialog_fn
+            if dialog_fn is None and os.name == "nt" and not os.environ.get("PYTEST_CURRENT_TEST"):
+                dialog_fn = prompt_native_budget_dialog
+
+            def _launch_native_dialog() -> None:
+                if dialog_fn is None:
+                    return
+
+                def _native_prompt_worker() -> None:
+                    try:
+                        ans = dialog_fn(
+                            req_info,
+                            should_close_fn=lambda: not self.steering.has_pending_budget_request(),
+                        )
+                    except TypeError:
+                        try:
+                            ans = dialog_fn(req_info)
+                        except (RuntimeError, ValueError, TypeError, OSError):
+                            logger.debug("Native budget dialog failed.", exc_info=True)
+                            ans = None
+                    except (RuntimeError, ValueError, OSError):
+                        logger.debug("Native budget dialog failed.", exc_info=True)
+                        ans = None
+                    if ans is not None:
+                        approved_flag, add_amt = ans
+                        self.steering.submit_budget_decision(
+                            BudgetDecision(
+                                approved=bool(approved_flag),
+                                add_usd=max(0.0, float(add_amt or 0.0)),
+                                note="Decided via Windows popup dialog",
+                                decided_by="windows_dialog",
+                            )
+                        )
+
+                threading.Thread(
+                    target=_native_prompt_worker,
+                    daemon=True,
+                    name=f"budget-dialog-{run_id}",
+                ).start()
+
+            decision = self.steering.wait_for_budget_decision(
+                req_info, timeout_sec=3600, on_ready=_launch_native_dialog
+            )
+            if decision.approved and decision.add_usd > 0:
+                new_limit = round(ctx.budget_usd + decision.add_usd, 4)
+                self.app_config.safety.default_budget_usd = new_limit
+                event_bus.emit(
+                    "BUDGET_INCREASED",
+                    summary=(
+                        f"已批准追加预算 +${decision.add_usd:.2f}（新上限 ${new_limit:.2f}），"
+                        "任务流恢复执行。"
+                    ),
+                    data={
+                        "old_budget_usd": ctx.budget_usd,
+                        "add_usd": decision.add_usd,
+                        "new_budget_usd": new_limit,
+                        "decided_by": decision.decided_by,
+                    },
+                )
+                return decision.add_usd
+            return None
+
+        tracker = CostTracker(
+            run_id=run_id,
+            budget_usd=effective_budget,
+            budget_warn_ratio=self._budget_warn_ratio,
+            budget_approval_callback=_handle_budget_warning,
+        )
+        with self._lock:
+            self._active_cost_tracker = tracker
+            self._active_event_bus = event_bus
         router = self._router_factory(self.app_config, tracker)
 
         rag_path = self.app_config.paths.rag_dir / "pitfalls.jsonl"
@@ -1045,6 +1443,7 @@ class CockpitRuntime:
             last_err = self._last_error
             last_res = self._last_result
             traces_copy = {k: dict(v) for k, v in self._agent_traces.items()}
+            tracker = self._active_cost_tracker
 
         state_dict: dict[str, Any] | None = None
         if state_path is not None and state_path.is_file():
@@ -1056,6 +1455,15 @@ class CockpitRuntime:
         elif last_res is not None:
             state_dict = last_res.state.model_dump()
 
+        default_budget = float(self.app_config.safety.default_budget_usd)
+        spent_usd = round(tracker.total_cost_usd, 6) if tracker is not None else 0.0
+        active_limit = (
+            float(tracker.budget_usd)
+            if (tracker is not None and tracker.budget_usd is not None)
+            else default_budget
+        )
+        pct_used = round((spent_usd / active_limit) * 100.0, 1) if active_limit > 0 else 0.0
+
         return {
             "running": running,
             "active_run_id": run_id,
@@ -1065,6 +1473,15 @@ class CockpitRuntime:
             "steering": self.steering.status_snapshot(),
             "state": state_dict,
             "agent_traces": traces_copy,
+            "live_budget": {
+                "default_budget_usd": default_budget,
+                "active": tracker is not None,
+                "spent_usd": spent_usd,
+                "budget_usd": active_limit,
+                "remaining_usd": max(0.0, round(active_limit - spent_usd, 6)),
+                "pct_used": pct_used,
+                "warn_ratio": self._budget_warn_ratio,
+            },
         }
 
     def recent_events(self, *, limit: int = 80) -> list[dict[str, Any]]:
@@ -1141,6 +1558,8 @@ class CockpitRuntime:
             self._active_run_id = None
             self._active_state_path = None
             self._active_events_path = None
+            self._active_cost_tracker = None
+            self._active_event_bus = None
             self._last_result = None
             self._last_error = None
             self._recent_events.clear()
@@ -1152,6 +1571,87 @@ class CockpitRuntime:
             "aborting": False,
             "running": False,
             "message": "工作台已重置为空闲状态。",
+            "status": self.cockpit_status(),
+        }
+
+    def update_budget(
+        self,
+        *,
+        budget_usd: float | None = None,
+        add_usd: float | None = None,
+    ) -> dict[str, Any]:
+        """Update default max task cost and optionally raise an in-flight run's budget."""
+        if budget_usd is None and add_usd is None:
+            raise ValueError("Provide either budget_usd or add_usd.")
+        with self._lock:
+            tracker = self._active_cost_tracker
+            bus = self._active_event_bus
+            running = self._running
+
+        if add_usd is not None:
+            if add_usd <= 0:
+                raise ValueError("add_usd must be positive.")
+            if self.steering.has_pending_budget_request():
+                return self.submit_budget_approval(
+                    approved=True, add_usd=add_usd, note="Increased from Cockpit budget control"
+                )
+            if tracker is not None and running:
+                old_b = float(tracker.budget_usd or 0.0)
+                new_b = tracker.increase_budget(add_usd)
+                self.app_config.safety.default_budget_usd = new_b
+                if bus is not None:
+                    bus.emit(
+                        "BUDGET_INCREASED",
+                        summary=f"手动追加预算 +${add_usd:.2f}（新上限 ${new_b:.2f}）",
+                        data={"old_budget_usd": old_b, "add_usd": add_usd, "new_budget_usd": new_b},
+                    )
+            else:
+                new_b = round(float(self.app_config.safety.default_budget_usd) + float(add_usd), 4)
+                self.app_config.safety.default_budget_usd = new_b
+            return {"ok": True, "budget_usd": new_b, "status": self.cockpit_status()}
+
+        if budget_usd is None or budget_usd <= 0:
+            raise ValueError("budget_usd must be positive.")
+        new_b = round(float(budget_usd), 4)
+        self.app_config.safety.default_budget_usd = new_b
+        if tracker is not None and running:
+            old_b = float(tracker.budget_usd or 0.0)
+            if self.steering.has_pending_budget_request() and new_b > old_b:
+                return self.submit_budget_approval(
+                    approved=True,
+                    add_usd=round(new_b - old_b, 4),
+                    note="Raised max budget in Cockpit",
+                )
+            tracker.set_budget(new_b)
+            if bus is not None and new_b > old_b:
+                bus.emit(
+                    "BUDGET_INCREASED",
+                    summary=f"任务预算上限调整为 ${new_b:.2f}（原 ${old_b:.2f}）",
+                    data={"old_budget_usd": old_b, "add_usd": round(new_b - old_b, 4), "new_budget_usd": new_b},
+                )
+        return {"ok": True, "budget_usd": new_b, "status": self.cockpit_status()}
+
+    def submit_budget_approval(
+        self,
+        *,
+        approved: bool,
+        add_usd: float = 0.0,
+        note: str = "",
+    ) -> dict[str, Any]:
+        if approved and add_usd <= 0:
+            raise ValueError("add_usd must be positive when approving budget increase.")
+        resolved = self.steering.submit_budget_decision(
+            BudgetDecision(
+                approved=approved,
+                add_usd=round(float(add_usd), 4) if approved else 0.0,
+                note=note or ("Approved in Cockpit UI" if approved else "Declined in Cockpit UI"),
+                decided_by="human",
+            )
+        )
+        return {
+            "ok": True,
+            "resolved": resolved,
+            "steering": self.steering.status_snapshot(),
             "status": self.cockpit_status(),
         }
 

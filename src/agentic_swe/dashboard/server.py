@@ -83,6 +83,17 @@ class AmendmentApprovalRequest(BaseModel):
     note: str = ""
 
 
+class UpdateBudgetRequest(BaseModel):
+    budget_usd: float | None = Field(default=None, gt=0.0, le=5000.0)
+    add_usd: float | None = Field(default=None, gt=0.0, le=5000.0)
+
+
+class BudgetApprovalRequest(BaseModel):
+    approved: bool
+    add_usd: float = Field(default=0.0, ge=0.0, le=5000.0)
+    note: str = ""
+
+
 class PreferenceResolveRequest(BaseModel):
     proposal_id: str = Field(..., min_length=1)
     approved: bool
@@ -320,9 +331,11 @@ class DashboardApp:
             if self.runtime is None and path in (
                 "/api/runs/start",
                 "/api/runs/reset",
+                "/api/runs/budget",
                 "/api/steering",
                 "/api/approvals/plan",
                 "/api/approvals/amendment",
+                "/api/approvals/budget",
                 "/api/knowledge/preferences/resolve",
                 "/api/cockpit/roster/register",
                 "/api/cockpit/roster/assign",
@@ -460,6 +473,16 @@ class DashboardApp:
                 res = self.runtime.reset_workspace_state(reason=reason)
                 return self._json_resp(HTTPStatus.OK, res)
 
+            if path == "/api/runs/budget" and self.runtime is not None:
+                try:
+                    req = UpdateBudgetRequest.model_validate(raw_data)
+                    res = self.runtime.update_budget(
+                        budget_usd=req.budget_usd, add_usd=req.add_usd
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
             if path == "/api/steering" and self.runtime is not None:
                 try:
                     req = SteeringActionRequest.model_validate(raw_data)
@@ -481,6 +504,16 @@ class DashboardApp:
                     req = AmendmentApprovalRequest.model_validate(raw_data)
                     res = self.runtime.submit_amendment_approval(
                         req.request_id, req.decision, req.note
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/approvals/budget" and self.runtime is not None:
+                try:
+                    req = BudgetApprovalRequest.model_validate(raw_data)
+                    res = self.runtime.submit_budget_approval(
+                        approved=req.approved, add_usd=req.add_usd, note=req.note
                     )
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:

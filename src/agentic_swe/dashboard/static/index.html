@@ -348,7 +348,47 @@
     }
     .composer-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
     .composer-left label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
-    .composer-right { display: flex; align-items: center; gap: 6px; }
+    .composer-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .budget-pill-wrap {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 4px 8px; border-radius: 8px;
+      background: #0d1422; border: 1px solid var(--border);
+      font-size: 11px; color: var(--muted);
+      transition: border-color 0.15s, background 0.15s, color 0.15s;
+    }
+    .budget-pill-wrap:hover, .budget-pill-wrap:focus-within {
+      border-color: var(--amber); background: #141e32; color: var(--text);
+    }
+    .budget-pill-wrap .budget-dollar {
+      color: #fde68a; font-family: var(--mono); font-weight: 700;
+    }
+    .budget-pill-input {
+      width: 52px; border: none; background: transparent;
+      color: #fef08a; font-family: var(--mono); font-size: 12px; font-weight: 700;
+      outline: none; text-align: right; padding: 0;
+    }
+    .budget-live-pill {
+      cursor: pointer;
+      transition: border-color 0.15s, transform 0.12s;
+    }
+    .budget-live-pill:hover { border-color: var(--amber); transform: translateY(-0.5px); }
+    .budget-approval-box {
+      max-width: 820px; width: 100%; margin: 0 auto 8px;
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.18) 0%, rgba(120, 53, 15, 0.14) 100%);
+      border: 1.5px solid rgba(250, 204, 21, 0.72);
+      border-radius: 12px; padding: 14px 16px;
+      box-shadow: 0 8px 24px rgba(245, 158, 11, 0.14);
+    }
+    .budget-stage-card {
+      margin: 9px 0 11px; padding: 9px 11px; border-radius: 9px;
+      background: rgba(9, 13, 22, 0.72); border: 1px solid rgba(250, 204, 21, 0.28);
+      font-size: 12px; line-height: 1.58; color: #e2e8f0; white-space: pre-wrap;
+    }
+    .budget-add-input {
+      width: 72px; padding: 5px 8px; border-radius: 7px;
+      border: 1px solid rgba(250, 204, 21, 0.55); background: #090d16;
+      color: #fef08a; font-family: var(--mono); font-size: 12px; font-weight: 700;
+    }
 
     /* === Right Secondary Column (次级栏: Animated AI Workstations + Live Log) === */
     .secondary-col {
@@ -1053,6 +1093,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
             <span class="pill" id="runStatePill">空闲</span>
+            <span class="pill mono budget-live-pill" id="liveBudgetPill" title="本次任务实时花费 / 最大花费上限（点击聚焦调整上限）">💰 上限 $2.00</span>
             <span class="pill mono" id="ckptPill" style="display:none;">SHA --</span>
             <button class="mini-btn danger" id="headerAbortBtn" style="display:none;" title="立即中止当前任务并原子回滚未完成变更">⏹ 强制中止</button>
             <button class="mini-btn" id="headerResetBtn" style="display:none;" title="清空报错与当前会话，将工作台重置为空闲">🔄 重置工作台</button>
@@ -1098,6 +1139,20 @@
                 <label title="仅由方案决策官只读查阅源码并输出报告，不修改代码、不派发开发与测试"><input type="checkbox" id="optReadOnly" /> 📖 只读分析</label>
               </div>
               <div class="composer-right">
+                <label class="budget-pill-wrap" for="optBudgetUsd" title="单次任务最大花费上限 (USD)：运行前或运行中均可手动修改；接近 85% 时自动暂停并弹窗报告阶段，询问是否允许追加预算">
+                  <span>💰 上限</span>
+                  <span class="budget-dollar">$</span>
+                  <input
+                    type="number"
+                    id="optBudgetUsd"
+                    class="budget-pill-input"
+                    min="0.2"
+                    max="500"
+                    step="0.5"
+                    value="2.00"
+                    aria-label="单次任务最大花费上限 (USD)"
+                  />
+                </label>
                 <span id="liveSteerBtns" style="display:none;gap:5px;align-items:center;">
                   <button class="warn" id="btnPause" style="padding:5px 9px;">⏸ 暂停</button>
                   <button class="success" id="btnResume" style="padding:5px 9px;">▶ 恢复</button>
@@ -1478,7 +1533,7 @@
       <div class="balance-box" style="margin-bottom:12px;">
         <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
           <span>本地 5h 滚动窗口调用</span>
-          <strong class="mono" id="cliModalWindowCount">0 / 40</strong>
+          <strong class="mono" id="cliModalWindowCount">0 / 20</strong>
         </div>
         <div class="bar-track" style="margin-top:4px;margin-bottom:6px;">
           <div class="bar-fill healthy" id="cliModalWindowBar" style="width:0%"></div>
@@ -1948,9 +2003,9 @@
         });
 
       const defaultVipSeats = [
-        { seat_id: "cli_antigravity", title: "Antigravity CLI", short_label: "AGY CLI", brand: "gemini", provider_name: "Google 会员", status: "ready", status_label: "就绪", enabled: true, installed: true, window_calls: 0, window_limit: 40, window_pct: 0, cooldown_remaining_sec: 0 },
-        { seat_id: "cli_codex", title: "Codex CLI", short_label: "Codex CLI", brand: "gpt", provider_name: "ChatGPT 会员", status: "ready", status_label: "就绪", enabled: true, installed: true, window_calls: 0, window_limit: 45, window_pct: 0, cooldown_remaining_sec: 0 },
-        { seat_id: "cli_claude", title: "Claude Code CLI", short_label: "Claude CLI", brand: "claude", provider_name: "Claude 会员", status: "disabled", status_label: "未启用", enabled: false, installed: true, window_calls: 0, window_limit: 45, window_pct: 0, cooldown_remaining_sec: 0 },
+        { seat_id: "cli_antigravity", title: "Antigravity CLI", short_label: "AGY CLI", brand: "gemini", provider_name: "Google 会员", status: "ready", status_label: "就绪", enabled: true, installed: true, window_calls: 0, window_limit: 20, window_pct: 0, cooldown_remaining_sec: 0 },
+        { seat_id: "cli_codex", title: "Codex CLI", short_label: "Codex CLI", brand: "gpt", provider_name: "ChatGPT 会员", status: "ready", status_label: "就绪", enabled: true, installed: true, window_calls: 0, window_limit: 20, window_pct: 0, cooldown_remaining_sec: 0 },
+        { seat_id: "cli_claude", title: "Claude Code CLI", short_label: "Claude CLI", brand: "claude", provider_name: "Claude 会员", status: "disabled", status_label: "未启用", enabled: false, installed: true, window_calls: 0, window_limit: 20, window_pct: 0, cooldown_remaining_sec: 0 },
       ];
       const vipSeats = (currentCliWorkers?.seats && currentCliWorkers.seats.length)
         ? currentCliWorkers.seats
@@ -4065,6 +4120,30 @@
         stationStates[wid || "tester"] = { state: "alert", text: `拦截/触发修复${nodeLabel}` };
         stationStates.critic = { state: "working", text: "介入仲裁诊断" };
         spawnPixelPacket(wid || "tester", "coder", "#ef4444", true);
+      } else if (et === "BUDGET_WARNING") {
+        stopAllWorkingStations("等待预算确认");
+        const hudEl = document.getElementById("pixelHudSpeech");
+        if (hudEl) hudEl.textContent = "💰 " + (ev.summary || "即将达到花费上限，任务流已暂停等待确认");
+        if (!seenChatEventIds.has(evKey)) {
+          seenChatEventIds.add(evKey);
+          const stageTxt = ev.data?.stage_summary ? `\n\n**当前任务阶段**\n${ev.data.stage_summary}` : "";
+          appendChatBubble(
+            "💰 预算预警 · 任务流已暂停",
+            `${ev.summary || "即将达到单次任务最大花费上限。"}${stageTxt}\n\n请在弹出的 Windows 提示框或下方确认条中选择追加预算继续，或停止任务。`,
+            "error"
+          );
+        }
+      } else if (et === "BUDGET_INCREASED") {
+        const newLim = Number(ev.data?.new_budget_usd);
+        if (Number.isFinite(newLim) && newLim > 0) {
+          syncBudgetInputDisplay(newLim, true);
+        }
+        const hudEl = document.getElementById("pixelHudSpeech");
+        if (hudEl) hudEl.textContent = "✅ " + (ev.summary || "预算已追加，任务流恢复执行");
+        if (!seenChatEventIds.has(evKey)) {
+          seenChatEventIds.add(evKey);
+          appendChatBubble("💰 预算已追加 · 任务继续", ev.summary || "已批准增加预算，任务流继续执行。", "plan");
+        }
       } else if (et === "ROLLBACK_EXECUTED") {
         const hudEl = document.getElementById("pixelHudSpeech");
         if (hudEl) hudEl.textContent = "↩ " + (ev.summary || "已原子回滚至安全检查点");
@@ -4726,7 +4805,78 @@
       });
     });
 
-    async function handleComposerSubmit() {
+      // === Max Task Cost Budget Control & Live Warning Approval ===
+      let budgetInitialized = false;
+      const BUDGET_STORAGE_KEY = "agentic_swe_budget_usd";
+
+      function getSelectedBudgetUsd() {
+        const el = document.getElementById("optBudgetUsd");
+        const parsed = Number.parseFloat(el ? el.value : "2.0");
+        if (!Number.isFinite(parsed) || parsed < 0.2) return 2.0;
+        return Math.round(parsed * 100) / 100;
+      }
+
+      function syncBudgetInputDisplay(value, persistLocal = false) {
+        const el = document.getElementById("optBudgetUsd");
+        const n = Number(value);
+        if (!el || !Number.isFinite(n) || n <= 0) return;
+        if (document.activeElement !== el) {
+          el.value = n.toFixed(2);
+        }
+        if (persistLocal) {
+          try { localStorage.setItem(BUDGET_STORAGE_KEY, n.toFixed(2)); } catch {}
+        }
+      }
+
+      async function applyManualBudgetChange() {
+        const el = document.getElementById("optBudgetUsd");
+        if (!el) return;
+        let val = Number.parseFloat(el.value);
+        if (!Number.isFinite(val) || val < 0.2) val = 0.2;
+        if (val > 500) val = 500;
+        val = Math.round(val * 100) / 100;
+        el.value = val.toFixed(2);
+        try { localStorage.setItem(BUDGET_STORAGE_KEY, val.toFixed(2)); } catch {}
+        try {
+          const resp = await fetch("/api/runs/budget", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ budget_usd: val }),
+          });
+          if (resp.ok) {
+            document.getElementById("composerHintLine").textContent = `💰 单次任务最大花费上限已更新为 $${val.toFixed(2)}（接近 85% 时将暂停并弹窗确认）`;
+            fetchCockpitStatus();
+          }
+        } catch (err) {
+          console.error("Failed to update budget:", err);
+        }
+      }
+
+      (() => {
+        const el = document.getElementById("optBudgetUsd");
+        if (!el) return;
+        try {
+          const saved = Number.parseFloat(localStorage.getItem(BUDGET_STORAGE_KEY) || "");
+          if (Number.isFinite(saved) && saved >= 0.2) {
+            el.value = saved.toFixed(2);
+            budgetInitialized = true;
+          }
+        } catch {}
+        el.addEventListener("change", applyManualBudgetChange);
+        el.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            el.blur();
+            applyManualBudgetChange();
+          }
+        });
+        document.getElementById("liveBudgetPill")?.addEventListener("click", () => {
+          el.focus();
+          el.select();
+        });
+      })();
+
+      async function handleComposerSubmit() {
       const inp = document.getElementById("composerInput");
       const text = inp.value.trim();
       if (!text) return;
@@ -4756,12 +4906,14 @@
       seenChatEventIds.clear();
       renderWorkstationFloor();
 
+      const selectedBudgetUsd = getSelectedBudgetUsd();
       const resp = await fetch("/api/runs/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           goal: text,
           workspace_root: activeWorkspace,
+          budget_usd: selectedBudgetUsd,
           enable_parallel: document.getElementById("optParallel").checked,
           enable_critic: document.getElementById("optCritic").checked,
           require_approval: document.getElementById("optApproval").checked,
@@ -4811,6 +4963,7 @@
         seenChatEventIds.clear();
         document.getElementById("chatMessages").innerHTML = "";
         document.getElementById("inlineApprovalSlot").innerHTML = "";
+        delete document.getElementById("inlineApprovalSlot").dataset.budgetSig;
         document.getElementById("inlineDagSlot").innerHTML = "";
         document.getElementById("eventFeed").innerHTML = "";
         document.getElementById("welcomeHero").style.display = "block";
@@ -4843,6 +4996,40 @@
       });
       fetchCockpitStatus();
     }
+    async function decideBudget(approved, addUsd = null) {
+      let amount = 0;
+      if (approved) {
+        if (addUsd !== null && Number.isFinite(Number(addUsd))) {
+          amount = Number(addUsd);
+        } else {
+          const inp = document.getElementById("budgetAddCustomInput");
+          amount = Number.parseFloat(inp ? inp.value : "2.0");
+        }
+        if (!Number.isFinite(amount) || amount <= 0) {
+          document.getElementById("composerHintLine").textContent = "⚠ 请输入大于 0 的追加预算金额";
+          return;
+        }
+      }
+      const resp = await fetch("/api/approvals/budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          approved: Boolean(approved),
+          add_usd: approved ? Math.round(amount * 100) / 100 : 0,
+          note: approved ? "Approved in Cockpit UI" : "Declined in Cockpit UI",
+        }),
+      });
+      if (resp.ok) {
+        const d = await resp.json();
+        const newLim = d?.status?.live_budget?.budget_usd;
+        if (approved && Number.isFinite(Number(newLim))) {
+          syncBudgetInputDisplay(newLim, true);
+        }
+      }
+      const appSlot = document.getElementById("inlineApprovalSlot");
+      if (appSlot) delete appSlot.dataset.budgetSig;
+      fetchCockpitStatus();
+    }
 
     async function fetchCockpitStatus() {
       const resp = await fetch("/api/cockpit/status", { cache: "no-store" });
@@ -4872,6 +5059,29 @@
         ckptPill.textContent = "SHA " + st.last_good_commit_sha.slice(0, 8);
       } else {
         ckptPill.style.display = "none";
+      }
+
+      // Live Task Spend / Max Budget Pill in Top Header + Composer Sync
+      const lb = data.live_budget || null;
+      const liveBudgetPill = document.getElementById("liveBudgetPill");
+      if (lb) {
+        const spent = Number(lb.spent_usd || 0);
+        const limit = Number(lb.budget_usd || lb.default_budget_usd || 2.0);
+        const pct = Number(lb.pct_used || 0);
+        if (!budgetInitialized) {
+          syncBudgetInputDisplay(lb.default_budget_usd || limit, false);
+          budgetInitialized = true;
+        } else if (data.running) {
+          syncBudgetInputDisplay(limit, false);
+        }
+        if (liveBudgetPill) {
+          const displayLim = (data.running || spent > 0) ? limit : getSelectedBudgetUsd();
+          const pillCls = pct >= 100 ? "critical" : (pct >= 80 ? "warning" : (data.running ? "healthy" : ""));
+          liveBudgetPill.className = "pill mono budget-live-pill " + pillCls;
+          liveBudgetPill.textContent = (data.running || spent > 0)
+            ? `💰 $${spent.toFixed(3)} / $${displayLim.toFixed(2)} (${pct.toFixed(0)}%)`
+            : `💰 上限 $${displayLim.toFixed(2)}`;
+        }
       }
 
       // Always-accessible header Abort / Reset controls
@@ -4912,43 +5122,93 @@
       }
 
       const steer = data.steering || {};
-      document.getElementById("steeringStateHint").textContent = steer.paused ? "⏸ 已暂停" : (steer.aborted ? "⏹ 已中止" : "");
+      document.getElementById("steeringStateHint").textContent = steer.waiting_budget_approval
+        ? "💰 等待预算确认（任务已暂停）"
+        : (steer.paused ? "⏸ 已暂停" : (steer.aborted ? "⏹ 已中止" : ""));
 
-      // Inline Approval Banner inside Codex thread
+      // Inline Approval Banner inside Codex thread (Budget Warning + Plan Approval + Amendments)
       const appSlot = document.getElementById("inlineApprovalSlot");
       const pendingAmends = steer.pending_amendments || [];
-      if (steer.waiting_plan_approval || pendingAmends.length) {
+      const pendingBudget = steer.waiting_budget_approval ? steer.pending_budget_request : null;
+      if (pendingBudget || steer.waiting_plan_approval || pendingAmends.length) {
         document.getElementById("welcomeHero").style.display = "none";
-        let html = '<div class="approval-inline">';
-        if (steer.waiting_plan_approval) {
-          html += `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-              <div>
-                <strong>⚠ 等待方案审批 (WAIT_FOR_APPROVAL)</strong>
-                <div style="font-size:12px;color:var(--muted);margin-top:3px;">${escapeHtml(st?.plan_summary || st?.escalation_summary || "请确认当前 DAG 方案")}</div>
+        const budgetSig = pendingBudget
+          ? `${pendingBudget.run_id || ""}:${pendingBudget.spent_usd}:${pendingBudget.budget_usd}:${steer.waiting_plan_approval}:${pendingAmends.length}`
+          : "";
+        if (pendingBudget && appSlot.dataset.budgetSig === budgetSig) {
+          // Preserve custom USD amount input focus/edits across 5s status polls
+        } else {
+          let html = "";
+          if (pendingBudget) {
+            const bSpent = Number(pendingBudget.spent_usd || 0);
+            const bLim = Number(pendingBudget.budget_usd || 2);
+            const bPct = Number(pendingBudget.pct_used || 0);
+            const bSug = Number(pendingBudget.suggested_add_usd || 2);
+            const roleMap = pendingBudget.by_role_usd || {};
+            const roleSummary = Object.entries(roleMap)
+              .sort((a, b) => Number(b[1]) - Number(a[1]))
+              .map(([k, v]) => `${k}: $${Number(v).toFixed(3)}`)
+              .join(" · ");
+            html += `
+              <div class="budget-approval-box">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div>
+                    <strong style="color:#fde68a;font-size:13.5px;">⚠ 即将达到本次任务花费上限（任务流已暂停）</strong>
+                    <div style="font-size:11px;color:#cbd5e1;margin-top:2px;">已同步弹出 Windows 系统提示框，您可在系统弹窗或此处直接决定是否追加预算</div>
+                  </div>
+                  <span class="pill warning mono">$${bSpent.toFixed(4)} / $${bLim.toFixed(2)} (${bPct.toFixed(1)}%)</span>
+                </div>
+                <div class="budget-stage-card"><strong style="color:#93c5fd;">当前任务阶段报告：</strong>\n${escapeHtml(pendingBudget.stage_summary || "任务执行中")}${roleSummary ? `\n\n<span style="color:#94a3b8;font-family:var(--mono);font-size:11px;">角色花费：${escapeHtml(roleSummary)}</span>` : ""}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="mini-btn" onclick="decideBudget(true, 1)">+$1 继续</button>
+                    <button type="button" class="mini-btn" onclick="decideBudget(true, 2)">+$2 继续</button>
+                    <button type="button" class="mini-btn" onclick="decideBudget(true, 5)">+$5 继续</button>
+                    <span style="font-size:11px;color:var(--muted);margin-left:4px;">自定义 +$</span>
+                    <input type="number" id="budgetAddCustomInput" class="budget-add-input" step="0.5" min="0.2" max="500" value="${bSug.toFixed(2)}" />
+                    <button type="button" class="success" onclick="decideBudget(true)">✅ 允许加额继续</button>
+                  </div>
+                  <button type="button" class="danger" onclick="decideBudget(false, 0)">⏹ 拒绝加额并停止</button>
+                </div>
               </div>
-              <div style="display:flex;gap:6px;">
-                <button class="success" onclick="decidePlan('approved')">✓ 批准执行</button>
-                <button class="danger" onclick="decidePlan('rejected')">✕ 驳回</button>
-              </div>
-            </div>
-          `;
+            `;
+          }
+          if (steer.waiting_plan_approval || pendingAmends.length) {
+            html += '<div class="approval-inline">';
+            if (steer.waiting_plan_approval) {
+              html += `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <div>
+                    <strong>⚠ 等待方案审批 (WAIT_FOR_APPROVAL)</strong>
+                    <div style="font-size:12px;color:var(--muted);margin-top:3px;">${escapeHtml(st?.plan_summary || st?.escalation_summary || "请确认当前 DAG 方案")}</div>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <button class="success" onclick="decidePlan('approved')">✓ 批准执行</button>
+                    <button class="danger" onclick="decidePlan('rejected')">✕ 驳回</button>
+                  </div>
+                </div>
+              `;
+            }
+            for (const req of pendingAmends) {
+              html += `
+                <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <div><strong>⚖ 契约测试申诉</strong> · ${escapeHtml(req.reason)}</div>
+                  <div style="display:flex;gap:6px;">
+                    <button class="success" onclick="decideAmendment('${escapeHtml(req.request_id)}','approved')">批准</button>
+                    <button class="danger" onclick="decideAmendment('${escapeHtml(req.request_id)}','rejected')">驳回</button>
+                  </div>
+                </div>
+              `;
+            }
+            html += "</div>";
+          }
+          appSlot.innerHTML = html;
+          if (budgetSig) appSlot.dataset.budgetSig = budgetSig;
+          else delete appSlot.dataset.budgetSig;
         }
-        for (const req of pendingAmends) {
-          html += `
-            <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-              <div><strong>⚖ 契约测试申诉</strong> · ${escapeHtml(req.reason)}</div>
-              <div style="display:flex;gap:6px;">
-                <button class="success" onclick="decideAmendment('${escapeHtml(req.request_id)}','approved')">批准</button>
-                <button class="danger" onclick="decideAmendment('${escapeHtml(req.request_id)}','rejected')">驳回</button>
-              </div>
-            </div>
-          `;
-        }
-        html += "</div>";
-        appSlot.innerHTML = html;
       } else {
         appSlot.innerHTML = "";
+        delete appSlot.dataset.budgetSig;
       }
 
       // Inline DAG Card inside Codex thread
@@ -4999,8 +5259,8 @@
       const t = ev.event_type || "EVENT";
       let cls = "";
       if (t.includes("FAILED") || t.includes("VIOLATION") || t.includes("TRIPPED") || t.includes("CONFLICT") || t.includes("ESCALATED") || t.includes("COOLDOWN")) cls = "err";
-      else if (t.includes("PASSED") || t.includes("COMPLETED") || t.includes("MERGED") || t.includes("SAVED")) cls = "ok";
-      else if (t.includes("WAIT") || t.includes("REPLAN") || t.includes("STEERING") || t.includes("CRITIC") || t.includes("FAILOVER")) cls = "warn";
+      else if (t.includes("PASSED") || t.includes("COMPLETED") || t.includes("MERGED") || t.includes("SAVED") || t === "BUDGET_INCREASED") cls = "ok";
+      else if (t.includes("WAIT") || t.includes("REPLAN") || t.includes("STEERING") || t.includes("CRITIC") || t.includes("FAILOVER") || t === "BUDGET_WARNING") cls = "warn";
       row.innerHTML = `
         <span class="ev-time">${escapeHtml(fmtTime(ev.timestamp).slice(11))}</span>
         <div><span class="ev-tag ${cls}">${escapeHtml(t)}</span>${escapeHtml(ev.summary || "")}</div>

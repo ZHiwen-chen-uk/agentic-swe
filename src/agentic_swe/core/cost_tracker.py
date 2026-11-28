@@ -85,8 +85,21 @@ def compute_cost_usd(usage: TokenUsage, pricing: ModelPricing) -> float:
     return round(cost, 8)
 
 
+class BudgetWarningContext(BaseModel):
+    """Snapshot delivered to interactive budget-approval handlers near or at budget cap."""
+
+    run_id: str
+    spent_usd: float
+    budget_usd: float
+    pct_used: float
+    warn_ratio: float
+    exceeded: bool = False
+    calls: int = 0
+    by_role_usd: dict[str, float] = Field(default_factory=dict)
+
+
 class CostTracker:
-    """Thread-safe cost ledger with optional JSONL append and budget breaker."""
+    """Thread-safe cost ledger with optional JSONL append, warning hook, and budget breaker."""
 
     def __init__(
         self,
@@ -94,13 +107,20 @@ class CostTracker:
         budget_usd: float | None = None,
         ledger_path: str | Path | None = None,
         on_record: Callable[[CostRecord], None] | None = None,
+        budget_warn_ratio: float = 0.85,
+        budget_approval_callback: Callable[[BudgetWarningContext], float | None] | None = None,
     ) -> None:
         self.run_id = run_id
         self.budget_usd = budget_usd
         self.ledger_path = Path(ledger_path) if ledger_path is not None else None
         self._on_record = on_record
+        self.budget_warn_ratio = min(1.0, max(0.5, float(budget_warn_ratio)))
+        self._budget_approval_callback = budget_approval_callback
         self._lock = threading.Lock()
+        self._approval_lock = threading.Lock()
         self._records: list[CostRecord] = []
+        self._warned_budget_level: float = 0.0
+        self._budget_declined_at: float | None = None
 
     @property
     def records(self) -> list[CostRecord]:
@@ -114,16 +134,100 @@ class CostTracker:
 
     @property
     def remaining_budget_usd(self) -> float | None:
-        if self.budget_usd is None:
-            return None
-        return max(0.0, round(self.budget_usd - self.total_cost_usd, 8))
+        with self._lock:
+            if self.budget_usd is None:
+                return None
+            spent = round(sum(r.cost_usd for r in self._records), 8)
+            return max(0.0, round(self.budget_usd - spent, 8))
+
+    def set_budget(self, new_budget_usd: float) -> float:
+        """Update the active run budget limit thread-safely and clear prior warning latches."""
+        if new_budget_usd <= 0:
+            raise ValueError("budget_usd must be positive.")
+        with self._lock:
+            self.budget_usd = round(float(new_budget_usd), 6)
+            self._warned_budget_level = 0.0
+            self._budget_declined_at = None
+            return self.budget_usd
+
+    def increase_budget(self, add_usd: float) -> float:
+        """Increase active budget limit by `add_usd` thread-safely."""
+        if add_usd <= 0:
+            raise ValueError("add_usd must be positive.")
+        with self._lock:
+            base = self.budget_usd or 0.0
+            self.budget_usd = round(base + float(add_usd), 6)
+            self._warned_budget_level = 0.0
+            self._budget_declined_at = None
+            return self.budget_usd
+
+    def _by_role_unlocked(self) -> dict[str, float]:
+        by_role: dict[str, float] = {}
+        for r in self._records:
+            by_role[r.role] = round(by_role.get(r.role, 0.0) + r.cost_usd, 6)
+        return by_role
 
     def check_budget(self) -> None:
-        if self.budget_usd is None:
-            return
-        spent = self.total_cost_usd
-        if spent >= self.budget_usd:
-            raise BudgetExceededError(spent_usd=spent, budget_usd=self.budget_usd)
+        with self._lock:
+            limit = self.budget_usd
+            if limit is None:
+                return
+            spent = round(sum(r.cost_usd for r in self._records), 8)
+            warn_threshold = round(limit * self.budget_warn_ratio, 8)
+            needs_prompt = (
+                self._budget_approval_callback is not None
+                and self._budget_declined_at != limit
+                and (
+                    spent >= limit
+                    or (spent >= warn_threshold and self._warned_budget_level < limit)
+                )
+            )
+
+        if needs_prompt:
+            with self._approval_lock:
+                with self._lock:
+                    limit = self.budget_usd
+                    if limit is None:
+                        return
+                    spent = round(sum(r.cost_usd for r in self._records), 8)
+                    warn_threshold = round(limit * self.budget_warn_ratio, 8)
+                    still_needs = (
+                        self._budget_declined_at != limit
+                        and (
+                            spent >= limit
+                            or (spent >= warn_threshold and self._warned_budget_level < limit)
+                        )
+                    )
+                    ctx: BudgetWarningContext | None = None
+                    if still_needs:
+                        ctx = BudgetWarningContext(
+                            run_id=self.run_id,
+                            spent_usd=spent,
+                            budget_usd=limit,
+                            pct_used=round((spent / limit) * 100.0, 1) if limit > 0 else 100.0,
+                            warn_ratio=self.budget_warn_ratio,
+                            exceeded=(spent >= limit),
+                            calls=len(self._records),
+                            by_role_usd=self._by_role_unlocked(),
+                        )
+
+                if ctx is not None and self._budget_approval_callback is not None:
+                    added = self._budget_approval_callback(ctx)
+                    with self._lock:
+                        if added is not None and added > 0:
+                            self.budget_usd = round((self.budget_usd or 0.0) + float(added), 6)
+                            self._warned_budget_level = 0.0
+                            self._budget_declined_at = None
+                        else:
+                            self._warned_budget_level = limit
+                            self._budget_declined_at = limit
+                            raise BudgetExceededError(spent_usd=spent, budget_usd=limit)
+
+        with self._lock:
+            if self.budget_usd is not None:
+                spent = round(sum(r.cost_usd for r in self._records), 8)
+                if spent >= self.budget_usd:
+                    raise BudgetExceededError(spent_usd=spent, budget_usd=self.budget_usd)
 
     def record(
         self,

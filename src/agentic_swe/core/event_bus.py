@@ -60,6 +60,8 @@ EventType = Literal[
     "LIBRARIAN_DISTILLED",
     "STEERING_SIGNAL",
     "AGENT_STEP",
+    "BUDGET_WARNING",
+    "BUDGET_INCREASED",
     "COST_TICK",
 ]
 
