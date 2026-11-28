@@ -362,8 +362,6 @@
       display: block;
       width: 100%;
       height: auto;
-      image-rendering: pixelated;
-      image-rendering: crisp-edges;
       cursor: pointer;
     }
     /* On-Demand Pop-up Stardew Cubicles (Hidden when idle, spawned when active!) */
@@ -442,8 +440,6 @@
       width: 100%;
       height: auto;
       aspect-ratio: 176 / 104;
-      image-rendering: pixelated;
-      image-rendering: crisp-edges;
       cursor: pointer;
     }
     .cubicle-foot {
@@ -951,7 +947,7 @@
         <div id="pixelStageContainer">
           <div class="pixel-stage-wrap">
             <div class="pixel-canvas-scroll">
-              <canvas id="pixelOfficeCanvas" width="360" height="268"></canvas>
+              <canvas id="pixelOfficeCanvas" width="1080" height="804"></canvas>
             </div>
             <div class="pixel-hud-bar">
               <span class="pixel-hud-speech" id="pixelHudSpeech">🏡 工作室就绪 · 二楼：方案决策 ⚔ 红队反方</span>
@@ -1318,6 +1314,10 @@
       return parts[parts.length - 1] || p;
     }
 
+    // Official OpenAI 6-petal interlocking blossom SVG path (24x24 viewBox)
+    const OPENAI_BLOSSOM_PATH = "M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z";
+    const OPENAI_BLOSSOM_PATH2D = typeof Path2D !== "undefined" ? new Path2D(OPENAI_BLOSSOM_PATH) : null;
+
     // === Bespoke Crisp SVG Model Brand Icons (Claude / GPT / Gemini / Custom) ===
     function renderBrandIcon(brand, size = 22) {
       if (brand === "claude") {
@@ -1333,18 +1333,12 @@
         </svg>`;
       }
       if (brand === "gpt") {
-        // OpenAI GPT — Sleek Monochrome Black & White 6-Petal Blossom Knot
-        return `<svg class="ai-icon-svg spin-slow" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none">
-          <circle cx="12" cy="12" r="11" fill="#090b10" stroke="#3b4454" stroke-width="1"/>
-          <g stroke="#ffffff" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" fill="none">
-            <path d="M12 5.2a3.3 3.3 0 0 1 3.1 2.2l1.6 2.8a3.3 3.3 0 0 1-1.2 4.5"/>
-            <path d="M17.9 8.6a3.3 3.3 0 0 1-.4 3.8l-1.6 2.8a3.3 3.3 0 0 1-4.5 1.2"/>
-            <path d="M17.9 15.4a3.3 3.3 0 0 1-3.5 1.6h-3.2a3.3 3.3 0 0 1-3.3-3.3"/>
-            <path d="M12 18.8a3.3 3.3 0 0 1-3.1-2.2l-1.6-2.8a3.3 3.3 0 0 1 1.2-4.5"/>
-            <path d="M6.1 15.4a3.3 3.3 0 0 1 .4-3.8l1.6-2.8a3.3 3.3 0 0 1 4.5-1.2"/>
-            <path d="M6.1 8.6a3.3 3.3 0 0 1 3.5-1.6h3.2a3.3 3.3 0 0 1 3.3 3.3"/>
+        // OpenAI GPT — Static High-Precision Official Monochrome Blossom Emblem
+        return `<svg class="ai-icon-svg" width="${size}" height="${size}" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="15" fill="#090b10" stroke="#475569" stroke-width="1.2"/>
+          <g transform="translate(5.5 5.5) scale(0.875)">
+            <path d="${OPENAI_BLOSSOM_PATH}" fill="#ffffff"/>
           </g>
-          <polygon points="12,9.7 14,10.85 14,13.15 12,14.3 10,13.15 10,10.85" fill="#090b10"/>
         </svg>`;
       }
       if (brand === "gemini") {
@@ -1473,6 +1467,7 @@
     let manualOpenCubicles = new Set(); // auxiliary roles manually peeked by user
 
     const PX_W = 360;
+    const PX_SCALE = 3; // 3x Hi-DPI backing store: razor-sharp pixel art + ultra-crisp vector logos
     let PX_H = 268;
     let dynamicLayout = {
       slots: [],
@@ -1630,8 +1625,9 @@
       };
 
       const canvas = document.getElementById("pixelOfficeCanvas");
-      if (canvas && canvas.height !== totalH) {
-        canvas.height = totalH;
+      if (canvas) {
+        if (canvas.width !== PX_W * PX_SCALE) canvas.width = PX_W * PX_SCALE;
+        if (canvas.height !== totalH * PX_SCALE) canvas.height = totalH * PX_SCALE;
       }
       return dynamicLayout;
     }
@@ -1707,10 +1703,12 @@
       const alert = state === "alert";
       const done = state === "done";
 
-      // Soft floating hover + alert shake
-      const floatY = working
-        ? Math.round(Math.sin(f * 0.42) * 2.4)
-        : Math.round(Math.sin(f * 0.14 + cx * 0.05) * 1.4);
+      // Soft floating hover + alert shake (GPT stays completely still for crisp geometric clarity)
+      const floatY = brand === "gpt"
+        ? 0
+        : (working
+          ? Math.round(Math.sin(f * 0.42) * 2.4)
+          : Math.round(Math.sin(f * 0.14 + cx * 0.05) * 1.4));
       const jitterX = alert && (f % 4 < 2) ? 1 : (alert && (f % 4 >= 2) ? -1 : 0);
       const lx = Math.round(cx + jitterX);
       const ly = Math.round(cy + floatY);
@@ -1754,52 +1752,41 @@
           }
         }
       } else if (brand === "gpt") {
-        // OpenAI GPT — Sleek Monochrome Black & White Emblem (Obsidian Disc + Pure White Blossom)
-        const rot = working ? (f * 0.065) : (f * 0.012);
-        const discR = 13;
-        // Crisp monochrome dark-obsidian circular badge with subtle silver rim
-        for (let dy = -discR; dy <= discR; dy++) {
-          for (let dx = -discR; dx <= discR; dx++) {
-            const d2 = dx * dx + dy * dy;
-            if (d2 <= discR * discR) {
-              const isRim = d2 >= (discR - 1.35) * (discR - 1.35);
-              px(lx + dx, ly + dy, 1, 1, isRim ? (working ? "#e2e8f0" : "#525b6b") : "#090b10");
-            }
-          }
+        // OpenAI GPT — Static 3x Hi-DPI Official Monochrome Blossom Emblem (Zero Rotation, Razor-Sharp)
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        // Soft working/alert halo ring outside the badge
+        if (working || alert) {
+          const haloPulse = 15.2 + Math.sin(f * 0.28) * 1.2;
+          ctx.beginPath();
+          ctx.arc(lx, ly, haloPulse, 0, Math.PI * 2);
+          ctx.fillStyle = alert ? "rgba(239, 68, 68, 0.24)" : "rgba(241, 245, 249, 0.18)";
+          ctx.fill();
         }
-        // Clean 6-fold pure-white OpenAI blossom petals (outer rounded lobes + tangent spokes)
-        const petals = 6;
-        for (let i = 0; i < petals; i++) {
-          const a = rot + (i * Math.PI * 2) / petals;
-          const nextA = a + Math.PI / 3;
-          // Outer lobe arc centered cleanly along radial vector
-          const lcx = lx + Math.cos(a) * 5.6;
-          const lcy = ly + Math.sin(a) * 5.6;
-          const lr = 4.0;
-          for (let s = -4; s <= 4; s++) {
-            const pa = a + (s / 4) * 1.45;
-            px(lcx + Math.cos(pa) * lr, lcy + Math.sin(pa) * lr, 2, 2, "#ffffff");
-          }
-          // Clean tangent spoke connecting inner hexagon vertex to outer petal
-          const hx = lx + Math.cos(a + 0.52) * 3.6;
-          const hy = ly + Math.sin(a + 0.52) * 3.6;
-          const tx = lx + Math.cos(nextA - 0.18) * 9.0;
-          const ty = ly + Math.sin(nextA - 0.18) * 9.0;
-          drawPxLine(ctx, hx, hy, tx, ty, "#f8fafc", 1);
+        // Crisp dark-obsidian circular medallion with clean hairline rim
+        ctx.beginPath();
+        ctx.arc(lx, ly, 13.4, 0, Math.PI * 2);
+        ctx.fillStyle = "#090b10";
+        ctx.fill();
+        ctx.lineWidth = working ? 1.45 : 1.1;
+        ctx.strokeStyle = alert ? "#f87171" : (working ? "#f8fafc" : "#64748b");
+        ctx.stroke();
+
+        // Geometrically exact official OpenAI 6-petal interlocking blossom (completely stationary)
+        if (OPENAI_BLOSSOM_PATH2D) {
+          const s = 19.6 / 24;
+          ctx.translate(lx - 12 * s, ly - 12 * s);
+          ctx.scale(s, s);
+          ctx.fillStyle = "#ffffff";
+          ctx.fill(OPENAI_BLOSSOM_PATH2D);
         }
-        // Punch razor-sharp pure-black center hexagon negative space
-        for (let dy = -3; dy <= 3; dy++) {
-          for (let dx = -3; dx <= 3; dx++) {
-            if (Math.abs(dx) + Math.abs(dy) <= 4) {
-              px(lx + dx, ly + dy, 1, 1, "#090b10");
-            }
-          }
-        }
-        // Subtle monochrome white spark glints when actively working
+        ctx.restore();
+        ctx.imageSmoothingEnabled = false;
+        // Subtle monochrome glints orbiting outside the medallion only when working
         if (working) {
           for (let k = 0; k < 2; k++) {
-            const oa = f * 0.22 + k * Math.PI;
-            px(lx + Math.cos(oa) * 15, ly + Math.sin(oa) * 15, 2, 2, "#ffffff");
+            const oa = f * 0.2 + k * Math.PI;
+            px(lx + Math.cos(oa) * 16.5, ly + Math.sin(oa) * 16.5, 2, 2, "#ffffff");
           }
         }
       } else if (brand === "gemini") {
@@ -2029,6 +2016,7 @@
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
+      ctx.setTransform(PX_SCALE, 0, 0, PX_SCALE, 0, 0);
       ctx.imageSmoothingEnabled = false;
       const f = pixelFrame;
       const atm = getRealTimeAtmosphere();
@@ -2391,23 +2379,25 @@
         drawStardewPlant(ctx, 322, lay.engStartY - 6, f, 2.4);
       }
 
-      // ==================== 5. VIP SUBSCRIPTION CLI WORKSHOP BAY (👑 会员 CLI 专席) ====================
+      // ==================== 5. VIP SUBSCRIPTION CLI WORKSHOP BAY (PURE PIXEL ART, ZERO TEXT) ====================
       const vDivY = lay.vipDividerY || (PX_H - 108);
       // Dark-walnut & golden-brass VIP partition beam
       px(0, vDivY, PX_W, 10, "#291810");
       px(0, vDivY, PX_W, 2, "#d4a24c");
       px(0, vDivY + 2, PX_W, 2, "#6b4428");
       px(0, vDivY + 9, PX_W, 1, "#180d08");
-      // Center Golden VIP Gate Plaque
-      px(108, vDivY - 3, 144, 15, "#1f1526");
-      px(109, vDivY - 2, 142, 13, "#30213d");
-      px(109, vDivY - 2, 142, 1, "#f5d07a");
-      px(109, vDivY + 10, 142, 1, "#b88732");
-      ctx.fillStyle = "#fde68a";
-      ctx.font = "bold 9px 'Microsoft YaHei', 'PingFang SC', sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("👑 会员 CLI 编码专席 · 零卡死接力", 180, vDivY + 4.5);
+      // Pure-pixel inlaid golden brass crown crest medallion at center of VIP rail (no text)
+      px(164, vDivY - 2, 32, 13, "#1f1526");
+      px(165, vDivY - 1, 30, 11, "#30213d");
+      px(165, vDivY - 1, 30, 1, "#f5d07a");
+      px(165, vDivY + 9, 30, 1, "#b88732");
+      // Tiny pixel crown emblem inside crest
+      px(174, vDivY + 6, 12, 2, "#b45309");
+      px(174, vDivY + 4, 12, 2, "#fde047");
+      px(174, vDivY + 2, 2, 2, "#fde047");
+      px(179, vDivY + 1, 2, 3, "#fde047");
+      px(184, vDivY + 2, 2, 2, "#fde047");
+      px(179, vDivY + 4, 2, 1, "#ffffff");
 
       // Obsidian-Gold Woven VIP Carpet across the 3 VIP CLI seats
       const vRugY = vDivY + 14;
@@ -2653,24 +2643,39 @@
           }
         }
 
-        // Crisp Wooden / Golden VIP Nameplate directly below desk
+        // Crisp Wooden Nameplate for normal desks; pure text-free Golden LED Plaque for VIP CLI seats
         const plateW = Math.min(dw - 2, 76);
         const plateX = Math.round(slot.x - plateW / 2);
         const plateY = dy + 18;
-        px(plateX, plateY, plateW, 12, isVip ? (cooldown ? "#7f1d1d" : "#a17428") : "#24150d");
-        px(plateX + 1, plateY + 1, plateW - 2, 10, isVip ? (cooldown ? "#3b1117" : "#22192e") : (isCritic ? "#3b151c" : "#342014"));
-        const pipCol = isVip
-          ? (cooldown ? "#ef4444" : (disabledSeat ? "#64748b" : "#22c55e"))
-          : (occupied && station ? (BRAND_COLORS[station.brand] || "#5b8cff") : "#38bdf8");
-        px(plateX + 3, plateY + 4, 4, 4, pipCol);
-        ctx.fillStyle = isVip ? (cooldown ? "#fca5a5" : (disabledSeat ? "#94a3b8" : "#fde68a")) : (isCritic ? "#fecaca" : "#f5e6ca");
-        ctx.font = "bold 9px 'Microsoft YaHei', 'PingFang SC', sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        const plateText = isVip
-          ? (cooldown ? "💤 冷却中" : slot.label)
-          : (slot.id === "ext" && occupied && station ? station.title.slice(0, 5) : slot.label);
-        ctx.fillText(plateText, slot.x + 3, plateY + 6.5);
+        if (isVip) {
+          // Text-free golden-brass status bar with live LED pips & decorative trim
+          px(plateX + 8, plateY + 1, plateW - 16, 8, cooldown ? "#7f1d1d" : "#a17428");
+          px(plateX + 9, plateY + 2, plateW - 18, 6, cooldown ? "#3b1117" : "#22192e");
+          const pipCol = cooldown ? "#ef4444" : (disabledSeat ? "#64748b" : (working ? "#4ade80" : "#22c55e"));
+          px(plateX + 12, plateY + 3, 4, 4, pipCol);
+          // 5-segment pixel status bar (pure pixel graphics, zero text)
+          const pct = Math.max(0, Math.min(100, Number(cliSeat?.window_pct || 0)));
+          const segLit = cooldown ? 5 : Math.ceil((pct / 100) * 5);
+          for (let seg = 0; seg < 5; seg++) {
+            const sx = plateX + 20 + seg * 7;
+            const lit = seg < segLit;
+            const segCol = cooldown
+              ? "#ef4444"
+              : (disabledSeat ? "#334155" : (lit ? (pct >= 80 ? "#f59e0b" : "#34d399") : "#3b2c4a"));
+            px(sx, plateY + 4, 5, 2, segCol);
+          }
+        } else {
+          px(plateX, plateY, plateW, 12, "#24150d");
+          px(plateX + 1, plateY + 1, plateW - 2, 10, isCritic ? "#3b151c" : "#342014");
+          const pipCol = occupied && station ? (BRAND_COLORS[station.brand] || "#5b8cff") : "#38bdf8";
+          px(plateX + 3, plateY + 4, 4, 4, pipCol);
+          ctx.fillStyle = isCritic ? "#fecaca" : "#f5e6ca";
+          ctx.font = "bold 9px 'Microsoft YaHei', 'PingFang SC', sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          const plateText = slot.id === "ext" && occupied && station ? station.title.slice(0, 5) : slot.label;
+          ctx.fillText(plateText, slot.x + 3, plateY + 6.5);
+        }
 
         // Stardew Golden Hover Selection Brackets
         if (hoveredSlotId === slot.id) {
@@ -2818,6 +2823,7 @@
     function drawAuxCubicleCanvas(canvas, station) {
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
+      ctx.setTransform(PX_SCALE, 0, 0, PX_SCALE, 0, 0);
       ctx.imageSmoothingEnabled = false;
       const W = 176, H = 104, f = pixelFrame;
       const atm = getRealTimeAtmosphere();
@@ -2945,7 +2951,7 @@
                 <button type="button" class="cubicle-close" title="收起小隔间">✕</button>
               </div>
             </div>
-            <canvas class="cubicle-canvas" width="176" height="104"></canvas>
+            <canvas class="cubicle-canvas" width="528" height="312"></canvas>
             <div class="cubicle-foot"></div>
           `;
           card.querySelector(".cubicle-close").addEventListener("click", () => {
