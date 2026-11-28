@@ -59,7 +59,7 @@ class _CockpitMockAdapter(BaseLLMAdapter):
         key = model.alias
         self._step[key] = self._step.get(key, 0) + 1
         step = self._step[key]
-        if key == "gemini-3.1-pro":  # architect
+        if key in ("gemini-4-neon", "gemini-3.1-pro"):  # architect
             return LLMResponse(
                 content=json.dumps(
                     {

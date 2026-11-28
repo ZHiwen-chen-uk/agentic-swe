@@ -1,5 +1,5 @@
 # Agentic SWE Model Routing & Pricing Configuration
-# Active Roster: Gemini 3 Flagship (Decision) vs OpenAI GPT-5.5 (Red-Team Critic)
+# Active Roster: Gemini 4 Neon (Decision Flagship) vs OpenAI GPT-5.5 (Red-Team Critic)
 # + Lightweight Fast Models (GPT-5.4-mini / Gemini 3 Flash / Flash-Lite) for Coding & Verification.
 
 defaults:
@@ -10,6 +10,91 @@ defaults:
   temperature: 0.2
 
 models:
+  gemini-4-neon:
+    provider: gemini
+    model_id: gemini-4-neon
+    api_key_env: GEMINI_API_KEY
+    max_context_tokens: 1000000
+    supports_tools: true
+    supports_reasoning: true
+    supports_prompt_cache: true
+    pricing_per_1m:
+      input: 1.25
+      output: 10.00
+      cache_read: 0.31
+      cache_write: 1.25
+    billing:
+      billing_url: https://aistudio.google.com/spend
+      warn_threshold_usd: 2.00
+
+  gemini-4-carbon:
+    provider: gemini
+    model_id: gemini-4-carbon
+    api_key_env: GEMINI_API_KEY
+    max_context_tokens: 1000000
+    supports_tools: true
+    supports_reasoning: true
+    supports_prompt_cache: true
+    pricing_per_1m:
+      input: 1.25
+      output: 10.00
+      cache_read: 0.31
+      cache_write: 1.25
+    billing:
+      billing_url: https://aistudio.google.com/spend
+      warn_threshold_usd: 2.00
+
+  gemini-4-argon:
+    provider: gemini
+    model_id: gemini-4-argon
+    api_key_env: GEMINI_API_KEY
+    max_context_tokens: 1000000
+    supports_tools: true
+    supports_reasoning: true
+    supports_prompt_cache: true
+    pricing_per_1m:
+      input: 1.00
+      output: 6.00
+      cache_read: 0.25
+      cache_write: 1.00
+    billing:
+      billing_url: https://aistudio.google.com/spend
+      warn_threshold_usd: 2.00
+
+  gemini-4-hydrogen:
+    provider: gemini
+    model_id: gemini-4-hydrogen
+    api_key_env: GEMINI_API_KEY
+    max_context_tokens: 1000000
+    supports_tools: true
+    supports_reasoning: true
+    supports_prompt_cache: true
+    pricing_per_1m:
+      input: 0.50
+      output: 3.00
+      cache_read: 0.125
+      cache_write: 0.50
+    billing:
+      billing_url: https://aistudio.google.com/spend
+      warn_threshold_usd: 2.00
+
+  gemini-3.8-flash:
+    provider: gemini
+    model_id: gemini-3.8-flash
+    api_key_env: GEMINI_API_KEY
+    max_context_tokens: 1000000
+    supports_tools: true
+    supports_reasoning: true
+    supports_prompt_cache: true
+    pricing_per_1m:
+      input: 0.15
+      output: 0.60
+      cache_read: 0.04
+      cache_write: 0.15
+    billing:
+      billing_url: https://aistudio.google.com/spend
+      warn_threshold_usd: 2.00
+
   gemini-3.1-pro:
     provider: gemini
     model_id: gemini-3.1-pro-preview
@@ -146,10 +231,10 @@ models:
       cache_write: 0.0
 
 roles:
-  # 决策层：Gemini 最高级旗舰（免费层若 429 自动秒切免费可用 gemini-3-flash）
+  # 决策层：Gemini 4 Neon 旗舰（若限流自动秒切 gemini-3.1-pro / gemini-3.8-flash / gpt-5.5）
   architect:
-    primary: gemini-3.1-pro
-    fallbacks: [gemini-3-flash, gpt-5.5]
+    primary: gemini-4-neon
+    fallbacks: [gemini-3.1-pro, gemini-3.8-flash, gpt-5.5]
     temperature: 0.2
   # 反对层（红队反方）：OpenAI 最高级可调用旗舰 gpt-5.5
   critic:

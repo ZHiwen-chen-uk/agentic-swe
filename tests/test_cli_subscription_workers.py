@@ -193,7 +193,7 @@ class _FailoverMockAdapter(BaseLLMAdapter):
         self._steps[key] = self._steps.get(key, 0) + 1
         step = self._steps[key]
 
-        if key == "gemini-3.1-pro":  # Architect
+        if key in ("gemini-4-neon", "gemini-3.1-pro"):  # Architect
             return LLMResponse(
                 content=json.dumps(
                     {
