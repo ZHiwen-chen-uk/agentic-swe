@@ -613,33 +613,47 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 3px;
-      padding: 2px 7px;
-      min-width: 30px;
+      width: 24px;
       height: 22px;
-      border-radius: 999px;
-      border: 1.5px solid #e9c46a;
-      background: linear-gradient(180deg, #421a26 0%, #240f17 100%);
-      color: #fde68a;
-      font-size: 11px;
-      font-weight: 800;
-      line-height: 1;
+      padding: 0;
+      border-radius: 0;
+      border: 2px solid #e9c46a;
+      background: #6e2230;
+      image-rendering: pixelated;
       cursor: pointer;
-      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(233, 196, 106, 0.25);
-      transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+      box-shadow:
+        inset 2px 2px 0 #9e3849,
+        inset -2px -2px 0 #45121d,
+        0 0 0 2px #2b160e,
+        0 2px 0 2px rgba(0, 0, 0, 0.42);
     }
     .exec-swap-btn:hover {
-      transform: translate(-50%, -50%) scale(1.1);
-      background: linear-gradient(180deg, #5e2436 0%, #381421 100%);
+      transform: translate(-50%, calc(-50% - 1px));
+      background: #8c2c3d;
       border-color: #fde047;
-      color: #ffffff;
-      box-shadow: 0 4px 14px rgba(250, 204, 21, 0.38);
+      box-shadow:
+        inset 2px 2px 0 #bf495d,
+        inset -2px -2px 0 #591724,
+        0 0 0 2px #2b160e,
+        0 3px 0 2px rgba(0, 0, 0, 0.48);
     }
-    .exec-swap-btn:active { transform: translate(-50%, -50%) scale(0.94); }
-    .exec-swap-btn.swapping { animation: execSwapSpin 0.34s ease; }
-    @keyframes execSwapSpin {
-      0% { transform: translate(-50%, -50%) rotate(0deg) scale(1.06); }
-      100% { transform: translate(-50%, -50%) rotate(180deg) scale(1); }
+    .exec-swap-btn:active {
+      transform: translate(-50%, calc(-50% + 1px));
+      background: #541723;
+      box-shadow:
+        inset 2px 2px 0 #380e16,
+        inset -2px -2px 0 #822939,
+        0 0 0 2px #2b160e;
+    }
+    .exec-swap-btn svg, .card-exec-swap-btn svg {
+      display: block;
+      image-rendering: pixelated;
+    }
+    .exec-swap-btn.swapping { animation: execSwapPixelFlip 0.28s steps(4); }
+    @keyframes execSwapPixelFlip {
+      0% { transform: translate(-50%, -50%) scaleX(1); }
+      50% { transform: translate(-50%, -50%) scaleX(-1); }
+      100% { transform: translate(-50%, -50%) scaleX(1); }
     }
     /* On-Demand Pop-up Stardew Cubicles (Hidden when idle, spawned when active!) */
     .routing-mode-bar {
@@ -880,14 +894,14 @@
     .tier-exec { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; }
     .tier-exec.has-swap { grid-template-columns: 1fr auto 1fr; align-items: center; gap: 6px; }
     .card-exec-swap-btn {
-      padding: 6px 7px; border-radius: 999px;
-      border: 1px solid rgba(233, 196, 106, 0.65);
-      background: #28151f; color: #fde68a;
-      font-size: 13px; font-weight: 800; cursor: pointer;
-      transition: transform 0.15s, border-color 0.15s, background 0.15s;
+      width: 26px; height: 24px; padding: 0; border-radius: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      border: 2px solid #e9c46a; background: #6e2230;
+      cursor: pointer; image-rendering: pixelated;
+      box-shadow: inset 2px 2px 0 #9e3849, inset -2px -2px 0 #45121d, 0 0 0 2px #2b160e;
     }
     .card-exec-swap-btn:hover {
-      background: #421d2b; border-color: #fde047; color: #ffffff; transform: scale(1.08);
+      background: #8c2c3d; border-color: #fde047; transform: translateY(-1px);
     }
     .tier-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 7px; }
     .tier-support { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; }
@@ -1328,7 +1342,7 @@
                   class="exec-swap-btn"
                   title="一键互换「方案决策」与「红队反方」的模型（同步保存至 models.yaml）"
                   aria-label="互换方案决策与红队反方模型"
-                >⇄ 互换</button>
+                ><svg width="14" height="12" viewBox="0 0 14 12" shape-rendering="crispEdges" aria-hidden="true"><rect x="1" y="3" width="8" height="1" fill="#3b151c"/><rect x="9" y="5" width="1" height="1" fill="#3b151c"/><rect x="10" y="4" width="1" height="1" fill="#3b151c"/><rect x="1" y="2" width="10" height="1" fill="#fde047"/><rect x="9" y="0" width="1" height="5" fill="#fde047"/><rect x="10" y="1" width="1" height="3" fill="#fde047"/><rect x="11" y="2" width="1" height="1" fill="#fef08a"/><rect x="5" y="10" width="8" height="1" fill="#3b151c"/><rect x="3" y="11" width="1" height="1" fill="#3b151c"/><rect x="3" y="9" width="10" height="1" fill="#f5d07a"/><rect x="4" y="7" width="1" height="5" fill="#f5d07a"/><rect x="3" y="8" width="1" height="3" fill="#f5d07a"/><rect x="2" y="9" width="1" height="1" fill="#fff7ed"/></svg></button>
               </div>
             </div>
             <div class="pixel-hud-bar">
@@ -4054,7 +4068,7 @@
         tierExecEl.classList.add("has-swap");
         tierExecEl.innerHTML =
           renderDesk(execList[0], true) +
-          `<button type="button" class="card-exec-swap-btn" onclick="swapExecutiveRoles(event)" title="一键互换「方案决策」与「红队反方」模型">⇄</button>` +
+          `<button type="button" class="card-exec-swap-btn" onclick="swapExecutiveRoles(event)" title="一键互换「方案决策」与「红队反方」模型" aria-label="互换方案决策与红队反方模型"><svg width="14" height="12" viewBox="0 0 14 12" shape-rendering="crispEdges" aria-hidden="true"><rect x="1" y="2" width="10" height="1" fill="#fde047"/><rect x="9" y="0" width="1" height="5" fill="#fde047"/><rect x="10" y="1" width="1" height="3" fill="#fde047"/><rect x="11" y="2" width="1" height="1" fill="#fef08a"/><rect x="3" y="9" width="10" height="1" fill="#f5d07a"/><rect x="4" y="7" width="1" height="5" fill="#f5d07a"/><rect x="3" y="8" width="1" height="3" fill="#f5d07a"/><rect x="2" y="9" width="1" height="1" fill="#fff7ed"/></svg></button>` +
           renderDesk(execList[1], true);
       } else {
         tierExecEl.classList.remove("has-swap");
