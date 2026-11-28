@@ -365,6 +365,57 @@
       cursor: pointer;
     }
     /* On-Demand Pop-up Stardew Cubicles (Hidden when idle, spawned when active!) */
+    .routing-mode-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 7px;
+      padding: 5px 8px;
+      border-radius: 8px;
+      background: linear-gradient(180deg, #151c2c 0%, #101624 100%);
+      border: 1px solid var(--border);
+    }
+    .routing-mode-label {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .routing-mode-seg {
+      display: inline-flex;
+      background: #090d16;
+      border: 1px solid #26344f;
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+      flex: 1;
+      max-width: 214px;
+    }
+    .routing-seg-btn {
+      flex: 1;
+      justify-content: center;
+      padding: 3px 7px;
+      font-size: 10px;
+      font-weight: 700;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .routing-seg-btn:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+    .routing-seg-btn.active[data-mode="cli_first"] {
+      background: rgba(233, 196, 106, 0.18);
+      border-color: rgba(233, 196, 106, 0.55);
+      color: #fde68a;
+    }
+    .routing-seg-btn.active[data-mode="api_first"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #bfdbfe;
+    }
     .aux-dock-bar {
       display: flex;
       align-items: center;
@@ -955,6 +1006,15 @@
             </div>
           </div>
 
+          <!-- CLI First vs API First Priority Selector directly below Animation Window -->
+          <div class="routing-mode-bar" id="routingModeBar">
+            <span class="routing-mode-label" id="routingModeHint">🎯 优先策略</span>
+            <div class="routing-mode-seg" role="group" aria-label="编码额度优先级">
+              <button type="button" class="routing-seg-btn active" id="modeCliFirstBtn" data-mode="cli_first" title="优先用会员 CLI 额度（VIP 移至第二排 · Coder 单独成排 · 验证与质测在右侧面对 Coder）">👑 CLI 优先</button>
+              <button type="button" class="routing-seg-btn" id="modeApiFirstBtn" data-mode="api_first" title="优先用 API 额度（API 工程组居第二排 · VIP CLI 退居底部备援）">⚡ API 优先</button>
+            </div>
+          </div>
+
           <!-- Dynamically spawned Stardew mini-cubicles ONLY when infrequent/aux roles are active! -->
           <div class="aux-cubicles-tray" id="auxCubiclesTray"></div>
 
@@ -1262,6 +1322,7 @@
     let currentRoster = null;
     let currentCliWorkers = null;
     let currentStatus = null;
+    let routingMode = "cli_first"; // "cli_first" | "api_first"
     let activeWorkspace = "";
     let stationStates = {}; // role/station_id/seat_id -> { state: idle|working|done|alert|cooldown, text: string }
     let demoTimer = null;
@@ -1484,8 +1545,52 @@
       critic: "红队反方",
       coder: "核心开发",
       tester: "质量测试",
+      reviewer_fallback: "验证复核",
       librarian: "记忆蒸馏",
     };
+
+    function getRoutingMode() {
+      return routingMode === "api_first" ? "api_first" : "cli_first";
+    }
+
+    function syncRoutingModeUi(mode) {
+      routingMode = mode === "api_first" ? "api_first" : "cli_first";
+      const cliBtn = document.getElementById("modeCliFirstBtn");
+      const apiBtn = document.getElementById("modeApiFirstBtn");
+      if (cliBtn) cliBtn.classList.toggle("active", routingMode === "cli_first");
+      if (apiBtn) apiBtn.classList.toggle("active", routingMode === "api_first");
+      const hint = document.getElementById("routingModeHint");
+      if (hint) {
+        hint.textContent = routingMode === "cli_first" ? "👑 会员 CLI 优先" : "⚡ API 额度优先";
+      }
+    }
+
+    async function switchRoutingMode(nextMode) {
+      const norm = nextMode === "api_first" ? "api_first" : "cli_first";
+      syncRoutingModeUi(norm);
+      renderWorkstationFloor();
+      try {
+        const resp = await fetch("/api/cli_workers/mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ routing_mode: norm }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.roster) currentRoster = data.roster;
+          if (data.cli_workers) {
+            currentCliWorkers = data.cli_workers;
+            renderCliWorkersWidgets(currentCliWorkers);
+          }
+          renderWorkstationFloor();
+        }
+      } catch (err) {
+        console.error("Failed to switch routing mode:", err);
+      }
+    }
+
+    document.getElementById("modeCliFirstBtn")?.addEventListener("click", () => switchRoutingMode("cli_first"));
+    document.getElementById("modeApiFirstBtn")?.addEventListener("click", () => switchRoutingMode("api_first"));
 
     function getStationLive(station) {
       if (!station) return { state: "idle", text: "待命" };
@@ -1496,8 +1601,9 @@
       );
     }
 
-    // Dynamically lay out ANY number of executive & engineering plural seats across rows of up to 3 desks!
+    // Dynamically lay out studio floorplan based on routingMode ("cli_first" vs "api_first")!
     function computeDynamicStudioLayout() {
+      const mode = getRoutingMode();
       const stations = currentRoster?.stations || [];
       const coreStations = stations.filter(
         (s) => s.visibility === "core" || ["architect", "critic", "coder", "tester"].includes(s.role)
@@ -1534,6 +1640,15 @@
           return ra !== rb ? ra - rb : (a.seat_index || 1) - (b.seat_index || 1);
         });
 
+      const defaultVipSeats = [
+        { seat_id: "cli_antigravity", title: "Antigravity CLI", short_label: "AGY CLI", brand: "gemini", provider_name: "Google 会员", status: "ready", status_label: "就绪", enabled: true, installed: true, window_calls: 0, window_limit: 40, window_pct: 0, cooldown_remaining_sec: 0 },
+        { seat_id: "cli_codex", title: "Codex CLI", short_label: "Codex CLI", brand: "gpt", provider_name: "ChatGPT 会员", status: "ready", status_label: "就绪", enabled: true, installed: true, window_calls: 0, window_limit: 45, window_pct: 0, cooldown_remaining_sec: 0 },
+        { seat_id: "cli_claude", title: "Claude Code CLI", short_label: "Claude CLI", brand: "claude", provider_name: "Claude 会员", status: "disabled", status_label: "未启用", enabled: false, installed: true, window_calls: 0, window_limit: 45, window_pct: 0, cooldown_remaining_sec: 0 },
+      ];
+      const vipSeats = (currentCliWorkers?.seats && currentCliWorkers.seats.length)
+        ? currentCliWorkers.seats
+        : defaultVipSeats;
+
       const slots = [];
       const ROW_H = 88;
       const PER_ROW = 3;
@@ -1553,6 +1668,7 @@
               station_id: st.station_id,
               role: st.role,
               tier,
+              facing: "front",
               x: xs[idx],
               y,
               w,
@@ -1566,68 +1682,178 @@
         return rows;
       };
 
+      // Row 1 (Both Modes): 2nd Floor Executive Council Balcony
       const execRows = placeTierRows(execStations, 100, "executive");
       const balconyBottom = 56 + execRows * 68 + (execRows - 1) * 20;
       const railingY = balconyBottom + 4;
-      const engStartY = railingY + 76;
-      const engRows = placeTierRows(engStations, engStartY, "engineering");
-      const lastEngY = engStartY + (engRows - 1) * ROW_H;
 
-      // 3 Special VIP Subscription CLI Coding Seats (Antigravity / Codex / Claude)
-      const vipDividerY = lastEngY + 34;
-      const vipY = vipDividerY + 62;
-      const defaultVipSeats = [
-        { seat_id: "cli_antigravity", title: "Antigravity CLI", short_label: "AGY CLI", brand: "gemini", provider_name: "Google 会员", status: "ready", status_label: "就绪", enabled: true, installed: true, window_calls: 0, window_limit: 40, window_pct: 0, cooldown_remaining_sec: 0 },
-        { seat_id: "cli_codex", title: "Codex CLI", short_label: "Codex CLI", brand: "gpt", provider_name: "ChatGPT 会员", status: "ready", status_label: "就绪", enabled: true, installed: true, window_calls: 0, window_limit: 45, window_pct: 0, cooldown_remaining_sec: 0 },
-        { seat_id: "cli_claude", title: "Claude Code CLI", short_label: "Claude CLI", brand: "claude", provider_name: "Claude 会员", status: "disabled", status_label: "未启用", enabled: false, installed: true, window_calls: 0, window_limit: 45, window_pct: 0, cooldown_remaining_sec: 0 },
-      ];
-      const vipSeats = (currentCliWorkers?.seats && currentCliWorkers.seats.length)
-        ? currentCliWorkers.seats
-        : defaultVipSeats;
-      const vipXs = [66, 180, 294];
-      vipSeats.slice(0, 3).forEach((seat, idx) => {
-        slots.push({
-          id: seat.seat_id,
-          station_id: seat.seat_id,
-          seat_id: seat.seat_id,
-          role: "vip_cli",
-          tier: "vip_cli",
-          x: vipXs[idx],
-          y: vipY,
-          w: 82,
-          h: 52,
-          row: 0,
-          label: seat.short_label || seat.title.slice(0, 9),
-          cliSeat: seat,
-          station: {
+      if (mode === "cli_first") {
+        // === CLI FIRST FLOORPLAN ===
+        // Left Zone (x=10..258): Row 2 = 3 VIP CLI seats; Row 3 = Coder solo row
+        // Right Side Wing (x=270..354): Verification & Quality Testing grouped vertically facing LEFT toward Coders!
+        const vipRowY = railingY + 72;
+        const vipXs = [52, 134, 216];
+        vipSeats.slice(0, 3).forEach((seat, idx) => {
+          slots.push({
+            id: seat.seat_id,
             station_id: seat.seat_id,
+            seat_id: seat.seat_id,
             role: "vip_cli",
-            title: `👑 ${seat.title}`,
-            model_alias: seat.provider_name,
-            brand: seat.brand,
-          },
+            tier: "vip_cli",
+            facing: "front",
+            x: vipXs[idx],
+            y: vipRowY,
+            w: 72,
+            h: 52,
+            row: 0,
+            label: seat.short_label || seat.title.slice(0, 9),
+            cliSeat: seat,
+            station: {
+              station_id: seat.seat_id,
+              role: "vip_cli",
+              title: `👑 ${seat.title}`,
+              model_alias: seat.provider_name,
+              brand: seat.brand,
+            },
+          });
         });
-      });
 
-      const totalH = vipY + 46;
+        // Row 3 (Left Zone): Coder solo row(s)
+        const coderStations = engStations.filter((s) => s.role === "coder");
+        const coderStartY = vipRowY + 90;
+        const coderRowH = 84;
+        const coderRows = Math.max(1, Math.ceil(coderStations.length / PER_ROW));
+        for (let r = 0; r < coderRows; r++) {
+          const slice = coderStations.slice(r * PER_ROW, (r + 1) * PER_ROW);
+          const n = slice.length;
+          const y = coderStartY + r * coderRowH;
+          let xs = [134], w = 90;
+          if (n === 2) { xs = [84, 184]; w = 78; }
+          else if (n >= 3) { xs = [52, 134, 216]; w = 72; }
+          slice.forEach((st, idx) => {
+            slots.push({
+              id: st.station_id,
+              station_id: st.station_id,
+              role: st.role,
+              tier: "engineering",
+              facing: "front",
+              x: xs[idx],
+              y,
+              w,
+              h: 52,
+              row: r,
+              label: makeLabel(st),
+              station: st,
+            });
+          });
+        }
+        const lastCoderY = coderStartY + (coderRows - 1) * coderRowH;
 
-      PX_H = totalH;
-      dynamicLayout = {
-        slots,
-        execRows,
-        engRows,
-        balconyBottom,
-        railingY,
-        engStartY,
-        vipDividerY,
-        vipY,
-        totalH,
-      };
+        // Right Side Wing: Verification (reviewer_fallback) + Quality Testing (tester) facing LEFT toward Coder group!
+        const verifierStations = stations.filter((s) => s.role === "reviewer_fallback");
+        const testerStations = engStations.filter((s) => s.role === "tester");
+        const qaStations = [...verifierStations, ...testerStations];
+        let qaYs = [];
+        if (qaStations.length === 1) {
+          qaYs = [Math.round((vipRowY + coderStartY) / 2)];
+        } else if (qaStations.length === 2) {
+          qaYs = [vipRowY - 4, coderStartY + 2];
+        } else {
+          qaYs = qaStations.map((_, i) => vipRowY - 6 + i * 84);
+        }
+        qaStations.forEach((st, idx) => {
+          slots.push({
+            id: st.station_id,
+            station_id: st.station_id,
+            role: st.role,
+            tier: "qa_side",
+            facing: "left",
+            x: 314,
+            y: qaYs[idx],
+            w: 70,
+            h: 68,
+            row: idx,
+            label: st.role === "reviewer_fallback" ? "验证复核" : makeLabel(st),
+            station: st,
+          });
+        });
+        const lastQaY = qaYs.length ? qaYs[qaYs.length - 1] : coderStartY;
+        const totalH = Math.max(lastCoderY + 52, lastQaY + 52);
+
+        PX_H = totalH;
+        dynamicLayout = {
+          mode,
+          slots,
+          execRows,
+          engRows: coderRows,
+          balconyBottom,
+          railingY,
+          vipRowY,
+          coderStartY,
+          coderRowH,
+          qaWingX: 266,
+          qaTopY: railingY + 26,
+          qaBottomY: totalH - 10,
+          engStartY: coderStartY,
+          vipDividerY: railingY + 22,
+          vipY: vipRowY,
+          totalH,
+        };
+      } else {
+        // === API FIRST FLOORPLAN ===
+        // Row 2: Standard API Engineering Hall (Coder + Tester)
+        // Row 3: Bottom VIP Subscription CLI Bay (Standby)
+        const engStartY = railingY + 76;
+        const engRows = placeTierRows(engStations, engStartY, "engineering");
+        const lastEngY = engStartY + (engRows - 1) * ROW_H;
+        const vipDividerY = lastEngY + 34;
+        const vipY = vipDividerY + 62;
+        const vipXs = [66, 180, 294];
+        vipSeats.slice(0, 3).forEach((seat, idx) => {
+          slots.push({
+            id: seat.seat_id,
+            station_id: seat.seat_id,
+            seat_id: seat.seat_id,
+            role: "vip_cli",
+            tier: "vip_cli",
+            facing: "front",
+            x: vipXs[idx],
+            y: vipY,
+            w: 82,
+            h: 52,
+            row: 0,
+            label: seat.short_label || seat.title.slice(0, 9),
+            cliSeat: seat,
+            station: {
+              station_id: seat.seat_id,
+              role: "vip_cli",
+              title: `👑 ${seat.title}`,
+              model_alias: seat.provider_name,
+              brand: seat.brand,
+            },
+          });
+        });
+        const totalH = vipY + 46;
+
+        PX_H = totalH;
+        dynamicLayout = {
+          mode,
+          slots,
+          execRows,
+          engRows,
+          balconyBottom,
+          railingY,
+          engStartY,
+          vipDividerY,
+          vipY,
+          totalH,
+        };
+      }
 
       const canvas = document.getElementById("pixelOfficeCanvas");
       if (canvas) {
         if (canvas.width !== PX_W * PX_SCALE) canvas.width = PX_W * PX_SCALE;
-        if (canvas.height !== totalH * PX_SCALE) canvas.height = totalH * PX_SCALE;
+        if (canvas.height !== PX_H * PX_SCALE) canvas.height = PX_H * PX_SCALE;
       }
       return dynamicLayout;
     }
@@ -1637,7 +1863,8 @@
       const a = slots.find((s) => s.station_id === fromKey || s.role === fromKey);
       const b = slots.find((s) => s.station_id === toKey || s.role === toKey);
       if (!a) return;
-      const pts = [{ x: a.x, y: a.y - 16 }];
+      const startPt = a.facing === "left" ? { x: a.x - 24, y: a.y } : { x: a.x, y: a.y - 16 };
+      const pts = [startPt];
       const stairTopY = dynamicLayout.railingY - 4;
       const stairBotY = dynamicLayout.railingY + 34;
       if (!b) {
@@ -1646,16 +1873,21 @@
         pixelPackets.push({ pts, seg: 0, t: 0, color, isObjection });
         return;
       }
+      const endPt = b.facing === "left" ? { x: b.x - 24, y: b.y } : { x: b.x, y: b.y - 16 };
       if (a.tier === "executive" && b.tier === "executive") {
         pts.push({ x: (a.x + b.x) / 2, y: Math.min(a.y, b.y) - 24 });
       } else if (a.tier === "executive" && b.tier !== "executive") {
-        pts.push({ x: 180, y: stairTopY }, { x: 180, y: stairBotY }, { x: b.x, y: stairBotY });
+        pts.push({ x: 180, y: stairTopY }, { x: 180, y: stairBotY }, { x: endPt.x, y: stairBotY });
       } else if (a.tier !== "executive" && b.tier === "executive") {
-        pts.push({ x: a.x, y: stairBotY }, { x: 180, y: stairBotY }, { x: 180, y: stairTopY });
+        pts.push({ x: startPt.x, y: stairBotY }, { x: 180, y: stairBotY }, { x: 180, y: stairTopY });
+      } else if (b.tier === "qa_side" && a.tier !== "qa_side") {
+        pts.push({ x: 264, y: startPt.y }, { x: 264, y: endPt.y });
+      } else if (a.tier === "qa_side" && b.tier !== "qa_side") {
+        pts.push({ x: 264, y: startPt.y }, { x: 264, y: endPt.y });
       } else {
-        pts.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 16 });
+        pts.push({ x: (startPt.x + endPt.x) / 2, y: (startPt.y + endPt.y) / 2 - 14 });
       }
-      pts.push({ x: b.x, y: b.y - 16 });
+      pts.push(endPt);
       pixelPackets.push({ pts, seg: 0, t: 0, color, isObjection });
     }
 
@@ -2316,101 +2548,185 @@
       px(0, rY + 13, 154, 4, "rgba(0,0,0,0.20)");
       px(206, rY + 13, 154, 4, "rgba(0,0,0,0.20)");
 
-      // ==================== 4. 1ST FLOOR ENGINEERING HALL (AUTO-EXPANDING MULTI-BAY) ====================
-      // Woven Emerald-Teal Stardew Runner Rug for EACH engineering row!
-      for (let er = 0; er < lay.engRows; er++) {
-        const rugY = lay.engStartY + er * 88 + 28;
-        const rX = engSlots.length >= 3 ? 18 : 52;
-        const rW = engSlots.length >= 3 ? 324 : 256;
-        px(rX, rugY, rW, 18, "#174347");
-        px(rX + 2, rugY + 2, rW - 4, 14, "#236369");
-        px(rX + 5, rugY + 4, rW - 10, 2, "#52b788");
-        px(rX + 5, rugY + 12, rW - 10, 2, "#52b788");
-        for (let gx = rX + 14; gx < rX + rW - 10; gx += 18) {
-          px(gx, rugY + 7, 4, 4, "#a7f3d0");
-          px(gx + 1, rugY + 8, 2, 2, "#236369");
-        }
-        for (let ty = rugY + 2; ty < rugY + 16; ty += 4) {
-          px(rX - 3, ty, 3, 2, "#a7f3d0");
-          px(rX + rW, ty, 3, 2, "#a7f3d0");
-        }
-      }
+      // ==================== 4 & 5. 1ST FLOOR ARCHITECTURE (CLI-FIRST SPLIT WING vs API-FIRST CLASSIC) ====================
+      if (lay.mode === "cli_first") {
+        const qaX = lay.qaWingX || 266;
+        const qTop = lay.qaTopY || (lay.railingY + 26);
+        const qBot = lay.qaBottomY || (PX_H - 10);
 
-      // Classic 2-seat side decor (bookshelf + plant + ⇄ loop emblem) when engineering has 2 seats
-      if (engSlots.length === 2) {
-        const coderLive = engSlots.some((s) => s.role === "coder" && getStationLive(s.station).state === "working");
-        const testAlert = engSlots.some((s) => s.role === "tester" && getStationLive(s.station).state === "alert");
-        const testLive = engSlots.some((s) => s.role === "tester" && getStationLive(s.station).state === "working");
-        const loopActive = coderLive || testLive || testAlert;
-        const lxLoop = 180, lyLoop = lay.engStartY - 14;
-        if (loopActive) {
-          const dashOff = (f >> 1) % 8;
-          const loopCol = testAlert ? "rgba(239,68,68,0.45)" : "rgba(56,189,248,0.42)";
-          for (let bx = 148; bx <= 212; bx += 8) px(bx + (dashOff % 4), lyLoop, 5, 2, loopCol);
-          px(lxLoop - 11, lyLoop - 9, 22, 18, "rgba(56,189,248,0.20)");
-        }
-        px(lxLoop - 9, lyLoop - 7, 18, 14, "#17373c");
-        px(lxLoop - 8, lyLoop - 6, 16, 12, loopActive ? "#1e4b52" : "#1f3e44");
-        px(lxLoop - 5, lyLoop - 3, 10, 2, loopActive ? "#38bdf8" : "#74c69d");
-        px(lxLoop + 3, lyLoop - 4, 2, 4, loopActive ? "#38bdf8" : "#74c69d");
-        px(lxLoop - 5, lyLoop + 2, 10, 2, loopActive ? "#fde047" : "#74c69d");
-        px(lxLoop - 5, lyLoop + 1, 2, 4, loopActive ? "#fde047" : "#74c69d");
+        // --- Row 2 (Left Coding Zone): Obsidian-Gold VIP CLI Carpet (Zero Text) ---
+        const vRugY = lay.vipRowY - 38;
+        const vRugH = 68;
+        px(10, vRugY, qaX - 18, vRugH, "#1c1528");
+        px(12, vRugY + 2, qaX - 22, vRugH - 4, "#271f38");
+        px(15, vRugY + 4, qaX - 28, 1, "#d4a24c");
+        px(15, vRugY + vRugH - 5, qaX - 28, 1, "#d4a24c");
+        px(15, vRugY + 4, 1, vRugH - 8, "#d4a24c");
+        px(qaX - 14, vRugY + 4, 1, vRugH - 8, "#d4a24c");
+        // Tiny golden brass crown jewel inlaid into top center of Row 2 VIP rug (no text)
+        px(126, vRugY - 3, 18, 8, "#1f1526");
+        px(127, vRugY - 2, 16, 6, "#30213d");
+        px(130, vRugY + 1, 10, 2, "#fde047");
+        px(130, vRugY - 1, 2, 2, "#fde047");
+        px(134, vRugY - 2, 2, 3, "#fde047");
+        px(138, vRugY - 1, 2, 2, "#fde047");
 
-        // Cozy Left Mini Bookshelf & Right Plant flanking classic 2-seat row
-        const bTop = lay.engStartY - 30;
-        px(10, bTop, 34, 60, "#382113");
-        px(12, bTop + 2, 30, 56, "#633c23");
-        px(8, bTop - 2, 38, 4, "#8c5834");
-        px(9, bTop - 2, 36, 1, "#b57a4e");
-        px(17, bTop - 8, 6, 6, "#38bdf8");
-        px(31, bTop - 6, 4, 4, "#f8fafc");
-        px(32, bTop - 9 + ((f >> 2) % 2), 2, 3, "#fde047");
-        const bookPal = ["#dc2626", "#2563eb", "#eab308", "#16a34a", "#9333ea", "#ea580c"];
-        for (let sh = 0; sh < 3; sh++) {
-          const sy = bTop + 6 + sh * 17;
-          px(14, sy, 26, 14, "#29180e");
-          px(14, sy + 13, 26, 2, "#805030");
-          for (let b = 0; b < 5; b++) {
-            const bh = 9 + ((b * 3 + sh) % 4);
-            px(15 + b * 5, sy + 13 - bh, 4, bh, bookPal[(b + sh * 2) % bookPal.length]);
-            px(15 + b * 5, sy + 13 - bh, 1, bh, "rgba(255,255,255,0.28)");
+        // --- Row 3 (Left Coding Zone): Dedicated API Coder Solo Row Emerald Rug(s) ---
+        for (let cr = 0; cr < lay.engRows; cr++) {
+          const rugY = lay.coderStartY + cr * (lay.coderRowH || 84) + 18;
+          const rX = 14;
+          const rW = qaX - 26;
+          px(rX, rugY, rW, 18, "#174347");
+          px(rX + 2, rugY + 2, rW - 4, 14, "#236369");
+          px(rX + 5, rugY + 4, rW - 10, 2, "#52b788");
+          px(rX + 5, rugY + 12, rW - 10, 2, "#52b788");
+          for (let gx = rX + 14; gx < rX + rW - 10; gx += 18) {
+            px(gx, rugY + 7, 4, 4, "#a7f3d0");
+            px(gx + 1, rugY + 8, 2, 2, "#236369");
           }
         }
-        drawStardewPlant(ctx, 322, lay.engStartY - 6, f, 2.4);
-      }
 
-      // ==================== 5. VIP SUBSCRIPTION CLI WORKSHOP BAY (PURE PIXEL ART, ZERO TEXT) ====================
-      const vDivY = lay.vipDividerY || (PX_H - 108);
-      // Dark-walnut & golden-brass VIP partition beam
-      px(0, vDivY, PX_W, 10, "#291810");
-      px(0, vDivY, PX_W, 2, "#d4a24c");
-      px(0, vDivY + 2, PX_W, 2, "#6b4428");
-      px(0, vDivY + 9, PX_W, 1, "#180d08");
-      // Pure-pixel inlaid golden brass crown crest medallion at center of VIP rail (no text)
-      px(164, vDivY - 2, 32, 13, "#1f1526");
-      px(165, vDivY - 1, 30, 11, "#30213d");
-      px(165, vDivY - 1, 30, 1, "#f5d07a");
-      px(165, vDivY + 9, 30, 1, "#b88732");
-      // Tiny pixel crown emblem inside crest
-      px(174, vDivY + 6, 12, 2, "#b45309");
-      px(174, vDivY + 4, 12, 2, "#fde047");
-      px(174, vDivY + 2, 2, 2, "#fde047");
-      px(179, vDivY + 1, 2, 3, "#fde047");
-      px(184, vDivY + 2, 2, 2, "#fde047");
-      px(179, vDivY + 4, 2, 1, "#ffffff");
+        // Cozy Left Mini Bookshelf flanking single Coder seat in Row 3
+        if (engSlots.length === 1) {
+          const bTop = lay.coderStartY - 28;
+          px(14, bTop, 30, 52, "#382113");
+          px(16, bTop + 2, 26, 48, "#633c23");
+          px(12, bTop - 2, 34, 4, "#8c5834");
+          const bookPal = ["#dc2626", "#2563eb", "#eab308", "#16a34a", "#9333ea"];
+          for (let sh = 0; sh < 3; sh++) {
+            const sy = bTop + 6 + sh * 14;
+            px(18, sy, 22, 11, "#29180e");
+            for (let b = 0; b < 4; b++) {
+              px(19 + b * 5, sy + 2, 4, 9, bookPal[(b + sh * 2) % bookPal.length]);
+            }
+          }
+          drawStardewPlant(ctx, 218, lay.coderStartY - 8, f, 1.8);
+        }
 
-      // Obsidian-Gold Woven VIP Carpet across the 3 VIP CLI seats
-      const vRugY = vDivY + 14;
-      const vRugH = Math.max(76, PX_H - vRugY - 8);
-      px(12, vRugY, PX_W - 24, vRugH, "#1c1528");
-      px(14, vRugY + 2, PX_W - 28, vRugH - 4, "#271f38");
-      px(17, vRugY + 4, PX_W - 34, 1, "#d4a24c");
-      px(17, vRugY + vRugH - 5, PX_W - 34, 1, "#d4a24c");
-      px(17, vRugY + 4, 1, vRugH - 8, "#d4a24c");
-      px(PX_W - 18, vRugY + 4, 1, vRugH - 8, "#d4a24c");
-      for (let gx = 28; gx < PX_W - 24; gx += 22) {
-        px(gx, vRugY + vRugH - 12, 4, 4, "rgba(245,208,122,0.38)");
-        px(gx + 1, vRugY + vRugH - 11, 2, 2, "#271f38");
+        // --- Vertical Oak Partition Rail + Right Side Verification & QA Wing ---
+        px(qaX - 3, qTop, 5, qBot - qTop, "#472a18");
+        px(qaX - 2, qTop, 2, qBot - qTop, "#8c5834");
+        px(qaX - 4, qTop - 2, 7, 4, "#e9c46a");
+        px(qaX - 4, qBot - 2, 7, 4, "#e9c46a");
+
+        // Indigo-Teal Vertical Inspection Carpet inside Right QA Wing
+        px(qaX + 5, qTop, PX_W - qaX - 11, qBot - qTop, "#14273d");
+        px(qaX + 7, qTop + 2, PX_W - qaX - 15, qBot - qTop - 4, "#1b3652");
+        px(qaX + 9, qTop + 4, PX_W - qaX - 19, 1, "#38bdf8");
+        px(qaX + 9, qBot - 5, PX_W - qaX - 19, 1, "#38bdf8");
+        px(qaX + 9, qTop + 4, 1, qBot - qTop - 8, "#52b788");
+        px(PX_W - 10, qTop + 4, 1, qBot - qTop - 8, "#38bdf8");
+
+        // Animated horizontal QA ⇄ Coder inspection beams crossing the divider!
+        const qaSlots = lay.slots.filter((s) => s.tier === "qa_side");
+        const qaActive = qaSlots.some((s) => {
+          const st = getStationLive(s.station).state;
+          return st === "working" || st === "alert";
+        });
+        const qaAlert = qaSlots.some((s) => getStationLive(s.station).state === "alert");
+        for (const qs of qaSlots) {
+          // Open carved gate slot in divider beam directly in front of each QA desk
+          px(qaX - 4, qs.y - 10, 7, 20, "#2b1a10");
+          const beamCol = qaAlert
+            ? "rgba(239,68,68,0.65)"
+            : (qaActive ? "rgba(56,189,248,0.65)" : "rgba(116,198,157,0.34)");
+          const shift = qaActive ? ((f >> 1) % 6) : 0;
+          for (let bx = qaX - 16; bx <= qaX + 10; bx += 6) {
+            px(bx - shift * 0.5, qs.y - 1, 3, 2, beamCol);
+          }
+          // Left-pointing inspection arrow chevron facing Coder group!
+          px(qaX - 18, qs.y - 2, 2, 4, beamCol);
+          px(qaX - 20, qs.y - 1, 2, 2, beamCol);
+        }
+      } else {
+        // --- API-FIRST CLASSIC FULL-WIDTH ENGINEERING HALL (ROW 2) + BOTTOM VIP CLI BAY (ROW 3) ---
+        for (let er = 0; er < lay.engRows; er++) {
+          const rugY = lay.engStartY + er * 88 + 28;
+          const rX = engSlots.length >= 3 ? 18 : 52;
+          const rW = engSlots.length >= 3 ? 324 : 256;
+          px(rX, rugY, rW, 18, "#174347");
+          px(rX + 2, rugY + 2, rW - 4, 14, "#236369");
+          px(rX + 5, rugY + 4, rW - 10, 2, "#52b788");
+          px(rX + 5, rugY + 12, rW - 10, 2, "#52b788");
+          for (let gx = rX + 14; gx < rX + rW - 10; gx += 18) {
+            px(gx, rugY + 7, 4, 4, "#a7f3d0");
+            px(gx + 1, rugY + 8, 2, 2, "#236369");
+          }
+          for (let ty = rugY + 2; ty < rugY + 16; ty += 4) {
+            px(rX - 3, ty, 3, 2, "#a7f3d0");
+            px(rX + rW, ty, 3, 2, "#a7f3d0");
+          }
+        }
+
+        if (engSlots.length === 2) {
+          const coderLive = engSlots.some((s) => s.role === "coder" && getStationLive(s.station).state === "working");
+          const testAlert = engSlots.some((s) => s.role === "tester" && getStationLive(s.station).state === "alert");
+          const testLive = engSlots.some((s) => s.role === "tester" && getStationLive(s.station).state === "working");
+          const loopActive = coderLive || testLive || testAlert;
+          const lxLoop = 180, lyLoop = lay.engStartY - 14;
+          if (loopActive) {
+            const dashOff = (f >> 1) % 8;
+            const loopCol = testAlert ? "rgba(239,68,68,0.45)" : "rgba(56,189,248,0.42)";
+            for (let bx = 148; bx <= 212; bx += 8) px(bx + (dashOff % 4), lyLoop, 5, 2, loopCol);
+            px(lxLoop - 11, lyLoop - 9, 22, 18, "rgba(56,189,248,0.20)");
+          }
+          px(lxLoop - 9, lyLoop - 7, 18, 14, "#17373c");
+          px(lxLoop - 8, lyLoop - 6, 16, 12, loopActive ? "#1e4b52" : "#1f3e44");
+          px(lxLoop - 5, lyLoop - 3, 10, 2, loopActive ? "#38bdf8" : "#74c69d");
+          px(lxLoop + 3, lyLoop - 4, 2, 4, loopActive ? "#38bdf8" : "#74c69d");
+          px(lxLoop - 5, lyLoop + 2, 10, 2, loopActive ? "#fde047" : "#74c69d");
+          px(lxLoop - 5, lyLoop + 1, 2, 4, loopActive ? "#fde047" : "#74c69d");
+
+          const bTop = lay.engStartY - 30;
+          px(10, bTop, 34, 60, "#382113");
+          px(12, bTop + 2, 30, 56, "#633c23");
+          px(8, bTop - 2, 38, 4, "#8c5834");
+          px(9, bTop - 2, 36, 1, "#b57a4e");
+          px(17, bTop - 8, 6, 6, "#38bdf8");
+          px(31, bTop - 6, 4, 4, "#f8fafc");
+          px(32, bTop - 9 + ((f >> 2) % 2), 2, 3, "#fde047");
+          const bookPal = ["#dc2626", "#2563eb", "#eab308", "#16a34a", "#9333ea", "#ea580c"];
+          for (let sh = 0; sh < 3; sh++) {
+            const sy = bTop + 6 + sh * 17;
+            px(14, sy, 26, 14, "#29180e");
+            px(14, sy + 13, 26, 2, "#805030");
+            for (let b = 0; b < 5; b++) {
+              const bh = 9 + ((b * 3 + sh) % 4);
+              px(15 + b * 5, sy + 13 - bh, 4, bh, bookPal[(b + sh * 2) % bookPal.length]);
+              px(15 + b * 5, sy + 13 - bh, 1, bh, "rgba(255,255,255,0.28)");
+            }
+          }
+          drawStardewPlant(ctx, 322, lay.engStartY - 6, f, 2.4);
+        }
+
+        const vDivY = lay.vipDividerY || (PX_H - 108);
+        px(0, vDivY, PX_W, 10, "#291810");
+        px(0, vDivY, PX_W, 2, "#d4a24c");
+        px(0, vDivY + 2, PX_W, 2, "#6b4428");
+        px(0, vDivY + 9, PX_W, 1, "#180d08");
+        px(164, vDivY - 2, 32, 13, "#1f1526");
+        px(165, vDivY - 1, 30, 11, "#30213d");
+        px(165, vDivY - 1, 30, 1, "#f5d07a");
+        px(165, vDivY + 9, 30, 1, "#b88732");
+        px(174, vDivY + 6, 12, 2, "#b45309");
+        px(174, vDivY + 4, 12, 2, "#fde047");
+        px(174, vDivY + 2, 2, 2, "#fde047");
+        px(179, vDivY + 1, 2, 3, "#fde047");
+        px(184, vDivY + 2, 2, 2, "#fde047");
+        px(179, vDivY + 4, 2, 1, "#ffffff");
+
+        const vRugY = vDivY + 14;
+        const vRugH = Math.max(76, PX_H - vRugY - 8);
+        px(12, vRugY, PX_W - 24, vRugH, "#1c1528");
+        px(14, vRugY + 2, PX_W - 28, vRugH - 4, "#271f38");
+        px(17, vRugY + 4, PX_W - 34, 1, "#d4a24c");
+        px(17, vRugY + vRugH - 5, PX_W - 34, 1, "#d4a24c");
+        px(17, vRugY + 4, 1, vRugH - 8, "#d4a24c");
+        px(PX_W - 18, vRugY + 4, 1, vRugH - 8, "#d4a24c");
+        for (let gx = 28; gx < PX_W - 24; gx += 22) {
+          px(gx, vRugY + vRugH - 12, 4, 4, "rgba(245,208,122,0.38)");
+          px(gx + 1, vRugY + vRugH - 11, 2, 2, "#271f38");
+        }
       }
 
       // Subtle real-time ambient veil over timber floor & furniture (so glowing logos & monitors pop at night!)
@@ -2447,6 +2763,101 @@
         const alert = live.state === "alert";
         const cooldown = live.state === "cooldown";
         const disabledSeat = live.state === "disabled";
+
+        // --- SIDE-FACING QA / VERIFICATION DESK (ROTATED 90° FACING LEFT TOWARD CODER GROUP!) ---
+        if (slot.facing === "left" && occupied && station) {
+          const deskX = Math.round(slot.x - 30);
+          const deskY = Math.round(slot.y - 26);
+          const deskW = 20;
+          const deskH = 52;
+
+          // Floor drop shadow beneath side-facing desk
+          px(deskX - 2, deskY + 4, deskW + 4, deskH, "rgba(0,0,0,0.28)");
+
+          // Vertical beveled wooden desk facing LEFT toward Coder group
+          const isVer = slot.role === "reviewer_fallback";
+          const dOut = isVer ? "#232a3d" : "#243b3e";
+          const dTop = isVer ? "#4a5568" : "#5e7a6d";
+          const dHi = isVer ? "#94a3b8" : "#86c5a8";
+          const dFront = isVer ? "#334155" : "#3a574d";
+
+          // Left front apron & drawers facing LEFT toward the Coder rows!
+          px(deskX, deskY, deskW, deskH, dOut);
+          px(deskX + 1, deskY + 2, 5, deskH - 4, dFront);     // left-facing front apron
+          px(deskX + 1, deskY + 7, 3, 14, dOut);              // upper left-facing drawer
+          px(deskX + 2, deskY + 13, 1, 3, "#e9c46a");         // brass pull facing left
+          px(deskX + 1, deskY + 31, 3, 14, dOut);             // lower left-facing drawer
+          px(deskX + 2, deskY + 37, 1, 3, "#e9c46a");         // brass pull facing left
+          // Tabletop surface (right portion of desk)
+          px(deskX + 6, deskY + 1, deskW - 7, deskH - 2, dTop);
+          px(deskX + 6, deskY + 1, 2, deskH - 2, dHi);        // beveled tabletop highlight
+
+          // Side-profile Pixel Monitor facing the QA Agent on the right (back facing Coder group)
+          const monX = deskX + 6;
+          const monY = Math.round(slot.y - 11);
+          px(monX, monY, 7, 22, "#0f172a");                   // monitor casing
+          px(monX + 5, monY + 1, 2, 20, working ? "#064e3b" : (alert ? "#7f1d1d" : "#1e293b")); // glowing screen edge facing agent
+          if (working) {
+            const sc = (f >> 1) % 4;
+            px(monX + 5, monY + 3 + sc * 2, 2, 3, "#34d399");
+            px(monX + 5, monY + 11, 2, 4, "#38bdf8");
+            px(monX + 7, monY + 2, 4, 18, "rgba(56,189,248,0.18)"); // screen glow cast onto agent
+          } else if (alert) {
+            px(monX + 5, monY + 4, 2, 14, "#ef4444");
+            px(monX + 7, monY + 2, 4, 18, "rgba(239,68,68,0.22)");
+          } else if (done) {
+            px(monX + 5, monY + 5, 2, 12, "#22c55e");
+          } else if ((f >> 3) % 2 === 0) {
+            px(monX + 5, monY + 9, 2, 4, "#38bdf8");
+          }
+
+          // Vertical mini mechanical keyboard along right edge of desk (directly in front of agent!)
+          px(deskX + 14, Math.round(slot.y - 8), 4, 16, "#1e293b");
+          px(deskX + 15, Math.round(slot.y - 7), 2, 14, "#334155");
+          if (working) {
+            px(deskX + 15, Math.round(slot.y - 6) + ((f * 3) % 11), 2, 2, "#fde047");
+          }
+
+          // Top corner: Emerald/Cyan QA Inspection Lamp casting light leftward toward Coders
+          px(deskX + 8, deskY + 3, 7, 6, isVer ? "#38bdf8" : "#22c55e");
+          px(deskX + 9, deskY + 4, 5, 4, isVer ? "#bae6fd" : "#bbf7d0");
+          // Bottom corner: Mini ceramic coffee mug + steam
+          px(deskX + 9, deskY + deskH - 9, 5, 5, "#f8fafc");
+          px(deskX + 10, deskY + deskH - 8, 3, 2, "#6b3e26");
+          if ((f >> 2) % 2 === 0) px(deskX + 11, deskY + deskH - 12, 1, 2, "rgba(255,255,255,0.5)");
+
+          // QA Agent Logo Spirit sitting on the RIGHT behind the desk, facing LEFT toward Coders!
+          drawBrandLogoSprite(ctx, station.brand, slot.x + 12, slot.y - 1, f, live.state);
+
+          // Crisp Compact Nameplate directly below the side QA station
+          const plateW = 66;
+          const plateX = Math.round(slot.x - plateW / 2 - 2);
+          const plateY = deskY + deskH + 3;
+          px(plateX, plateY, plateW, 11, "#102033");
+          px(plateX + 1, plateY + 1, plateW - 2, 9, "#1c334d");
+          px(plateX + 3, plateY + 3, 4, 4, BRAND_COLORS[station.brand] || "#38bdf8");
+          ctx.fillStyle = "#e0f2fe";
+          ctx.font = "bold 8.5px 'Microsoft YaHei', 'PingFang SC', sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(slot.label, plateX + plateW / 2 + 3, plateY + 5.8);
+
+          if (working || alert || hoveredSlotId === slot.id) {
+            activeBubble = `${station.title} (${station.model_alias}): ${live.text}`;
+          }
+
+          if (hoveredSlotId === slot.id) {
+            const bx = deskX - 3;
+            const by = deskY - 4;
+            const bw = 68;
+            const bh = deskH + 20;
+            px(bx, by, 7, 2, "#fde047"); px(bx, by, 2, 7, "#fde047");
+            px(bx + bw - 7, by, 7, 2, "#fde047"); px(bx + bw - 2, by, 2, 7, "#fde047");
+            px(bx, by + bh - 2, 7, 2, "#fde047"); px(bx, by + bh - 7, 2, 7, "#fde047");
+            px(bx + bw - 7, by + bh - 2, 7, 2, "#fde047"); px(bx + bw - 2, by + bh - 7, 2, 7, "#fde047");
+          }
+          continue;
+        }
 
         const dw = slot.w;
         const dx = Math.round(slot.x - dw / 2);
@@ -2767,7 +3178,11 @@
       const vx = ((e.clientX - rect.left) / rect.width) * PX_W;
       const vy = ((e.clientY - rect.top) / rect.height) * PX_H;
       for (const slot of (dynamicLayout.slots || [])) {
-        if (vx >= slot.x - slot.w / 2 && vx <= slot.x + slot.w / 2 && vy >= slot.y - 42 && vy <= slot.y + 26) {
+        if (slot.facing === "left") {
+          if (vx >= slot.x - 34 && vx <= slot.x + 34 && vy >= slot.y - 32 && vy <= slot.y + 42) {
+            return slot;
+          }
+        } else if (vx >= slot.x - slot.w / 2 && vx <= slot.x + slot.w / 2 && vy >= slot.y - 42 && vy <= slot.y + 26) {
           return slot;
         }
       }
@@ -2805,7 +3220,11 @@
     // === On-Demand Pop-up Stardew Mini-Cubicles (Hidden when idle, spawned when active!) ===
     function getAuxiliaryStations() {
       const stations = currentRoster?.stations || [];
-      return stations.filter((s) => s.visibility === "cubicle" || !["architect", "critic", "coder", "tester"].includes(s.role));
+      const inSideQa = getRoutingMode() === "cli_first";
+      return stations.filter((s) => {
+        if (inSideQa && s.role === "reviewer_fallback") return false;
+        return s.visibility === "cubicle" || !["architect", "critic", "coder", "tester"].includes(s.role);
+      });
     }
 
     function isCubicleVisible(station) {
@@ -3320,6 +3739,7 @@
 
     function renderCliWorkersWidgets(cliSnap) {
       if (!cliSnap || !cliSnap.seats) return;
+      if (cliSnap.routing_mode) syncRoutingModeUi(cliSnap.routing_mode);
       const seats = cliSnap.seats;
 
       // 1. Compact strip inside Bottom-Left Billing Wheel Card

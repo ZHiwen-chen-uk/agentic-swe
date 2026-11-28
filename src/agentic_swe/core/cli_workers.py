@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 logger = logging.getLogger(__name__)
 
 CLIStatusKind = Literal["ready", "cooldown", "disabled", "not_installed"]
+CLIRoutingMode = Literal["cli_first", "api_first"]
 CLIFailureKind = Literal[
     "none",
     "rate_limit",
@@ -141,6 +142,7 @@ class CLISubscriptionLedger(BaseModel):
     """Serialized JSON ledger for all 3 VIP CLI seats."""
 
     version: int = 1
+    routing_mode: CLIRoutingMode = "cli_first"
     seats: dict[str, CLISeatState] = Field(default_factory=dict)
     events: list[CLIUsageEvent] = Field(default_factory=list)
 
@@ -676,6 +678,21 @@ class CLISubscriptionManager:
                     changed = True
         return changed
 
+    def get_routing_mode(self) -> CLIRoutingMode:
+        """Return current coding dispatch priority ('cli_first' or 'api_first')."""
+        with self._lock:
+            return self._ledger.routing_mode
+
+    def set_routing_mode(self, mode: str) -> dict[str, Any]:
+        """Switch between 'cli_first' (VIP CLIs primary) and 'api_first' (API Coders primary)."""
+        norm = mode.strip().lower()
+        if norm not in ("cli_first", "api_first"):
+            raise ValueError(f"Unsupported routing_mode '{mode}'. Expected 'cli_first' or 'api_first'.")
+        with self._lock:
+            self._ledger.routing_mode = norm  # type: ignore[assignment]
+            self._save_ledger()
+            return self.build_status_snapshot()
+
     def configure_seat(
         self,
         *,
@@ -872,6 +889,7 @@ class CLISubscriptionManager:
                 )
 
             return {
+                "routing_mode": self._ledger.routing_mode,
                 "seats": seats_out,
                 "active_ready_count": ready_cnt,
                 "cooldown_count": cd_cnt,

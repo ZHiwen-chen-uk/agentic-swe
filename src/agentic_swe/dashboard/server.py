@@ -142,6 +142,10 @@ class ConfigureCLIWorkerRequest(BaseModel):
     cooldown_reason: str = ""
 
 
+class SetCLIRoutingModeRequest(BaseModel):
+    routing_mode: Literal["cli_first", "api_first"]
+
+
 @dataclass(frozen=True)
 class DashboardResponse:
     """Transport-agnostic HTTP response emitted by DashboardApp."""
@@ -324,11 +328,20 @@ class DashboardApp:
                 "/api/cockpit/roster/seat/add",
                 "/api/cockpit/roster/seat/remove",
                 "/api/cli_workers/configure",
+                "/api/cli_workers/mode",
                 "/api/workspace/pick",
             ):
                 return self._json_resp(
                     HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Cockpit runtime not configured."}
                 )
+
+            if path == "/api/cli_workers/mode" and self.runtime is not None:
+                try:
+                    req = SetCLIRoutingModeRequest.model_validate(raw_data)
+                    res = self.runtime.set_cli_routing_mode(req.routing_mode)
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
             if path == "/api/cli_workers/configure" and self.runtime is not None:
                 try:

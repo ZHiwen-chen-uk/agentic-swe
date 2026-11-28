@@ -18,11 +18,12 @@ import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
 from agentic_swe.agents.architect import ArchitectAgent, ArchitectPlan
-from agentic_swe.agents.base_agent import SteeringSignal
+from agentic_swe.agents.base_agent import AgentRunResult, SteeringSignal
 from agentic_swe.agents.coder import CoderAgent, CoderReport
 from agentic_swe.agents.tester import TesterAgent, TesterReport
 from agentic_swe.config import OrchestratorSettings
@@ -651,6 +652,203 @@ class SerialPipeline:
             message=state.escalation_summary,
         )
 
+    def _run_api_coder_turn(
+        self,
+        *,
+        node: TaskNode,
+        coder_executor: LocalExecutor,
+        coder_context: Any,
+        round_num: int,
+        current_src_diff: str,
+        failure_feedback: str,
+        amendment_notes: str,
+        event_bus: EventBus,
+        coder_worker_id: str | None,
+        coder_model_override: str | None,
+    ) -> AgentRunResult:
+        event_bus.emit(
+            "CODER_STARTED",
+            node_id=node.id,
+            role="coder",
+            summary=f"Coder round {round_num} started on {node.target_files}.",
+            data={
+                "worker_id": coder_worker_id or "station_coder",
+                "model_alias": coder_model_override,
+                "cli_mode": False,
+            },
+        )
+        coder = CoderAgent(
+            router=self.router,
+            executor=coder_executor,
+            max_steps=self.config.coder_max_steps,
+            model_override=coder_model_override,
+        )
+        return coder.implement(
+            node=node,
+            context_packet=coder_context,
+            round_num=round_num,
+            git_diff=current_src_diff,
+            failure_feedback=failure_feedback,
+            amendment_notes=amendment_notes,
+            steering_callback=self.steering_callback,
+        )
+
+    def _run_vip_cli_chain(
+        self,
+        *,
+        state: ProjectState,
+        node: TaskNode,
+        coder_executor: LocalExecutor,
+        coder_context: Any,
+        admin_exec: LocalExecutor,
+        event_bus: EventBus,
+        state_path: Path,
+        events_path: Path,
+        node_base_sha: str,
+        turn_base_sha: str,
+        round_num: int,
+        current_src_diff: str,
+        failure_feedback: str,
+        amendment_notes: str,
+        coder_worker_id: str | None,
+        coder_model_override: str | None,
+        preferred_cli_seat_id: str | None,
+        has_api_fallback: bool,
+    ) -> tuple[CLITurnResult | None, PipelineResult | None]:
+        if self.cli_worker_manager is None:
+            return None, None
+        cli_candidates = self.cli_worker_manager.get_candidate_seats(
+            preferred_seat_id=preferred_cli_seat_id
+        )
+        if not cli_candidates:
+            return None, None
+
+        cli_prompt = self.cli_worker_manager.build_coding_prompt(
+            goal=state.goal,
+            node_id=node.id,
+            node_title=node.title,
+            node_description=node.description,
+            target_files=node.target_files,
+            test_files=node.test_files,
+            acceptance_criteria=node.acceptance_criteria,
+            context_text=coder_context.render_prompt_block(),
+            round_num=round_num,
+            git_diff=current_src_diff,
+            failure_feedback=failure_feedback,
+            amendment_notes=amendment_notes,
+        )
+
+        def _check_aborted() -> bool:
+            if self.steering_callback is None:
+                return False
+            sig = self.steering_callback(round_num)
+            return sig is not None and sig.action == "abort"
+
+        for idx, seat in enumerate(cli_candidates):
+            if self.steering_callback is not None:
+                sig = self.steering_callback(round_num)
+                if sig is not None and sig.action in ("pause", "abort"):
+                    return None, self._abort_or_escalate_node(
+                        state=state,
+                        node=node,
+                        admin_exec=admin_exec,
+                        event_bus=event_bus,
+                        state_path=state_path,
+                        events_path=events_path,
+                        rollback_sha=node_base_sha,
+                        role="coder",
+                        agent_status="paused" if sig.action == "pause" else "aborted",
+                        reason=sig.message or f"Operator {sig.action} before CLI turn.",
+                    )
+
+            seat_id = seat["seat_id"]
+            seat_title = seat["title"]
+            event_bus.emit(
+                "CODER_STARTED",
+                node_id=node.id,
+                role="coder",
+                summary=f"VIP CLI [{seat_title}] round {round_num} started on {node.target_files}.",
+                data={
+                    "worker_id": seat_id,
+                    "model_alias": seat_title,
+                    "cli_mode": True,
+                    "provider_name": seat.get("provider_name", ""),
+                },
+            )
+            outcome = self.cli_worker_manager.execute_coding_turn(
+                seat_id=seat_id,
+                worktree_path=self.workspace_root,
+                node_id=node.id,
+                prompt=cli_prompt,
+                abort_check=_check_aborted,
+            )
+            if outcome.ok:
+                return outcome, None
+
+            # Layer 3: Atomically discard any partial dirty edits made by failed CLI
+            coder_executor.git_rollback(turn_base_sha)
+
+            if outcome.failure_kind == "aborted":
+                return None, self._abort_or_escalate_node(
+                    state=state,
+                    node=node,
+                    admin_exec=admin_exec,
+                    event_bus=event_bus,
+                    state_path=state_path,
+                    events_path=events_path,
+                    rollback_sha=node_base_sha,
+                    role="coder",
+                    agent_status="aborted",
+                    reason=outcome.error or "Operator aborted during CLI turn.",
+                )
+
+            event_bus.emit(
+                "CLI_WORKER_COOLDOWN",
+                node_id=node.id,
+                role="coder",
+                summary=(
+                    f"{seat_title} 触发保护冷却 ({outcome.failure_kind}): "
+                    f"{outcome.error}"
+                ),
+                data={
+                    "worker_id": seat_id,
+                    "title": seat_title,
+                    "failure_kind": outcome.failure_kind,
+                    "cooldown_sec": outcome.cooldown_applied_sec,
+                    "cooldown_until": outcome.cooldown_until,
+                    "reason": outcome.error,
+                },
+            )
+            next_seat = cli_candidates[idx + 1] if (idx + 1) < len(cli_candidates) else None
+            if next_seat is not None or has_api_fallback:
+                to_wid = (
+                    next_seat["seat_id"]
+                    if next_seat is not None
+                    else (coder_worker_id or "station_coder")
+                )
+                to_label = (
+                    next_seat["title"]
+                    if next_seat is not None
+                    else (coder_model_override or "API Coder")
+                )
+                event_bus.emit(
+                    "WORKER_FAILOVER",
+                    node_id=node.id,
+                    role="coder",
+                    summary=(
+                        f"零卡死自动接力: {seat_title} → {to_label} "
+                        "(Worktree 已原子回滚)"
+                    ),
+                    data={
+                        "from_worker_id": seat_id,
+                        "to_worker_id": to_wid,
+                        "to_label": to_label,
+                        "failure_kind": outcome.failure_kind,
+                        "reason": outcome.error,
+                    },
+                )
+        return None, None
+
     # === Phase C: Single DAG Node Micro-Loop (Coder <-> Tester + Gate + Breaker) ===
 
     def _execute_node(
@@ -786,181 +984,124 @@ class SerialPipeline:
             active_coder_wid = coder_worker_id or "station_coder"
             active_coder_model = coder_model_override
 
-            # 5-Layer Zero-Stall VIP CLI Dispatch & Failover Chain:
-            # Enabled VIP CLIs -> backup VIP CLIs -> API CoderAgent (with atomic git rollback)
-            if self.cli_worker_manager is not None:
-                cli_candidates = self.cli_worker_manager.get_candidate_seats(
-                    preferred_seat_id=preferred_cli_seat_id
+            head_proc = self._run_git(["rev-parse", "HEAD"])
+            turn_base_sha = (
+                head_proc.stdout.strip()
+                if head_proc.returncode == 0 and head_proc.stdout.strip()
+                else node_base_sha
+            )
+            routing_mode = (
+                self.cli_worker_manager.get_routing_mode()
+                if self.cli_worker_manager is not None
+                else "api_first"
+            )
+
+            # 5-Layer Zero-Stall Dispatch respecting user-selected routing priority:
+            # - cli_first: VIP CLIs -> backup VIP CLIs -> API CoderAgent
+            # - api_first: API CoderAgent -> (on API/budget failure) backup VIP CLIs
+            if routing_mode == "cli_first" and self.cli_worker_manager is not None:
+                cli_outcome, cli_term = self._run_vip_cli_chain(
+                    state=state,
+                    node=node,
+                    coder_executor=coder_executor,
+                    coder_context=coder_context,
+                    admin_exec=admin_exec,
+                    event_bus=event_bus,
+                    state_path=state_path,
+                    events_path=events_path,
+                    node_base_sha=node_base_sha,
+                    turn_base_sha=turn_base_sha,
+                    round_num=round_num,
+                    current_src_diff=current_src_diff,
+                    failure_feedback=failure_feedback,
+                    amendment_notes=amendment_notes_for_coder,
+                    coder_worker_id=coder_worker_id,
+                    coder_model_override=coder_model_override,
+                    preferred_cli_seat_id=preferred_cli_seat_id,
+                    has_api_fallback=True,
                 )
-                if cli_candidates:
-                    head_proc = self._run_git(["rev-parse", "HEAD"])
-                    turn_base_sha = (
-                        head_proc.stdout.strip()
-                        if head_proc.returncode == 0 and head_proc.stdout.strip()
-                        else node_base_sha
-                    )
-                    cli_prompt = self.cli_worker_manager.build_coding_prompt(
-                        goal=state.goal,
-                        node_id=node.id,
-                        node_title=node.title,
-                        node_description=node.description,
-                        target_files=node.target_files,
-                        test_files=node.test_files,
-                        acceptance_criteria=node.acceptance_criteria,
-                        context_text=coder_context.render_prompt_block(),
+                if cli_term is not None:
+                    return cli_term, None
+                if cli_outcome is not None:
+                    active_coder_wid = cli_outcome.seat_id
+                    active_coder_model = cli_outcome.title
+                else:
+                    coder_res = self._run_api_coder_turn(
+                        node=node,
+                        coder_executor=coder_executor,
+                        coder_context=coder_context,
                         round_num=round_num,
-                        git_diff=current_src_diff,
+                        current_src_diff=current_src_diff,
                         failure_feedback=failure_feedback,
                         amendment_notes=amendment_notes_for_coder,
+                        event_bus=event_bus,
+                        coder_worker_id=coder_worker_id,
+                        coder_model_override=coder_model_override,
                     )
-
-                    def _check_aborted(rn: int = round_num) -> bool:
-                        if self.steering_callback is None:
-                            return False
-                        sig = self.steering_callback(rn)
-                        return sig is not None and sig.action == "abort"
-
-                    for idx, seat in enumerate(cli_candidates):
-                        if self.steering_callback is not None:
-                            sig = self.steering_callback(round_num)
-                            if sig is not None and sig.action in ("pause", "abort"):
-                                return (
-                                    self._abort_or_escalate_node(
-                                        state=state,
-                                        node=node,
-                                        admin_exec=admin_exec,
-                                        event_bus=event_bus,
-                                        state_path=state_path,
-                                        events_path=events_path,
-                                        rollback_sha=node_base_sha,
-                                        role="coder",
-                                        agent_status="paused" if sig.action == "pause" else "aborted",
-                                        reason=sig.message or f"Operator {sig.action} before CLI turn.",
-                                    ),
-                                    None,
-                                )
-
-                        seat_id = seat["seat_id"]
-                        seat_title = seat["title"]
-                        event_bus.emit(
-                            "CODER_STARTED",
-                            node_id=node.id,
-                            role="coder",
-                            summary=f"VIP CLI [{seat_title}] round {round_num} started on {node.target_files}.",
-                            data={
-                                "worker_id": seat_id,
-                                "model_alias": seat_title,
-                                "cli_mode": True,
-                                "provider_name": seat.get("provider_name", ""),
-                            },
-                        )
-                        outcome = self.cli_worker_manager.execute_coding_turn(
-                            seat_id=seat_id,
-                            worktree_path=self.workspace_root,
-                            node_id=node.id,
-                            prompt=cli_prompt,
-                            abort_check=_check_aborted,
-                        )
-                        if outcome.ok:
-                            cli_outcome = outcome
-                            active_coder_wid = seat_id
-                            active_coder_model = seat_title
-                            break
-
-                        # Layer 3: Atomically discard any partial dirty edits made by failed CLI
+            else:
+                coder_res = self._run_api_coder_turn(
+                    node=node,
+                    coder_executor=coder_executor,
+                    coder_context=coder_context,
+                    round_num=round_num,
+                    current_src_diff=current_src_diff,
+                    failure_feedback=failure_feedback,
+                    amendment_notes=amendment_notes_for_coder,
+                    event_bus=event_bus,
+                    coder_worker_id=coder_worker_id,
+                    coder_model_override=coder_model_override,
+                )
+                if (
+                    self.cli_worker_manager is not None
+                    and coder_res.status not in ("completed", "paused", "aborted")
+                ):
+                    backup_clis = self.cli_worker_manager.get_candidate_seats(
+                        preferred_seat_id=preferred_cli_seat_id
+                    )
+                    if backup_clis:
                         coder_executor.git_rollback(turn_base_sha)
-
-                        if outcome.failure_kind == "aborted":
-                            return (
-                                self._abort_or_escalate_node(
-                                    state=state,
-                                    node=node,
-                                    admin_exec=admin_exec,
-                                    event_bus=event_bus,
-                                    state_path=state_path,
-                                    events_path=events_path,
-                                    rollback_sha=node_base_sha,
-                                    role="coder",
-                                    agent_status="aborted",
-                                    reason=outcome.error or "Operator aborted during CLI turn.",
-                                ),
-                                None,
-                            )
-
-                        event_bus.emit(
-                            "CLI_WORKER_COOLDOWN",
-                            node_id=node.id,
-                            role="coder",
-                            summary=(
-                                f"{seat_title} 触发保护冷却 ({outcome.failure_kind}): "
-                                f"{outcome.error}"
-                            ),
-                            data={
-                                "worker_id": seat_id,
-                                "title": seat_title,
-                                "failure_kind": outcome.failure_kind,
-                                "cooldown_sec": outcome.cooldown_applied_sec,
-                                "cooldown_until": outcome.cooldown_until,
-                                "reason": outcome.error,
-                            },
-                        )
-                        next_seat = (
-                            cli_candidates[idx + 1] if (idx + 1) < len(cli_candidates) else None
-                        )
-                        to_wid = (
-                            next_seat["seat_id"]
-                            if next_seat is not None
-                            else (coder_worker_id or "station_coder")
-                        )
-                        to_label = (
-                            next_seat["title"]
-                            if next_seat is not None
-                            else (coder_model_override or "API Coder")
-                        )
                         event_bus.emit(
                             "WORKER_FAILOVER",
                             node_id=node.id,
                             role="coder",
                             summary=(
-                                f"零卡死自动接力: {seat_title} → {to_label} "
-                                "(Worktree 已原子回滚)"
+                                f"API 编码异常 ({coder_res.status})，零卡死接力至会员 CLI: "
+                                f"{backup_clis[0]['title']}"
                             ),
                             data={
-                                "from_worker_id": seat_id,
-                                "to_worker_id": to_wid,
-                                "to_label": to_label,
-                                "failure_kind": outcome.failure_kind,
-                                "reason": outcome.error,
+                                "from_worker_id": coder_worker_id or "station_coder",
+                                "to_worker_id": backup_clis[0]["seat_id"],
+                                "to_label": backup_clis[0]["title"],
+                                "failure_kind": coder_res.status,
+                                "reason": coder_res.error or coder_res.status,
                             },
                         )
-
-            if cli_outcome is None:
-                event_bus.emit(
-                    "CODER_STARTED",
-                    node_id=node.id,
-                    role="coder",
-                    summary=f"Coder round {round_num} started on {node.target_files}.",
-                    data={
-                        "worker_id": active_coder_wid,
-                        "model_alias": active_coder_model,
-                        "cli_mode": False,
-                    },
-                )
-                coder = CoderAgent(
-                    router=self.router,
-                    executor=coder_executor,
-                    max_steps=self.config.coder_max_steps,
-                    model_override=coder_model_override,
-                )
-                coder_res = coder.implement(
-                    node=node,
-                    context_packet=coder_context,
-                    round_num=round_num,
-                    git_diff=current_src_diff,
-                    failure_feedback=failure_feedback,
-                    amendment_notes=amendment_notes_for_coder,
-                    steering_callback=self.steering_callback,
-                )
+                        cli_outcome, cli_term = self._run_vip_cli_chain(
+                            state=state,
+                            node=node,
+                            coder_executor=coder_executor,
+                            coder_context=coder_context,
+                            admin_exec=admin_exec,
+                            event_bus=event_bus,
+                            state_path=state_path,
+                            events_path=events_path,
+                            node_base_sha=node_base_sha,
+                            turn_base_sha=turn_base_sha,
+                            round_num=round_num,
+                            current_src_diff=current_src_diff,
+                            failure_feedback=failure_feedback,
+                            amendment_notes=amendment_notes_for_coder,
+                            coder_worker_id=coder_worker_id,
+                            coder_model_override=coder_model_override,
+                            preferred_cli_seat_id=preferred_cli_seat_id,
+                            has_api_fallback=False,
+                        )
+                        if cli_term is not None:
+                            return cli_term, None
+                        if cli_outcome is not None:
+                            active_coder_wid = cli_outcome.seat_id
+                            active_coder_model = cli_outcome.title
+                            coder_res = None
 
             # Layer 4: Deterministic post-Coder file audit (catches any bypass outside src/ or target_files)
             coder_audit = coder_executor.git_audit_changed_files(enforce_restore_forbidden=True)

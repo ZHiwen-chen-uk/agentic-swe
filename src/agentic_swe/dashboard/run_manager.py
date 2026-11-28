@@ -983,6 +983,15 @@ class CockpitRuntime:
     def get_cli_workers_status(self) -> dict[str, Any]:
         return self.cli_workers.build_status_snapshot()
 
+    def set_cli_routing_mode(self, routing_mode: str) -> dict[str, Any]:
+        snap = self.cli_workers.set_routing_mode(routing_mode)
+        return {
+            "ok": True,
+            "routing_mode": snap["routing_mode"],
+            "cli_workers": snap,
+            "roster": self.get_roster(),
+        }
+
     def configure_cli_worker(
         self,
         *,

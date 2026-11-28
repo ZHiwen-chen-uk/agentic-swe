@@ -478,20 +478,94 @@ def test_dashboard_cli_workers_endpoints_and_ui_elements(tmp_path: Path) -> None
     )
     assert claude_cleared["cooldown_remaining_sec"] == 0
 
-    # 3. GET /api/cockpit/roster embeds cli_workers
+    # 3. POST /api/cli_workers/mode switches priority between cli_first and api_first
+    assert st_data["routing_mode"] == "cli_first"
+    mode_resp = app.handle(
+        "POST",
+        "/api/cli_workers/mode",
+        json.dumps({"routing_mode": "api_first"}).encode("utf-8"),
+    )
+    assert mode_resp.status == 200
+    assert mode_resp.json()["routing_mode"] == "api_first"
+    assert mode_resp.json()["cli_workers"]["routing_mode"] == "api_first"
+
+    # 4. GET /api/cockpit/roster embeds cli_workers with persisted routing_mode
     roster_resp = app.handle("GET", "/api/cockpit/roster")
     assert roster_resp.status == 200
-    assert "cli_workers" in roster_resp.json()
+    assert roster_resp.json()["cli_workers"]["routing_mode"] == "api_first"
 
-    # 4. Cockpit HTML contains all new VIP CLI pixel seats & quota modal controls
+    # 5. Cockpit HTML contains all new VIP CLI seats, priority toggle & side-facing QA layout
     html = app.handle("GET", "/").text
     for token in (
         "cliSeatModal",
         "wheelVipStrip",
         "vipCliBillingGrid",
         "tierVipCli",
+        "routingModeBar",
+        "modeCliFirstBtn",
+        "modeApiFirstBtn",
+        "switchRoutingMode",
         "CLI_WORKER_COOLDOWN",
         "WORKER_FAILOVER",
         "会员 CLI 编码专席",
     ):
         assert token in html
+
+
+def test_api_first_mode_runs_api_coder_before_vip_clis(tmp_path: Path) -> None:
+    """When user picks api_first, API Coder executes directly without invoking ready VIP CLIs."""
+    ws = tmp_path / "repo_api_first"
+    ws.mkdir()
+    _init_git_repo(ws)
+
+    cfg = AppConfig.load(project_root=Path(__file__).resolve().parents[1])
+    adapter = _FailoverMockAdapter()
+    router = LLMRouter(
+        registry=cfg.registry,
+        cost_tracker=CostTracker(run_id="r_api_first", budget_usd=5.0),
+        adapters={
+            "anthropic": adapter,
+            "openai": adapter,
+            "gemini": adapter,
+            "openai_compatible": adapter,
+        },
+    )
+
+    cli_invocations: list[str] = []
+
+    def _should_not_run(
+        seat_id: str,
+        argv: list[str],
+        cwd: Path,
+        stdin_payload: str | None,
+        hard_to: float,
+        idle_to: float,
+    ) -> RawCLIRunOutcome:
+        cli_invocations.append(seat_id)
+        return RawCLIRunOutcome(returncode=0, stdout="", stderr="", duration_ms=10)
+
+    cli_mgr = CLISubscriptionManager(
+        storage_path=tmp_path / "cli_usage_api_first.json",
+        runner_fn=_should_not_run,
+        binary_resolver_fn=lambda sid, _ov: f"/fake/{sid}",
+    )
+    cli_mgr.set_routing_mode("api_first")
+    assert cli_mgr.get_routing_mode() == "api_first"
+
+    bus = EventBus(run_id="r_api_first", events_path=tmp_path / "events_api_first.jsonl")
+    pipeline = SerialPipeline(
+        workspace_root=ws,
+        router=router,
+        config=PipelineConfig(
+            max_fix_rounds=2,
+            gate=IntegrationGateConfig(enable_ruff=False, enable_mypy=False),
+        ),
+        run_dir=tmp_path / "run_api_first",
+        event_bus=bus,
+        cli_worker_manager=cli_mgr,
+    )
+
+    result = pipeline.run("Implement calc.add using API first", run_id="r_api_first")
+    assert result.status == "completed", result.message
+    assert adapter.api_coder_called is True
+    assert cli_invocations == []
