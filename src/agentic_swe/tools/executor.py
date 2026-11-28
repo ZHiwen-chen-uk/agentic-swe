@@ -23,6 +23,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import textwrap
 import uuid
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
@@ -33,6 +34,7 @@ from pydantic import ValidationError
 
 from agentic_swe.tools.schemas import (
     ALL_TOOL_ARG_MODELS,
+    DEFAULT_SKIP_DIRS,
     CreateFileArgs,
     ExecutorPolicy,
     ListDirArgs,
@@ -44,6 +46,9 @@ from agentic_swe.tools.schemas import (
     ToolDefinition,
     ToolResult,
     get_tool_definitions_for_policy,
+    is_excluded_dir_name,
+    is_path_read_denied,
+    validate_shell_command_policy,
 )
 from agentic_swe.tools.scrubber import (
     build_safe_shell_env,
@@ -51,18 +56,7 @@ from agentic_swe.tools.scrubber import (
     win_subprocess_kwargs,
 )
 
-_SKIP_DIRS = {
-    ".git",
-    ".venv",
-    "venv",
-    "__pycache__",
-    "node_modules",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".mypy_cache",
-    "dist",
-    "build",
-}
+_SKIP_DIRS = DEFAULT_SKIP_DIRS
 
 
 class BaseExecutor(ABC):
@@ -189,7 +183,12 @@ class BaseExecutor(ABC):
 
 
 def _normalize_rel_posix(rel: Path | str) -> str:
-    return PurePosixPath(str(rel).replace("\\", "/")).as_posix().lstrip("./")
+    p = PurePosixPath(str(rel).replace("\\", "/")).as_posix()
+    if p == ".":
+        return ""
+    while p.startswith("./"):
+        p = p[2:]
+    return p.lstrip("/")
 
 
 def _detect_eol(raw_text: str) -> str:
@@ -393,21 +392,7 @@ class LocalExecutor(BaseExecutor):
         return resolved, rel_posix
 
     def _is_read_denied(self, rel_posix: str) -> bool:
-        if not rel_posix or rel_posix == ".":
-            return False
-        parts = rel_posix.split("/")
-        filename = parts[-1]
-        for pattern in self.policy.read_denylist:
-            pat = pattern.strip().replace("\\", "/").lstrip("./")
-            if not pat:
-                continue
-            if fnmatch.fnmatch(rel_posix, pat) or fnmatch.fnmatch(filename, pat):
-                return True
-            if rel_posix == pat or rel_posix.startswith(pat.rstrip("/") + "/"):
-                return True
-            if any(fnmatch.fnmatch(seg, pat) for seg in parts):
-                return True
-        return False
+        return is_path_read_denied(rel_posix, self.policy.read_denylist)
 
     def _is_write_allowed(self, rel_posix: str) -> tuple[bool, str]:
         if not self.policy.write_allowlist:
@@ -578,7 +563,7 @@ class LocalExecutor(BaseExecutor):
             for child in children:
                 if len(entries) >= max_entries:
                     break
-                if child.name in _SKIP_DIRS:
+                if is_excluded_dir_name(child.name):
                     continue
                 try:
                     c_res = child.resolve(strict=False)
@@ -630,7 +615,23 @@ class LocalExecutor(BaseExecutor):
         matches: list[str] = []
 
         if rg_bin:
-            cmd = [rg_bin, "-n", "--no-heading", "--color", "never", "--max-filesize", "1M"]
+            cmd = [
+                rg_bin,
+                "-n",
+                "--no-heading",
+                "--color",
+                "never",
+                "--max-filesize",
+                "1M",
+                "--glob",
+                "!**/.agent_workspace/**",
+                "--glob",
+                "!**/.agent_logs/**",
+                "--glob",
+                "!**/.agent_swe/**",
+                "--glob",
+                "!**/desktop_profile*/**",
+            ]
             if glob:
                 cmd.extend(["-g", glob])
             cmd.extend([pattern, str(resolved)])
@@ -686,7 +687,7 @@ class LocalExecutor(BaseExecutor):
                 files_to_scan.append(resolved)
             else:
                 for root_dir, dirs, filenames in os.walk(resolved):
-                    dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+                    dirs[:] = [d for d in dirs if not is_excluded_dir_name(d)]
                     for fname in filenames:
                         if glob and not fnmatch.fnmatch(fname, glob):
                             continue
@@ -753,22 +754,12 @@ class LocalExecutor(BaseExecutor):
         norm_new = new_text.replace("\r\n", "\n")
 
         count = norm_content.count(norm_old)
-        if count == 0:
-            self._failed_replace_counts[rel_posix] = (
-                self._failed_replace_counts.get(rel_posix, 0) + 1
-            )
-            hint = self._build_nearby_context_hint(norm_content, norm_old)
-            return ToolResult(
-                ok=False,
-                tool="search_and_replace",
-                error=(
-                    f"old_text not found in '{rel_posix}' "
-                    f"(consecutive failures: {self._failed_replace_counts[rel_posix]})."
-                ),
-                output=hint,
-            )
+        match_mode = "exact"
+        updated_norm: str | None = None
 
-        if count > 1:
+        if count == 1:
+            updated_norm = norm_content.replace(norm_old, norm_new, 1)
+        elif count > 1:
             self._failed_replace_counts[rel_posix] = (
                 self._failed_replace_counts.get(rel_posix, 0) + 1
             )
@@ -781,8 +772,43 @@ class LocalExecutor(BaseExecutor):
                     "Provide more surrounding context so the match is unique."
                 ),
             )
+        else:
+            # Fallback 1 & 2: unique trailing-whitespace or indentation-tolerant block match
+            tol_updated, tol_mode, tol_lines = self._try_tolerant_replace(
+                norm_content, norm_old, norm_new
+            )
+            if tol_updated is not None:
+                updated_norm = tol_updated
+                match_mode = tol_mode
+            elif len(tol_lines) > 1:
+                self._failed_replace_counts[rel_posix] = (
+                    self._failed_replace_counts.get(rel_posix, 0) + 1
+                )
+                return ToolResult(
+                    ok=False,
+                    tool="search_and_replace",
+                    error=(
+                        f"old_text matched {len(tol_lines)} times (whitespace-tolerant) "
+                        f"in '{rel_posix}' (at lines {tol_lines}). "
+                        "Provide more surrounding context so the match is unique."
+                    ),
+                )
+            else:
+                self._failed_replace_counts[rel_posix] = (
+                    self._failed_replace_counts.get(rel_posix, 0) + 1
+                )
+                hint = self._build_nearby_context_hint(norm_content, norm_old)
+                return ToolResult(
+                    ok=False,
+                    tool="search_and_replace",
+                    error=(
+                        f"old_text not found in '{rel_posix}' "
+                        f"(consecutive failures: {self._failed_replace_counts[rel_posix]})."
+                    ),
+                    output=hint,
+                )
 
-        updated_norm = norm_content.replace(norm_old, norm_new, 1)
+        assert updated_norm is not None
         final_text = updated_norm.replace("\n", eol) if eol == "\r\n" else updated_norm
         _atomic_write_text(resolved, final_text)
         self._failed_replace_counts[rel_posix] = 0
@@ -790,9 +816,95 @@ class LocalExecutor(BaseExecutor):
         return ToolResult(
             ok=True,
             tool="search_and_replace",
-            output=f"Replaced 1 occurrence in '{rel_posix}' (preserved EOL={eol!r}).",
-            metadata={"path": rel_posix, "eol": eol},
+            output=(
+                f"Replaced 1 occurrence in '{rel_posix}' "
+                f"(mode={match_mode}, preserved EOL={eol!r})."
+            ),
+            metadata={"path": rel_posix, "eol": eol, "match_mode": match_mode},
         )
+
+    @staticmethod
+    def _reindent_replacement(new_block: str, target_indent: str) -> list[str]:
+        """Dedent replacement lines and apply the matched block's base leading indentation."""
+        dedented = textwrap.dedent(new_block)
+        out: list[str] = []
+        for ln in dedented.split("\n"):
+            out.append(f"{target_indent}{ln}" if ln.strip() else "")
+        return out
+
+    @classmethod
+    def _try_tolerant_replace(
+        cls,
+        norm_content: str,
+        norm_old: str,
+        norm_new: str,
+    ) -> tuple[str | None, str, list[int]]:
+        """Attempt unique trailing-whitespace or indentation-tolerant line-block replacement.
+
+        Returns `(updated_content_or_None, match_mode, matched_1based_start_lines)`.
+        Only replaces when strictly ONE unique block matches, preventing ambiguous edits.
+        """
+        old_lines = norm_old.split("\n")
+        if old_lines and old_lines[-1] == "" and len(old_lines) > 1:
+            # Handle trailing newline in old_text cleanly
+            old_lines = old_lines[:-1]
+            new_trimmed = norm_new.removesuffix("\n")
+        else:
+            new_trimmed = norm_new
+
+        if not old_lines or not any(ln.strip() for ln in old_lines):
+            return None, "none", []
+
+        has_trailing_nl = norm_content.endswith("\n")
+        file_lines = norm_content[:-1].split("\n") if has_trailing_nl else norm_content.split("\n")
+        n_old = len(old_lines)
+        if n_old > len(file_lines):
+            return None, "none", []
+
+        # Pass 1: trailing-whitespace-only normalization
+        old_rstripped = [ln.rstrip() for ln in old_lines]
+        ws_hits: list[int] = [
+            i
+            for i in range(len(file_lines) - n_old + 1)
+            if [ln.rstrip() for ln in file_lines[i : i + n_old]] == old_rstripped
+        ]
+        if len(ws_hits) == 1:
+            idx = ws_hits[0]
+            rep_lines = new_trimmed.split("\n")
+            merged = file_lines[:idx] + rep_lines + file_lines[idx + n_old :]
+            result = "\n".join(merged) + ("\n" if has_trailing_nl else "")
+            return result, "trailing_ws", [idx + 1]
+        if len(ws_hits) > 1:
+            return None, "trailing_ws", [i + 1 for i in ws_hits]
+
+        # Pass 2: indentation-tolerant block match (dedented relative indentation must still match)
+        old_dedented_lines = [
+            ln.rstrip() for ln in textwrap.dedent("\n".join(old_lines)).split("\n")
+        ]
+        indent_hits: list[int] = []
+        for i in range(len(file_lines) - n_old + 1):
+            window = file_lines[i : i + n_old]
+            win_dedented = [
+                ln.rstrip() for ln in textwrap.dedent("\n".join(window)).split("\n")
+            ]
+            if win_dedented == old_dedented_lines:
+                indent_hits.append(i)
+
+        if len(indent_hits) == 1:
+            idx = indent_hits[0]
+            window = file_lines[idx : idx + n_old]
+            non_blank_indents = [
+                len(ln) - len(ln.lstrip(" \t")) for ln in window if ln.strip()
+            ]
+            min_indent_len = min(non_blank_indents) if non_blank_indents else 0
+            first_non_blank = next((ln for ln in window if ln.strip()), "")
+            target_indent = first_non_blank[:min_indent_len]
+            rep_lines = cls._reindent_replacement(new_trimmed, target_indent)
+            merged = file_lines[:idx] + rep_lines + file_lines[idx + n_old :]
+            result = "\n".join(merged) + ("\n" if has_trailing_nl else "")
+            return result, "indent_tolerant", [idx + 1]
+
+        return None, "indent_tolerant", [i + 1 for i in indent_hits]
 
     @staticmethod
     def _find_match_line_numbers(content: str, needle: str) -> list[int]:
@@ -906,20 +1018,9 @@ class LocalExecutor(BaseExecutor):
         timeout_sec: float | None = None,
         cwd: str | None = None,
     ) -> ToolResult:
-        if not self.policy.allow_shell:
-            return ToolResult(
-                ok=False,
-                tool="run_shell",
-                error=f"Shell execution is disabled for role '{self.policy.role}'.",
-            )
-
-        for pat in self.policy.forbidden_shell_patterns:
-            if re.search(pat, command):
-                return ToolResult(
-                    ok=False,
-                    tool="run_shell",
-                    error=f"Command blocked by safety policy pattern: {pat}",
-                )
+        policy_err = validate_shell_command_policy(command, self.policy)
+        if policy_err is not None:
+            return ToolResult(ok=False, tool="run_shell", error=policy_err)
 
         run_cwd = self.workspace_root
         if cwd is not None:

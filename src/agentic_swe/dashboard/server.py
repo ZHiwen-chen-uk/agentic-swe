@@ -23,6 +23,7 @@ import argparse
 import json
 import logging
 import queue
+import secrets
 import threading
 import time
 import webbrowser
@@ -198,12 +199,32 @@ class DashboardApp:
         *,
         runtime: CockpitRuntime | None = None,
         html_bytes: bytes | None = None,
+        auth_token: str | None = None,
     ) -> None:
         self.billing_service = billing_service
         self.runtime = runtime
-        self._html_bytes = (
+        self.auth_token = auth_token.strip() if auth_token else None
+        raw_html = (
             html_bytes if html_bytes is not None else (_STATIC_DIR / "index.html").read_bytes()
         )
+        if self.auth_token:
+            meta_tag = f'<meta name="cockpit-token" content="{self.auth_token}">\n</head>'.encode()
+            if b"</head>" in raw_html:
+                raw_html = raw_html.replace(b"</head>", meta_tag, 1)
+        self._html_bytes = raw_html
+
+    def _is_authorized(self, headers: dict[str, str] | None) -> bool:
+        if not self.auth_token:
+            return True
+        if not headers:
+            return False
+        norm = {k.lower(): v for k, v in headers.items()}
+        tok = (norm.get("x-cockpit-token") or "").strip()
+        if not tok:
+            auth = (norm.get("authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                tok = auth[7:].strip()
+        return bool(tok) and secrets.compare_digest(tok, self.auth_token)
 
     @staticmethod
     def _json_resp(status: int, payload: dict[str, Any]) -> DashboardResponse:
@@ -229,12 +250,25 @@ class DashboardApp:
             )
         return raw_data, None
 
-    def handle(self, method: str, raw_path: str, body: bytes = b"") -> DashboardResponse:
+    def handle(
+        self,
+        method: str,
+        raw_path: str,
+        body: bytes = b"",
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> DashboardResponse:
         """Route a single HTTP request and return a DashboardResponse."""
         verb = method.upper()
         parsed = urlparse(raw_path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+
+        if verb in ("POST", "PUT", "PATCH", "DELETE") and not self._is_authorized(headers):
+            return self._json_resp(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "Unauthorized: missing or invalid X-Cockpit-Token."},
+            )
 
         if verb == "GET":
             if path in ("/", "/index.html"):
@@ -514,6 +548,8 @@ class DashboardApp:
                         budget_usd=req.budget_usd,
                     )
                     return self._json_resp(HTTPStatus.OK, info)
+                except PermissionError as exc:
+                    return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                 except (ValidationError, ValueError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 except RuntimeError as exc:
@@ -669,7 +705,8 @@ def _make_handler(
                 if length > 0:
                     body = self.rfile.read(min(length, _MAX_BODY_BYTES + 1))
 
-            resp = app.handle(method, self.path, body)
+            req_headers = {k.lower(): v for k, v in self.headers.items()}
+            resp = app.handle(method, self.path, body, headers=req_headers)
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.content_type)
             self.send_header("Content-Length", str(len(resp.body)))
@@ -690,6 +727,9 @@ def _make_handler(
     return _DashboardHandler
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
 class DashboardServer:
     """Managed threaded HTTP/SSE server for the Agentic SWE Cockpit."""
 
@@ -700,10 +740,25 @@ class DashboardServer:
         runtime: CockpitRuntime | None = None,
         host: str = "127.0.0.1",
         port: int = 8765,
+        auth_token: str | None = None,
+        allow_remote: bool = False,
     ) -> None:
+        if host not in _LOOPBACK_HOSTS and (
+            not allow_remote or not (auth_token and auth_token.strip())
+        ):
+            raise ValueError(
+                f"Refusing to bind Cockpit server to non-loopback host '{host}' "
+                "without allow_remote=True and an explicit auth_token."
+            )
+        effective_token = (
+            auth_token.strip()
+            if (auth_token is not None and auth_token.strip())
+            else secrets.token_urlsafe(24)
+        )
         self.billing_service = billing_service
         self.runtime = runtime
-        self.app = DashboardApp(billing_service, runtime=runtime)
+        self.auth_token = effective_token
+        self.app = DashboardApp(billing_service, runtime=runtime, auth_token=effective_token)
         self.host = host
         self._stop_event = threading.Event()
         self._activity_lock = threading.Lock()

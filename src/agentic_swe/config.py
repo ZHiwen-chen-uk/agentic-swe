@@ -248,6 +248,9 @@ class SafetySettings(BaseModel):
 
     default_budget_usd: float = Field(default=2.0, gt=0.0)
     shell_timeout_sec: float = Field(default=60.0, gt=0.0)
+    shell_allowlist_mode: bool = False
+    executor_backend: Literal["local", "docker", "auto"] = "local"
+    docker_image: str = "python:3.12-slim"
     max_steps: int = Field(default=25, gt=0)
     max_output_chars: int = Field(default=12_000, gt=200)
     head_chars: int = Field(default=4_000, gt=50)

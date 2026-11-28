@@ -12,7 +12,6 @@ Provides mesoscopic codebase navigation (ARCHITECTURE_v2.md §2.3):
 from __future__ import annotations
 
 import ast
-import fnmatch
 import importlib
 import logging
 import os
@@ -23,27 +22,18 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from agentic_swe.tools.schemas import DEFAULT_READ_DENYLIST
+from agentic_swe.tools.schemas import (
+    DEFAULT_READ_DENYLIST,
+    DEFAULT_SKIP_DIRS,
+    is_excluded_dir_name,
+    is_path_read_denied,
+)
 
 logger = logging.getLogger(__name__)
 
 SymbolKind = Literal["class", "function", "method", "interface", "struct", "type"]
 
-_SKIP_DIRS = {
-    ".git",
-    ".venv",
-    "venv",
-    "__pycache__",
-    "node_modules",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".mypy_cache",
-    "dist",
-    "build",
-    ".agent_logs",
-    ".agent_swe",
-    "worktrees",
-}
+_SKIP_DIRS = DEFAULT_SKIP_DIRS
 
 _EXT_TO_LANG: dict[str, str] = {
     ".py": "python",
@@ -67,23 +57,7 @@ def _normalize_rel_posix(rel: Path | str) -> str:
 
 
 def _is_denied(rel_posix: str, denylist: list[str]) -> bool:
-    if not rel_posix or rel_posix == ".":
-        return False
-    parts = rel_posix.split("/")
-    filename = parts[-1]
-    for pattern in denylist:
-        pat = pattern.strip().replace("\\", "/").removeprefix("./")
-        if not pat:
-            continue
-        if (
-            fnmatch.fnmatch(rel_posix, pat)
-            or fnmatch.fnmatch(filename, pat)
-            or rel_posix == pat
-            or rel_posix.startswith(pat.rstrip("/") + "/")
-            or any(fnmatch.fnmatch(seg, pat) for seg in parts)
-        ):
-            return True
-    return False
+    return is_path_read_denied(rel_posix, denylist)
 
 
 class SymbolInfo(BaseModel):
@@ -379,7 +353,7 @@ class RepoMapBuilder:
 
         for base in scan_bases:
             for dirpath, dirnames, filenames in os.walk(base):
-                dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+                dirnames[:] = sorted(d for d in dirnames if not is_excluded_dir_name(d))
                 for fname in sorted(filenames):
                     ext = Path(fname).suffix.lower()
                     lang = _EXT_TO_LANG.get(ext)

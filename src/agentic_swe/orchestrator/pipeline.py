@@ -22,7 +22,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from agentic_swe.agents.architect import ArchitectAgent, ArchitectPlan
+from agentic_swe.agents.architect import ArchitectPlan
 from agentic_swe.agents.base_agent import AgentRunResult, SteeringSignal
 from agentic_swe.agents.coder import CoderAgent, CoderReport
 from agentic_swe.agents.tester import TesterAgent, TesterReport
@@ -39,15 +39,17 @@ from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import (
     ApprovalDecision,
     ContractAmendmentRequest,
-    NodeFailureRecord,
     PipelineStatus,
     ProjectState,
     ReplanRecord,
     TaskNode,
 )
 from agentic_swe.knowledge.context_packer import ContextPacker
+from agentic_swe.orchestrator.audit_service import ReadOnlyAuditService
 from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfig
-from agentic_swe.orchestrator.validators import validate_task_dag
+from agentic_swe.orchestrator.planning_service import PlanningService, build_plan_allocation
+from agentic_swe.orchestrator.recovery_service import RecoveryService
+from agentic_swe.orchestrator.run_context import ExecutorBackend, RunContext, build_role_executor
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy
 from agentic_swe.tools.scrubber import build_safe_shell_env, win_subprocess_kwargs
@@ -75,6 +77,9 @@ class PipelineConfig(BaseModel):
     tester_context_budget_chars: int = Field(default=16_000, gt=500)
     auto_init_git: bool = True
     shell_timeout_sec: float = Field(default=60.0, gt=0.0)
+    shell_allowlist_mode: bool = False
+    executor_backend: ExecutorBackend = "local"
+    docker_image: str = "python:3.12-slim"
     read_only_audit: bool = False
     scoped_node_tests: bool = False
     global_rules_prompt: str = ""
@@ -174,29 +179,7 @@ class SerialPipeline:
     @staticmethod
     def _build_plan_allocation(plan: ArchitectPlan) -> tuple[list[dict[str, Any]], str]:
         """Synthesize a plain-language task breakdown for UI inspection without altering JSON contracts."""
-        items: list[dict[str, Any]] = []
-        lines: list[str] = [f"共拆分为 {len(plan.nodes)} 个任务节点："]
-        for idx, n in enumerate(plan.nodes, start=1):
-            deps = ", ".join(n.depends_on) if n.depends_on else "无（可直接并行启动）"
-            targets = ", ".join(n.target_files) if n.target_files else "（只读/无改动）"
-            tests = ", ".join(n.test_files) if n.test_files else "（由测试工位自动补全）"
-            items.append(
-                {
-                    "id": n.id,
-                    "title": n.title,
-                    "depends_on": list(n.depends_on),
-                    "target_files": list(n.target_files),
-                    "test_files": list(n.test_files),
-                    "acceptance_criteria": list(n.acceptance_criteria[:4]),
-                }
-            )
-            lines.append(
-                f"{idx}. [{n.id}] {n.title}\n"
-                f"   · 分配给核心开发（Coder）：{targets}\n"
-                f"   · 分配给质量测试（Tester）：{tests}\n"
-                f"   · 前置依赖：{deps}"
-            )
-        return items, "\n".join(lines)
+        return build_plan_allocation(plan)
 
     @staticmethod
     def _make_step_emitter(
@@ -223,6 +206,20 @@ class SerialPipeline:
 
         return _emit
 
+    def _make_audit_service(self, *, critic_max_steps: int = 12) -> ReadOnlyAuditService:
+        return ReadOnlyAuditService(
+            workspace_root=self.workspace_root,
+            router=self.router,
+            context_packer=self.context_packer,
+            architect_max_steps=self.config.architect_max_steps,
+            critic_max_steps=critic_max_steps,
+            shell_timeout_sec=self.config.shell_timeout_sec,
+            global_rules_prompt=self.config.global_rules_prompt,
+            steering_callback=self.steering_callback,
+            sync_cost_fn=self._sync_cost_summary,
+            step_emitter_factory=self._make_step_emitter,
+        )
+
     def _run_read_only_audit(
         self,
         *,
@@ -234,107 +231,68 @@ class SerialPipeline:
         repo_map: str = "",
     ) -> PipelineResult:
         """Execute a pure read-only Architect analysis/consultation without modifying repository files."""
-        state.status = "planning"
-        state.save(state_path)
-        list_res = admin_exec.list_dir(".", max_depth=3)
-        repo_overview = list_res.output if list_res.ok else ""
-        wiki_index = self.context_packer.wiki_repo.list_index()
-
-        event_bus.emit(
-            "ARCHITECT_STARTED",
-            role="architect",
-            summary="Architect read-only audit & consultation started.",
-            data={"read_only_audit": True, "worker_id": "station_architect"},
-        )
-        architect = ArchitectAgent(
-            router=self.router,
-            executor=admin_exec,
-            max_steps=self.config.architect_max_steps,
-            global_rules_prompt=self.config.global_rules_prompt,
-        )
-        res = architect.audit(
-            goal=state.goal,
-            repo_overview=repo_overview,
-            repo_map=repo_map,
-            wiki_index=wiki_index,
-            steering_callback=self.steering_callback,
-            step_callback=self._make_step_emitter(
-                event_bus, role="architect", worker_id="station_architect"
-            ),
-        )
-        if res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
-            terminal: PipelineStatus = (
-                "paused"
-                if res.status == "paused"
-                else ("aborted" if res.status == "aborted" else "escalated")
-            )
-            state.status = terminal
-            state.escalation_summary = res.error or f"Architect audit stopped with {res.status}."
-            self._sync_cost_summary(state)
-            state.save(state_path)
-            ev_type = (
-                "PIPELINE_PAUSED"
-                if terminal == "paused"
-                else ("PIPELINE_ABORTED" if terminal == "aborted" else "PIPELINE_ESCALATED")
-            )
-            event_bus.emit(ev_type, role="architect", summary=state.escalation_summary)
-            return PipelineResult(
-                status=terminal,
-                state=state,
-                state_path=str(state_path),
-                events_path=str(events_path),
-                completed_nodes=[],
-                message=state.escalation_summary,
-            )
-
-        report_text = res.content.strip() or "只读分析已完成，但模型未返回正文内容。"
-        reasoning_preview = "\n\n".join(res.reasoning_trace[-3:])[:2500]
-        state.plan_summary = report_text
-        state.status = "completed"
-        self._sync_cost_summary(state)
-        state.save(state_path)
-        event_bus.emit(
-            "ARCHITECT_PLAN_CREATED",
-            role="architect",
-            summary=f"只读架构分析完成：{report_text[:120]}",
-            data={
-                "read_only_audit": True,
-                "node_ids": [],
-                "summary": report_text,
-                "allocation": [],
-                "allocation_text": "当前处于「📖 只读分析」模式：仅由方案决策官只读查阅源码并输出报告，未派发任何代码修改任务。",
-                "reasoning_preview": reasoning_preview,
-                "tool_traces": [t.model_dump() for t in res.tool_traces[-10:]],
-                "worker_id": "station_architect",
-            },
-        )
-        event_bus.emit(
-            "PIPELINE_COMPLETED",
-            role="architect",
-            summary="只读架构分析与自检已完成（未对代码仓库进行任何修改）。",
-            data={"read_only_audit": True, "cost_summary": state.cost_summary},
-        )
-        return PipelineResult(
-            status="completed",
+        return self._make_audit_service().run_single_audit(
             state=state,
-            state_path=str(state_path),
-            events_path=str(events_path),
-            completed_nodes=[],
-            message="Read-only audit completed successfully.",
+            admin_exec=admin_exec,
+            event_bus=event_bus,
+            state_path=state_path,
+            events_path=events_path,
+            repo_map=repo_map,
+        )
+
+    def _make_role_executor(
+        self,
+        *,
+        policy: ExecutorPolicy,
+        tool_log_dir: Path,
+        extra_env: dict[str, str] | None = None,
+    ) -> LocalExecutor:
+        """Create LocalExecutor or container-hardened DockerExecutor according to PipelineConfig."""
+        return build_role_executor(
+            self.workspace_root,
+            policy=policy,
+            backend=self.config.executor_backend,
+            docker_image=self.config.docker_image,
+            log_dir=tool_log_dir,
+            venv_path=self.venv_path,
+            extra_env=extra_env if extra_env is not None else self._pythonpath_env(),
         )
 
     def _make_admin_executor(self, tool_log_dir: Path) -> LocalExecutor:
         return LocalExecutor(
             self.workspace_root,
-            policy=ExecutorPolicy(
-                role="architect",
-                write_allowlist=[],
-                allow_shell=False,
+            policy=ExecutorPolicy.for_role(
+                "architect",
                 shell_timeout_sec=self.config.shell_timeout_sec,
+                shell_allowlist_mode=self.config.shell_allowlist_mode,
             ),
             log_dir=tool_log_dir,
             venv_path=self.venv_path,
             extra_env=self._pythonpath_env(),
+        )
+
+    def _build_run_context(
+        self,
+        *,
+        state: ProjectState,
+        run_dir: Path,
+        event_bus: EventBus,
+    ) -> RunContext:
+        tool_log_dir = run_dir / "tool_logs"
+        tool_log_dir.mkdir(parents=True, exist_ok=True)
+        admin_exec = self._make_admin_executor(tool_log_dir)
+        baseline_sha = self._ensure_git_baseline(state, admin_exec)
+        return RunContext(
+            run_id=state.run_id,
+            workspace_root=self.workspace_root,
+            run_dir=run_dir,
+            state_path=run_dir / "state.json",
+            events_path=run_dir / "events.jsonl",
+            tool_log_dir=tool_log_dir,
+            state=state,
+            event_bus=event_bus,
+            admin_exec=admin_exec,
+            baseline_sha=baseline_sha,
         )
 
     def _ensure_git_baseline(self, state: ProjectState, admin_exec: LocalExecutor) -> str:
@@ -489,8 +447,9 @@ class SerialPipeline:
         detach_cost = self._attach_cost_bridge(event_bus)
 
         try:
-            admin_exec = self._make_admin_executor(tool_log_dir)
-            baseline_sha = self._ensure_git_baseline(state, admin_exec)
+            ctx = self._build_run_context(state=state, run_dir=run_dir, event_bus=event_bus)
+            admin_exec = ctx.admin_exec
+            baseline_sha = ctx.baseline_sha
 
             if resumed:
                 event_bus.emit(
@@ -686,149 +645,23 @@ class SerialPipeline:
         state_path: Path,
         replan_feedback: str,
     ) -> PipelineResult | None:
-        state.status = "planning"
-        state.save(state_path)
-
-        events_path = state_path.parent / "events.jsonl"
-        list_res = admin_exec.list_dir(".", max_depth=3)
-        repo_overview = list_res.output if list_res.ok else ""
-        wiki_index = self.context_packer.wiki_repo.list_index()
-        completed_nodes = [
-            state.nodes[nid]
-            for nid in state.completed_node_ids()
-            if nid in state.nodes
-        ]
-        completed_map = {n.id: n for n in completed_nodes}
-
-        validation_errors: list[str] | None = None
-        max_attempts = self.config.max_plan_validation_retries + 1
-
-        for attempt in range(1, max_attempts + 1):
-            event_bus.emit(
-                "ARCHITECT_STARTED",
-                role="architect",
-                summary=f"方案决策官开始第 {attempt}/{max_attempts} 次规划（重规划次数={state.replan_count}）。",
-            )
-            architect = ArchitectAgent(
-                router=self.router,
-                executor=admin_exec,
-                max_steps=self.config.architect_max_steps,
-                global_rules_prompt=self.config.global_rules_prompt,
-            )
-            res = architect.plan(
-                goal=state.goal,
-                repo_overview=repo_overview,
-                wiki_index=wiki_index,
-                completed_nodes=completed_nodes or None,
-                replan_feedback=replan_feedback,
-                validation_errors=validation_errors,
-                steering_callback=self.steering_callback,
-                step_callback=self._make_step_emitter(
-                    event_bus, role="architect", worker_id="station_architect"
-                ),
-            )
-
-            if res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
-                terminal: PipelineStatus = (
-                    "paused"
-                    if res.status == "paused"
-                    else ("aborted" if res.status == "aborted" else "escalated")
-                )
-                state.status = terminal
-                state.escalation_summary = res.error or f"Architect stopped with {res.status}."
-                self._sync_cost_summary(state)
-                state.save(state_path)
-                ev_type = (
-                    "PIPELINE_PAUSED"
-                    if terminal == "paused"
-                    else ("PIPELINE_ABORTED" if terminal == "aborted" else "PIPELINE_ESCALATED")
-                )
-                event_bus.emit(ev_type, role="architect", summary=state.escalation_summary)
-                return PipelineResult(
-                    status=terminal,
-                    state=state,
-                    state_path=str(state_path),
-                    events_path=str(events_path),
-                    completed_nodes=state.completed_node_ids(),
-                    message=state.escalation_summary,
-                )
-
-            if res.status != "completed" or not isinstance(res.parsed, ArchitectPlan):
-                validation_errors = [
-                    res.error or f"Architect failed to produce valid ArchitectPlan (status={res.status})."
-                ]
-                event_bus.emit(
-                    "DAG_VALIDATION_FAILED",
-                    role="architect",
-                    summary=validation_errors[0],
-                    data={"attempt": attempt, "errors": validation_errors},
-                )
-                continue
-
-            plan: ArchitectPlan = res.parsed
-            alloc_items, alloc_text = self._build_plan_allocation(plan)
-            event_bus.emit(
-                "ARCHITECT_PLAN_CREATED",
-                role="architect",
-                summary=f"方案决策官提出 {len(plan.nodes)} 个任务节点：{plan.summary[:120]}",
-                data={
-                    "node_ids": [n.id for n in plan.nodes],
-                    "summary": plan.summary,
-                    "allocation": alloc_items,
-                    "allocation_text": alloc_text,
-                    "reasoning_preview": "\n\n".join(res.reasoning_trace[-3:])[:2500],
-                    "tool_traces": [t.model_dump() for t in res.tool_traces[-10:]],
-                    "worker_id": "station_architect",
-                },
-            )
-
-            dag_res = validate_task_dag(
-                plan,
-                workspace_root=self.workspace_root,
-                existing_completed_nodes=completed_map,
-            )
-            if dag_res.valid:
-                task_nodes = [spec.to_task_node() for spec in plan.nodes]
-                state.apply_plan(
-                    summary=plan.summary,
-                    nodes=task_nodes,
-                    execution_order=dag_res.execution_order,
-                    keep_completed=True,
-                )
-                state.plan_approved = False
-                self._sync_cost_summary(state)
-                state.save(state_path)
-                event_bus.emit(
-                    "DAG_VALIDATED",
-                    role="architect",
-                    summary=f"DAG validated cleanly: order={state.execution_order}",
-                    data={"execution_order": state.execution_order, "warnings": dag_res.warnings},
-                )
-                return None
-
-            validation_errors = dag_res.errors
-            event_bus.emit(
-                "DAG_VALIDATION_FAILED",
-                role="architect",
-                summary=f"DAG validation rejected plan ({len(dag_res.errors)} error(s)).",
-                data={"attempt": attempt, "errors": dag_res.errors},
-            )
-
-        state.status = "escalated"
-        state.escalation_summary = (
-            f"Architect failed deterministic DAG validation after {max_attempts} attempts: "
-            + "; ".join(validation_errors or ["unknown validation error"])
+        planner = PlanningService(
+            workspace_root=self.workspace_root,
+            router=self.router,
+            context_packer=self.context_packer,
+            architect_max_steps=self.config.architect_max_steps,
+            max_plan_validation_retries=self.config.max_plan_validation_retries,
+            global_rules_prompt=self.config.global_rules_prompt,
+            steering_callback=self.steering_callback,
+            sync_cost_fn=self._sync_cost_summary,
+            step_emitter_factory=self._make_step_emitter,
         )
-        self._sync_cost_summary(state)
-        state.save(state_path)
-        event_bus.emit("PIPELINE_ESCALATED", role="architect", summary=state.escalation_summary)
-        return PipelineResult(
-            status="escalated",
+        return planner.run_architect_and_validate(
             state=state,
-            state_path=str(state_path),
-            events_path=str(events_path),
-            completed_nodes=state.completed_node_ids(),
-            message=state.escalation_summary,
+            admin_exec=admin_exec,
+            event_bus=event_bus,
+            state_path=state_path,
+            replan_feedback=replan_feedback,
         )
 
     def _run_api_coder_turn(
@@ -1171,15 +1004,14 @@ class SerialPipeline:
                 },
             )
 
-            coder_executor = LocalExecutor(
-                self.workspace_root,
+            coder_executor = self._make_role_executor(
                 policy=ExecutorPolicy.for_role(
                     "coder",
                     target_files=node.target_files,
                     shell_timeout_sec=self.config.shell_timeout_sec,
+                    shell_allowlist_mode=self.config.shell_allowlist_mode,
                 ),
-                log_dir=tool_log_dir,
-                venv_path=self.venv_path,
+                tool_log_dir=tool_log_dir,
                 extra_env=py_env,
             )
             current_src_diff = ""
@@ -1551,15 +1383,14 @@ class SerialPipeline:
                 },
             )
 
-            tester_executor = LocalExecutor(
-                self.workspace_root,
+            tester_executor = self._make_role_executor(
                 policy=ExecutorPolicy.for_role(
                     "tester",
                     write_denylist=effective_locked_tests,
                     shell_timeout_sec=self.config.shell_timeout_sec,
+                    shell_allowlist_mode=self.config.shell_allowlist_mode,
                 ),
-                log_dir=tool_log_dir,
-                venv_path=self.venv_path,
+                tool_log_dir=tool_log_dir,
                 extra_env=py_env,
             )
             diff_for_tester_res = tester_executor.git_diff(base_ref=node_base_sha, paths=["src"])
@@ -1871,127 +1702,21 @@ class SerialPipeline:
         failed_count: int | None,
         log_path: str | None = None,
     ) -> tuple[PipelineResult | None, str | None]:
-        decision = breaker.record_failure(
-            raw_error,
+        return RecoveryService(sync_cost_fn=self._sync_cost_summary).handle_round_failure(
+            state=state,
+            node=node,
+            breaker=breaker,
+            admin_exec=admin_exec,
+            event_bus=event_bus,
+            state_path=state_path,
+            events_path=events_path,
+            node_base_sha=node_base_sha,
+            round_num=round_num,
+            source=source,
+            raw_error=raw_error,
             diff_hash=diff_hash,
             failed_count=failed_count,
-        )
-        fp = decision.fingerprint
-        rec = NodeFailureRecord(
-            round_num=round_num,
-            source=source,  # type: ignore[arg-type]
-            fingerprint_id=fp.fingerprint_id if fp else None,
-            category=fp.category if fp else "unknown",
-            summary=fp.summary if fp else raw_error[:180],
-            raw_excerpt=raw_error[:4_000],
             log_path=log_path,
-        )
-        node.last_failure = rec
-        node.failure_history.append(rec)
-
-        event_bus.emit(
-            "ERROR_FINGERPRINT",
-            node_id=node.id,
-            summary=f"Round {round_num} error [{rec.category}] fp={rec.fingerprint_id}: {rec.summary[:120]}",
-            log_path=log_path,
-            data={
-                "round_num": round_num,
-                "fingerprint_id": rec.fingerprint_id,
-                "category": rec.category,
-                "diff_hash": diff_hash,
-                "failed_count": failed_count,
-            },
-        )
-
-        if not decision.tripped:
-            self._sync_cost_summary(state)
-            state.save(state_path)
-            return None, None
-
-        # Breaker tripped -> roll back workspace atomically to last_good_commit_sha!
-        event_bus.emit(
-            "CIRCUIT_BREAKER_TRIPPED",
-            node_id=node.id,
-            summary=f"Circuit breaker tripped ({decision.reason}): {decision.evidence}",
-            data={
-                "reason": decision.reason,
-                "recommended_action": decision.recommended_action,
-                "fingerprint_id": rec.fingerprint_id,
-                "evidence": decision.evidence,
-            },
-        )
-        rb = admin_exec.git_rollback(node_base_sha)
-        event_bus.emit(
-            "ROLLBACK_EXECUTED",
-            node_id=node.id,
-            summary=f"Rolled back workspace to {node_base_sha[:10]} (ok={rb.ok}).",
-            data={"commit_sha": node_base_sha, "ok": rb.ok, "error": rb.error},
-        )
-
-        node.status = "failed"
-        event_bus.emit(
-            "NODE_FAILED",
-            node_id=node.id,
-            summary=f"Node '{node.id}' failed after {round_num} round(s): {decision.reason}",
-            data={"reason": decision.reason, "evidence": decision.evidence},
-        )
-
-        if decision.recommended_action == "replan" and state.replan_count < state.max_replans:
-            state.replan_count += 1
-            replan_rec = ReplanRecord(
-                replan_index=state.replan_count,
-                triggered_by_node_id=node.id,
-                reason=f"Circuit breaker tripped ({decision.reason}) on node '{node.id}'.",
-                breaker_reason=decision.reason,
-                fingerprint_id=rec.fingerprint_id,
-                rollback_to_sha=node_base_sha,
-                evidence=decision.evidence,
-            )
-            state.replan_history.append(replan_rec)
-            state.status = "replanning"
-            state.plan_approved = False
-            self._sync_cost_summary(state)
-            state.save(state_path)
-
-            event_bus.emit(
-                "REPLAN_TRIGGERED",
-                node_id=node.id,
-                summary=f"Triggering Architect REPLAN #{state.replan_count}/{state.max_replans}.",
-                data=replan_rec.model_dump(),
-            )
-            replan_fb = (
-                f"Failed node: '{node.id}' ({node.title})\n"
-                f"Breaker reason: {decision.reason}\n"
-                f"Evidence: {decision.evidence}\n"
-                f"Normalized error fingerprint: {rec.fingerprint_id} ({rec.category})\n"
-                f"Latest diagnostic:\n{rec.raw_excerpt[:1500]}"
-            )
-            return None, replan_fb
-
-        # Escalate to human (max_replans exhausted or non-replannable timeout/budget)
-        state.status = "escalated"
-        state.escalation_summary = (
-            f"Escalated on node '{node.id}' ({decision.reason}; "
-            f"replans used {state.replan_count}/{state.max_replans}): {decision.evidence}"
-        )
-        self._sync_cost_summary(state)
-        state.save(state_path)
-        event_bus.emit(
-            "PIPELINE_ESCALATED",
-            node_id=node.id,
-            summary=state.escalation_summary,
-            data={"reason": decision.reason, "rollback_to_sha": node_base_sha},
-        )
-        return (
-            PipelineResult(
-                status="escalated",
-                state=state,
-                state_path=str(state_path),
-                events_path=str(events_path),
-                completed_nodes=state.completed_node_ids(),
-                message=state.escalation_summary,
-            ),
-            None,
         )
 
     def _abort_or_escalate_node(
@@ -2008,38 +1733,15 @@ class SerialPipeline:
         agent_status: str,
         reason: str,
     ) -> PipelineResult:
-        rb = admin_exec.git_rollback(rollback_sha)
-        event_bus.emit(
-            "ROLLBACK_EXECUTED",
-            node_id=node.id,
-            role=role,
-            summary=f"Rolled back workspace to {rollback_sha[:10]} after {agent_status} (ok={rb.ok}).",
-            data={"commit_sha": rollback_sha, "ok": rb.ok},
-        )
-
-        if agent_status == "paused":
-            terminal: PipelineStatus = "paused"
-            ev_type = "PIPELINE_PAUSED"
-            node.status = "pending"
-        elif agent_status == "aborted":
-            terminal = "aborted"
-            ev_type = "PIPELINE_ABORTED"
-            node.status = "failed"
-        else:
-            terminal = "escalated"
-            ev_type = "PIPELINE_ESCALATED"
-            node.status = "failed"
-
-        state.status = terminal
-        state.escalation_summary = reason
-        self._sync_cost_summary(state)
-        state.save(state_path)
-        event_bus.emit(ev_type, node_id=node.id, role=role, summary=reason)
-        return PipelineResult(
-            status=terminal,
+        return RecoveryService(sync_cost_fn=self._sync_cost_summary).abort_or_escalate_node(
             state=state,
-            state_path=str(state_path),
-            events_path=str(events_path),
-            completed_nodes=state.completed_node_ids(),
-            message=reason,
+            node=node,
+            admin_exec=admin_exec,
+            event_bus=event_bus,
+            state_path=state_path,
+            events_path=events_path,
+            rollback_sha=rollback_sha,
+            role=role,
+            agent_status=agent_status,
+            reason=reason,
         )

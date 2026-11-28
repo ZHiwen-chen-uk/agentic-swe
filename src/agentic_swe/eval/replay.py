@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import re
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.eval.models import ReplayAggregateReport, RunReplayMetrics
+
+_READ_CALL_RE = re.compile(r"^read_file\((.+)\)$")
 
 
 def _parse_ts(ts: str) -> datetime | None:
@@ -47,6 +50,10 @@ class EventReplayAnalyzer:
         audit_violations = 0
         worktree_conflicts = 0
         tool_calls_reported = 0
+        tool_errors_reported = 0
+        truncation_count = 0
+        redundant_read_count = 0
+        seen_reads: set[tuple[str, str, str]] = set()
         fp_counter: Counter[str] = Counter()
 
         for ev in events:
@@ -68,6 +75,20 @@ class EventReplayAnalyzer:
                 in_tok += int(toks.get("input", 0))
                 cache_read += int(toks.get("cache_read", 0))
                 cache_write += int(toks.get("cache_write", 0))
+            elif et == "AGENT_STEP":
+                stop_reason = str(ev.data.get("stop_reason") or "").lower()
+                if stop_reason in ("length", "max_tokens"):
+                    truncation_count += 1
+                tools_called = ev.data.get("tools_called")
+                if isinstance(tools_called, list):
+                    for label in tools_called:
+                        m = _READ_CALL_RE.match(str(label).strip())
+                        if m:
+                            key = (ev.role or "", ev.node_id or "", m.group(1).strip())
+                            if key in seen_reads:
+                                redundant_read_count += 1
+                            else:
+                                seen_reads.add(key)
             elif et == "NODE_STARTED":
                 nodes_started += 1
             elif et == "NODE_COMPLETED":
@@ -88,6 +109,16 @@ class EventReplayAnalyzer:
                 fp = str(ev.data.get("fingerprint_id") or "")
                 if fp:
                     fp_counter[fp] += 1
+
+            traces = ev.data.get("tool_traces")
+            if isinstance(traces, list):
+                for tr in traces:
+                    if not isinstance(tr, dict):
+                        continue
+                    if tr.get("truncated") is True:
+                        truncation_count += 1
+                    if tr.get("ok") is False:
+                        tool_errors_reported += 1
 
         all_in = in_tok + cache_read + cache_write
         cache_rate = round(cache_read / all_in, 4) if all_in > 0 else 0.0
@@ -112,6 +143,9 @@ class EventReplayAnalyzer:
             audit_violations=audit_violations,
             worktree_conflicts=worktree_conflicts,
             tool_calls_reported=tool_calls_reported,
+            tool_errors_reported=tool_errors_reported,
+            truncation_count=truncation_count,
+            redundant_read_count=redundant_read_count,
             error_fingerprints=dict(fp_counter.most_common(10)),
             duration_sec=round(duration, 3),
         )

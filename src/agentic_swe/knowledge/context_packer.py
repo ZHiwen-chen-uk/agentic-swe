@@ -10,7 +10,6 @@ preventing paraphrasing distortion while enforcing role-scoped knowledge boundar
 from __future__ import annotations
 
 import ast
-import fnmatch
 import logging
 import os
 import re
@@ -22,7 +21,12 @@ from pydantic import BaseModel, Field, ValidationError
 
 from agentic_swe.core.state import ContextRefs, FileSliceRef, TaskNode
 from agentic_swe.knowledge.repo_map import RepoMapBuilder
-from agentic_swe.tools.schemas import DEFAULT_READ_DENYLIST
+from agentic_swe.tools.schemas import (
+    DEFAULT_READ_DENYLIST,
+    DEFAULT_SKIP_DIRS,
+    is_excluded_dir_name,
+    is_path_read_denied,
+)
 from agentic_swe.tools.scrubber import scrub_secrets
 
 logger = logging.getLogger(__name__)
@@ -31,20 +35,7 @@ SliceKind = Literal[
     "wiki_section", "rag_entry", "reuse_symbol", "file_slice", "error_rag", "repo_map"
 ]
 
-_SKIP_DIRS = {
-    ".git",
-    ".venv",
-    "venv",
-    "__pycache__",
-    "node_modules",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".mypy_cache",
-    "dist",
-    "build",
-    ".agent_logs",
-    ".agent_swe",
-}
+_SKIP_DIRS = DEFAULT_SKIP_DIRS
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*$")
 
@@ -61,21 +52,7 @@ def _slugify(text: str) -> str:
 
 
 def _is_denied(rel_posix: str, denylist: list[str]) -> bool:
-    if not rel_posix or rel_posix == ".":
-        return False
-    parts = rel_posix.split("/")
-    filename = parts[-1]
-    for pattern in denylist:
-        pat = pattern.strip().replace("\\", "/").removeprefix("./")
-        if not pat:
-            continue
-        if fnmatch.fnmatch(rel_posix, pat) or fnmatch.fnmatch(filename, pat):
-            return True
-        if rel_posix == pat or rel_posix.startswith(pat.rstrip("/") + "/"):
-            return True
-        if any(fnmatch.fnmatch(seg, pat) for seg in parts):
-            return True
-    return False
+    return is_path_read_denied(rel_posix, denylist)
 
 
 # === Wiki Section Verbatim Repository ===
@@ -105,7 +82,7 @@ class WikiRepository:
             if not wdir.is_dir():
                 continue
             for root_dir, dirs, filenames in os.walk(wdir):
-                dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
+                dirs[:] = sorted(d for d in dirs if not is_excluded_dir_name(d))
                 for fname in sorted(filenames):
                     if not fname.lower().endswith(".md"):
                         continue

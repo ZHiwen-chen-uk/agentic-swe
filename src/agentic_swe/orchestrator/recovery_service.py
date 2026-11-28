@@ -1,0 +1,221 @@
+"""RecoveryService: circuit-breaker evaluation, atomic Git rollback, replanning, and escalation."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from agentic_swe.core.circuit_breaker import LoopCircuitBreaker
+from agentic_swe.core.event_bus import EventBus
+from agentic_swe.core.state import (
+    NodeFailureRecord,
+    PipelineStatus,
+    ProjectState,
+    ReplanRecord,
+    TaskNode,
+)
+from agentic_swe.tools.executor import LocalExecutor
+
+if TYPE_CHECKING:
+    from agentic_swe.orchestrator.pipeline import PipelineResult
+
+
+class RecoveryService:
+    """Encapsulates failure fingerprinting, breaker tripping, rollback, and terminal transitions."""
+
+    def __init__(self, *, sync_cost_fn: Callable[[ProjectState], None] | None = None) -> None:
+        self._sync_cost = sync_cost_fn or (lambda _st: None)
+
+    def handle_round_failure(
+        self,
+        *,
+        state: ProjectState,
+        node: TaskNode,
+        breaker: LoopCircuitBreaker,
+        admin_exec: LocalExecutor,
+        event_bus: EventBus,
+        state_path: Path,
+        events_path: Path,
+        node_base_sha: str,
+        round_num: int,
+        source: str,
+        raw_error: str,
+        diff_hash: str,
+        failed_count: int | None,
+        log_path: str | None = None,
+    ) -> tuple[PipelineResult | None, str | None]:
+        from agentic_swe.orchestrator.pipeline import PipelineResult
+
+        decision = breaker.record_failure(
+            raw_error,
+            diff_hash=diff_hash,
+            failed_count=failed_count,
+        )
+        fp = decision.fingerprint
+        rec = NodeFailureRecord(
+            round_num=round_num,
+            source=source,  # type: ignore[arg-type]
+            fingerprint_id=fp.fingerprint_id if fp else None,
+            category=fp.category if fp else "unknown",
+            summary=fp.summary if fp else raw_error[:180],
+            raw_excerpt=raw_error[:4_000],
+            log_path=log_path,
+        )
+        node.last_failure = rec
+        node.failure_history.append(rec)
+
+        event_bus.emit(
+            "ERROR_FINGERPRINT",
+            node_id=node.id,
+            summary=f"Round {round_num} error [{rec.category}] fp={rec.fingerprint_id}: {rec.summary[:120]}",
+            log_path=log_path,
+            data={
+                "round_num": round_num,
+                "fingerprint_id": rec.fingerprint_id,
+                "category": rec.category,
+                "diff_hash": diff_hash,
+                "failed_count": failed_count,
+            },
+        )
+
+        if not decision.tripped:
+            self._sync_cost(state)
+            state.save(state_path)
+            return None, None
+
+        event_bus.emit(
+            "CIRCUIT_BREAKER_TRIPPED",
+            node_id=node.id,
+            summary=f"Circuit breaker tripped ({decision.reason}): {decision.evidence}",
+            data={
+                "reason": decision.reason,
+                "recommended_action": decision.recommended_action,
+                "fingerprint_id": rec.fingerprint_id,
+                "evidence": decision.evidence,
+            },
+        )
+        rb = admin_exec.git_rollback(node_base_sha)
+        event_bus.emit(
+            "ROLLBACK_EXECUTED",
+            node_id=node.id,
+            summary=f"已原子回滚工作区至 {node_base_sha[:10]} (ok={rb.ok})。",
+            data={"commit_sha": node_base_sha, "ok": rb.ok, "error": rb.error},
+        )
+
+        node.status = "failed"
+        event_bus.emit(
+            "NODE_FAILED",
+            node_id=node.id,
+            summary=f"Node '{node.id}' failed after {round_num} round(s): {decision.reason}",
+            data={"reason": decision.reason, "evidence": decision.evidence},
+        )
+
+        if decision.recommended_action == "replan" and state.replan_count < state.max_replans:
+            state.replan_count += 1
+            replan_rec = ReplanRecord(
+                replan_index=state.replan_count,
+                triggered_by_node_id=node.id,
+                reason=f"Circuit breaker tripped ({decision.reason}) on node '{node.id}'.",
+                breaker_reason=decision.reason,
+                fingerprint_id=rec.fingerprint_id,
+                rollback_to_sha=node_base_sha,
+                evidence=decision.evidence,
+            )
+            state.replan_history.append(replan_rec)
+            state.status = "replanning"
+            state.plan_approved = False
+            self._sync_cost(state)
+            state.save(state_path)
+
+            event_bus.emit(
+                "REPLAN_TRIGGERED",
+                node_id=node.id,
+                summary=f"触发方案决策官重新规划 REPLAN #{state.replan_count}/{state.max_replans}。",
+                data=replan_rec.model_dump(),
+            )
+            replan_fb = (
+                f"Failed node: '{node.id}' ({node.title})\n"
+                f"Breaker reason: {decision.reason}\n"
+                f"Evidence: {decision.evidence}\n"
+                f"Normalized error fingerprint: {rec.fingerprint_id} ({rec.category})\n"
+                f"Latest diagnostic:\n{rec.raw_excerpt[:1500]}"
+            )
+            return None, replan_fb
+
+        state.status = "escalated"
+        state.escalation_summary = (
+            f"Escalated on node '{node.id}' ({decision.reason}; "
+            f"replans used {state.replan_count}/{state.max_replans}): {decision.evidence}"
+        )
+        self._sync_cost(state)
+        state.save(state_path)
+        event_bus.emit(
+            "PIPELINE_ESCALATED",
+            node_id=node.id,
+            summary=state.escalation_summary,
+            data={"reason": decision.reason, "rollback_to_sha": node_base_sha},
+        )
+        return (
+            PipelineResult(
+                status="escalated",
+                state=state,
+                state_path=str(state_path),
+                events_path=str(events_path),
+                completed_nodes=state.completed_node_ids(),
+                message=state.escalation_summary,
+            ),
+            None,
+        )
+
+    def abort_or_escalate_node(
+        self,
+        *,
+        state: ProjectState,
+        node: TaskNode,
+        admin_exec: LocalExecutor,
+        event_bus: EventBus,
+        state_path: Path,
+        events_path: Path,
+        rollback_sha: str,
+        role: str,
+        agent_status: str,
+        reason: str,
+    ) -> PipelineResult:
+        from agentic_swe.orchestrator.pipeline import PipelineResult
+
+        rb = admin_exec.git_rollback(rollback_sha)
+        event_bus.emit(
+            "ROLLBACK_EXECUTED",
+            node_id=node.id,
+            role=role,
+            summary=f"因 {agent_status} 已原子回滚工作区至 {rollback_sha[:10]} (ok={rb.ok})。",
+            data={"commit_sha": rollback_sha, "ok": rb.ok},
+        )
+
+        if agent_status == "paused":
+            terminal: PipelineStatus = "paused"
+            ev_type = "PIPELINE_PAUSED"
+            node.status = "pending"
+        elif agent_status == "aborted":
+            terminal = "aborted"
+            ev_type = "PIPELINE_ABORTED"
+            node.status = "failed"
+        else:
+            terminal = "escalated"
+            ev_type = "PIPELINE_ESCALATED"
+            node.status = "failed"
+
+        state.status = terminal
+        state.escalation_summary = reason
+        self._sync_cost(state)
+        state.save(state_path)
+        event_bus.emit(ev_type, node_id=node.id, role=role, summary=reason)
+        return PipelineResult(
+            status=terminal,
+            state=state,
+            state_path=str(state_path),
+            events_path=str(events_path),
+            completed_nodes=state.completed_node_ids(),
+            message=reason,
+        )

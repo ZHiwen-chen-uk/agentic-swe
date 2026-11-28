@@ -15,7 +15,6 @@ Key security invariants (ARCHITECTURE_v2.md §2.4):
 from __future__ import annotations
 
 import contextlib
-import re
 import shutil
 import subprocess
 import uuid
@@ -25,7 +24,11 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from agentic_swe.tools.executor import LocalExecutor, _normalize_rel_posix
-from agentic_swe.tools.schemas import ExecutorPolicy, ToolResult
+from agentic_swe.tools.schemas import (
+    ExecutorPolicy,
+    ToolResult,
+    validate_shell_command_policy,
+)
 from agentic_swe.tools.scrubber import win_subprocess_kwargs
 
 
@@ -218,20 +221,9 @@ class DockerExecutor(LocalExecutor):
         cwd: str | None = None,
     ) -> ToolResult:
         """Execute a non-interactive shell command inside an ephemeral Docker sandbox."""
-        if not self.policy.allow_shell:
-            return ToolResult(
-                ok=False,
-                tool="run_shell",
-                error=f"Shell execution is disabled for role '{self.policy.role}'.",
-            )
-
-        for pat in self.policy.forbidden_shell_patterns:
-            if re.search(pat, command):
-                return ToolResult(
-                    ok=False,
-                    tool="run_shell",
-                    error=f"Command blocked by safety policy pattern: {pat}",
-                )
+        policy_err = validate_shell_command_policy(command, self.policy)
+        if policy_err is not None:
+            return ToolResult(ok=False, tool="run_shell", error=policy_err)
 
         container_name = f"agentic-swe-{self.policy.role}-{uuid.uuid4().hex[:10]}"
         try:

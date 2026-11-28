@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import fnmatch
+import os
+import re
+import shlex
+from pathlib import PurePath
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -10,14 +15,55 @@ from agentic_swe.core.llm_router import ToolDefinition
 
 AgentRole = Literal["architect", "critic", "coder", "tester", "librarian"]
 
+# Shared exclusion policy enforced consistently across executor, RepoMap, and ContextPacker.
+DEFAULT_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "node_modules",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        "dist",
+        "build",
+        ".agent_workspace",
+        ".agent_logs",
+        ".agent_swe",
+        "worktrees",
+    }
+)
+
 DEFAULT_READ_DENYLIST: list[str] = [
     ".env",
     ".env.*",
     "*.pem",
     "*.key",
+    "*.p12",
+    "*.pfx",
+    "id_rsa",
+    "id_ed25519",
     "secrets",
     "secrets/**",
     ".git/config",
+    ".agent_workspace",
+    ".agent_workspace/**",
+    ".agent_logs",
+    ".agent_logs/**",
+    ".agent_swe",
+    ".agent_swe/**",
+    "desktop_profile",
+    "desktop_profile*",
+    "desktop_profile*/**",
+    "Local State",
+    "Cookies",
+    "Login Data",
+    "History",
+    "Web Data",
+    "*.sqlite",
+    "*.sqlite3",
+    "*.db",
 ]
 
 DEFAULT_FORBIDDEN_SHELL_PATTERNS: list[str] = [
@@ -29,6 +75,116 @@ DEFAULT_FORBIDDEN_SHELL_PATTERNS: list[str] = [
     r"(?i)\bcurl\b.*\|\s*(sh|bash|pwsh|powershell)",
     r"(?i)\biwr\b.*\|\s*iex\b",
 ]
+
+DEFAULT_ALLOWED_SHELL_PREFIXES: list[str] = [
+    "pytest",
+    "python -m pytest",
+    "python3 -m pytest",
+    "ruff",
+    "python -m ruff",
+    "mypy",
+    "python -m mypy",
+    "python -m py_compile",
+    "git status",
+    "git diff",
+    "git log",
+    "git rev-parse",
+]
+
+_SHELL_CHAIN_METACHARS_RE = re.compile(r"(&&|\|\||[;|`<>]|\$\(|\r|\n)")
+
+
+def is_excluded_dir_name(name: str) -> bool:
+    """Return True if a directory name belongs to excluded runtime/build/profile trees."""
+    return name in DEFAULT_SKIP_DIRS or name.startswith("desktop_profile")
+
+
+def is_path_read_denied(rel_posix: str, denylist: list[str] | None = None) -> bool:
+    """Canonical path read-denylist matcher shared by executor, RepoMap, and ContextPacker."""
+    if not rel_posix or rel_posix == ".":
+        return False
+    norm = rel_posix.replace("\\", "/").removeprefix("./")
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return False
+    filename = parts[-1]
+    effective_list = DEFAULT_READ_DENYLIST if denylist is None else denylist
+    for pattern in effective_list:
+        pat = pattern.strip().replace("\\", "/").removeprefix("./")
+        if not pat:
+            continue
+        base_pat = pat[:-3] if pat.endswith("/**") else pat.rstrip("/")
+        if (
+            fnmatch.fnmatch(norm, pat)
+            or fnmatch.fnmatch(filename, pat)
+            or norm == base_pat
+            or (base_pat and norm.startswith(base_pat + "/"))
+            or any(fnmatch.fnmatch(seg, pat) or (base_pat and fnmatch.fnmatch(seg, base_pat)) for seg in parts)
+        ):
+            return True
+    return False
+
+
+def _normalize_shell_executable(token: str) -> str:
+    """Normalize an executable path/token (e.g. '.venv/Scripts/python.exe' -> 'python')."""
+    base = PurePath(token.replace("\\", "/")).name.lower()
+    for suffix in (".exe", ".cmd", ".bat", ".ps1"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    if re.fullmatch(r"python3(?:\.\d+)*", base):
+        return "python"
+    return base
+
+
+def validate_shell_command_policy(command: str, policy: ExecutorPolicy) -> str | None:
+    """Validate a shell command against role allow_shell, denylist, and optional allowlist mode.
+
+    Returns an error message if blocked, or `None` if permitted.
+    """
+    if not policy.allow_shell:
+        return f"Shell execution is disabled for role '{policy.role}'."
+
+    for pat in policy.forbidden_shell_patterns:
+        if re.search(pat, command):
+            return f"Command blocked by safety policy pattern: {pat}"
+
+    if not policy.shell_allowlist_mode:
+        return None
+
+    stripped = command.strip()
+    if not stripped:
+        return "Empty command rejected under shell_allowlist_mode."
+
+    if _SHELL_CHAIN_METACHARS_RE.search(stripped):
+        return (
+            "Shell command chaining/redirection metacharacters (&&, ||, ;, |, <, >, $(), backticks) "
+            "are blocked when shell_allowlist_mode=True."
+        )
+
+    try:
+        tokens = shlex.split(stripped, posix=(os.name != "nt"))
+    except ValueError as exc:
+        return f"Unparseable shell command blocked under shell_allowlist_mode: {exc}"
+
+    if not tokens:
+        return "Empty command rejected under shell_allowlist_mode."
+
+    norm_tokens = [_normalize_shell_executable(tokens[0]), *[t.strip("\"'") for t in tokens[1:]]]
+    for raw_prefix in policy.allowed_shell_prefixes:
+        pref_tokens = shlex.split(raw_prefix.strip(), posix=True)
+        if not pref_tokens:
+            continue
+        norm_pref = [_normalize_shell_executable(pref_tokens[0]), *pref_tokens[1:]]
+        if len(norm_tokens) >= len(norm_pref) and [
+            t.lower() for t in norm_tokens[: len(norm_pref)]
+        ] == [p.lower() for p in norm_pref]:
+            return None
+
+    return (
+        f"Command '{stripped[:120]}' is not in allowed_shell_prefixes "
+        f"(shell_allowlist_mode=True)."
+    )
 
 
 class ToolResult(BaseModel):
@@ -69,6 +225,10 @@ class ExecutorPolicy(BaseModel):
     target_files: list[str] | None = None
     read_denylist: list[str] = Field(default_factory=lambda: list(DEFAULT_READ_DENYLIST))
     allow_shell: bool = True
+    shell_allowlist_mode: bool = False
+    allowed_shell_prefixes: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_ALLOWED_SHELL_PREFIXES)
+    )
     forbidden_shell_patterns: list[str] = Field(
         default_factory=lambda: list(DEFAULT_FORBIDDEN_SHELL_PATTERNS)
     )
@@ -88,11 +248,18 @@ class ExecutorPolicy(BaseModel):
         write_denylist: list[str] | None = None,
         extra_read_denylist: list[str] | None = None,
         shell_timeout_sec: float = 60.0,
+        shell_allowlist_mode: bool = False,
+        allowed_shell_prefixes: list[str] | None = None,
     ) -> ExecutorPolicy:
         deny = list(DEFAULT_READ_DENYLIST)
         if extra_read_denylist:
             deny.extend(extra_read_denylist)
         w_deny = list(write_denylist or [])
+        allow_prefixes = (
+            list(allowed_shell_prefixes)
+            if allowed_shell_prefixes is not None
+            else list(DEFAULT_ALLOWED_SHELL_PREFIXES)
+        )
 
         if role in ("architect", "critic"):
             return cls(
@@ -102,6 +269,8 @@ class ExecutorPolicy(BaseModel):
                 target_files=None,
                 read_denylist=deny,
                 allow_shell=False,
+                shell_allowlist_mode=shell_allowlist_mode,
+                allowed_shell_prefixes=allow_prefixes,
                 shell_timeout_sec=shell_timeout_sec,
             )
         if role == "coder":
@@ -112,6 +281,8 @@ class ExecutorPolicy(BaseModel):
                 target_files=target_files,
                 read_denylist=deny,
                 allow_shell=True,
+                shell_allowlist_mode=shell_allowlist_mode,
+                allowed_shell_prefixes=allow_prefixes,
                 shell_timeout_sec=shell_timeout_sec,
             )
         if role == "tester":
@@ -122,6 +293,8 @@ class ExecutorPolicy(BaseModel):
                 target_files=target_files,
                 read_denylist=deny,
                 allow_shell=True,
+                shell_allowlist_mode=shell_allowlist_mode,
+                allowed_shell_prefixes=allow_prefixes,
                 shell_timeout_sec=shell_timeout_sec,
             )
         if role == "librarian":
@@ -132,6 +305,8 @@ class ExecutorPolicy(BaseModel):
                 target_files=target_files,
                 read_denylist=deny,
                 allow_shell=False,
+                shell_allowlist_mode=shell_allowlist_mode,
+                allowed_shell_prefixes=allow_prefixes,
                 shell_timeout_sec=shell_timeout_sec,
             )
         raise ValueError(f"Unsupported role: {role}")

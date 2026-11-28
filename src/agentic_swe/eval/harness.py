@@ -146,10 +146,12 @@ class EvalHarness:
         total_rounds = sum(n.fix_rounds for n in res.state.nodes.values())
         cost_summary = tracker.summary()
 
-        # Estimate tool errors from audit violations + failed gate checks recorded
+        # Estimate tool errors from tool_traces + audit violations + failed gate checks recorded
         tool_calls = max(replay.tool_calls_reported, len(res.state.nodes))
-        tool_errors = replay.audit_violations + sum(
-            1 for n in res.state.nodes.values() for _ in n.failure_history
+        tool_errors = (
+            replay.tool_errors_reported
+            + replay.audit_violations
+            + sum(1 for n in res.state.nodes.values() for _ in n.failure_history)
         )
         tool_err_rate = round(min(1.0, tool_errors / max(1, tool_calls)), 4)
 
@@ -171,6 +173,8 @@ class EvalHarness:
             tool_calls=replay.tool_calls_reported,
             tool_errors=tool_errors,
             tool_error_rate=tool_err_rate,
+            truncation_count=replay.truncation_count,
+            redundant_read_count=replay.redundant_read_count,
             circuit_breaker_tripped=replay.circuit_breaker_trips > 0,
             replan_count=res.state.replan_count,
             audit_violations=replay.audit_violations,
@@ -217,8 +221,11 @@ class EvalHarness:
             avg_llm_calls=round(sum(r.llm_calls for r in results) / n, 3) if n > 0 else 0.0,
             avg_cost_usd=round(total_cost / n, 6) if n > 0 else 0.0,
             total_cost_usd=total_cost,
+            cost_per_pass_usd=round(total_cost / passed_cnt, 6) if passed_cnt > 0 else None,
             circuit_breaker_rate=round(tripped_cnt / n, 4) if n > 0 else 0.0,
             tool_error_rate=round(sum(r.tool_error_rate for r in results) / n, 4) if n > 0 else 0.0,
+            total_truncations=sum(r.truncation_count for r in results),
+            total_redundant_reads=sum(r.redundant_read_count for r in results),
             avg_cache_hit_rate=round(sum(r.cache_hit_rate for r in results) / n, 4) if n > 0 else 0.0,
             top_error_fingerprints=dict(fp_counter.most_common(10)),
             results=results,

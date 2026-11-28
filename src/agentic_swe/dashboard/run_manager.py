@@ -225,6 +225,7 @@ class CockpitRuntime:
         budget_dialog_fn: Callable[..., tuple[bool, float] | None] | None = None,
         cli_workers: CLISubscriptionManager | None = None,
         global_settings: GlobalSettingsStore | None = None,
+        allowed_workspace_roots: list[str | Path] | None = None,
     ) -> None:
         self.app_config = app_config
         self.billing_service = billing_service
@@ -264,6 +265,39 @@ class CockpitRuntime:
         self.global_settings = global_settings or GlobalSettingsStore(
             storage_path=app_config.paths.workspace_root / "global_settings.json"
         )
+        self._allowed_workspace_roots: list[Path] | None = (
+            [Path(p).expanduser().resolve() for p in allowed_workspace_roots]
+            if allowed_workspace_roots is not None
+            else None
+        )
+        self._control_audit_path = app_config.paths.workspace_root / "control_audit.jsonl"
+
+    def _record_control_audit(self, action: str, detail: dict[str, Any]) -> None:
+        """Append a scrubbed JSONL audit entry for sensitive Cockpit control-plane mutations."""
+        try:
+            from datetime import UTC, datetime
+
+            from agentic_swe.tools.scrubber import scrub_secrets
+
+            self._control_audit_path.parent.mkdir(parents=True, exist_ok=True)
+            row = {
+                "timestamp": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "action": action,
+                "detail": detail,
+            }
+            line = scrub_secrets(json.dumps(row, ensure_ascii=False))
+            with self._control_audit_path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            logger.debug("Failed to write control audit log.", exc_info=True)
+
+    def _validate_workspace_allowed(self, ws_path: Path) -> None:
+        if self._allowed_workspace_roots is None:
+            return
+        if not any(ws_path.is_relative_to(root) for root in self._allowed_workspace_roots):
+            raise PermissionError(
+                f"Workspace '{ws_path}' is outside allowed_workspace_roots."
+            )
 
     # === Workspace Folder Picker & Browser ===
 
@@ -1117,10 +1151,19 @@ class CockpitRuntime:
         ws_path = Path(workspace_root).expanduser().resolve()
         if not ws_path.is_dir():
             raise ValueError(f"Workspace directory does not exist: '{ws_path}'")
+        self._validate_workspace_allowed(ws_path)
         cleaned_goal = goal.strip()
         if not cleaned_goal:
             raise ValueError("Goal cannot be empty.")
 
+        self._record_control_audit(
+            "start_run",
+            {
+                "workspace_root": str(ws_path),
+                "read_only_audit": read_only_audit,
+                "budget_usd": budget_usd,
+            },
+        )
         self._remember_workspace(str(ws_path))
 
         with self._lock:
@@ -1284,6 +1327,9 @@ class CockpitRuntime:
             read_only_audit=read_only_audit,
             global_rules_prompt=self.global_settings.build_prompt_addendum(),
             shell_timeout_sec=self.app_config.safety.shell_timeout_sec,
+            shell_allowlist_mode=self.app_config.safety.shell_allowlist_mode,
+            executor_backend=self.app_config.safety.executor_backend,
+            docker_image=self.app_config.safety.docker_image,
             gate=IntegrationGateConfig(timeout_sec=gate_timeout),
             role_worker_pools=worker_pools,
         )
@@ -1613,10 +1659,13 @@ class CockpitRuntime:
             allow_english_error_messages=allow_english_error_messages,
             custom_global_instructions=custom_global_instructions,
         )
-        return {"ok": True, "settings": self.global_settings.snapshot()}
+        snap = self.global_settings.snapshot()
+        self._record_control_audit("update_global_settings", {"ui_language": snap["ui_language"]})
+        return {"ok": True, "settings": snap}
 
     def reset_global_settings(self) -> dict[str, Any]:
         self.global_settings.reset()
+        self._record_control_audit("reset_global_settings", {})
         return {"ok": True, "settings": self.global_settings.snapshot()}
 
     def set_cli_routing_mode(self, routing_mode: str) -> dict[str, Any]:

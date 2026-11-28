@@ -1828,6 +1828,23 @@
   </div>
 
   <script>
+    // Automatically attach per-session local X-Cockpit-Token on mutating requests (CSRF/Auth guard)
+    (() => {
+      const meta = document.querySelector('meta[name="cockpit-token"]');
+      const token = meta ? meta.getAttribute("content") : "";
+      if (!token || typeof window.fetch !== "function") return;
+      const origFetch = window.fetch.bind(window);
+      window.fetch = (input, init = {}) => {
+        const method = String((init && init.method) || "GET").toUpperCase();
+        if (method !== "GET" && method !== "HEAD") {
+          const headers = new Headers((init && init.headers) || {});
+          if (!headers.has("X-Cockpit-Token")) headers.set("X-Cockpit-Token", token);
+          return origFetch(input, { ...init, headers });
+        }
+        return origFetch(input, init);
+      };
+    })();
+
     let currentBilling = null;
     let currentRoster = null;
     let currentCliWorkers = null;

@@ -37,6 +37,8 @@ class TaskEvalResult(BaseModel):
     tool_calls: int = 0
     tool_errors: int = 0
     tool_error_rate: float = 0.0
+    truncation_count: int = 0
+    redundant_read_count: int = 0
     circuit_breaker_tripped: bool = False
     replan_count: int = 0
     audit_violations: int = 0
@@ -75,8 +77,11 @@ class EvalSummaryReport(BaseModel):
     avg_llm_calls: float = 0.0
     avg_cost_usd: float = 0.0
     total_cost_usd: float = 0.0
+    cost_per_pass_usd: float | None = None
     circuit_breaker_rate: float = 0.0
     tool_error_rate: float = 0.0
+    total_truncations: int = 0
+    total_redundant_reads: int = 0
     avg_cache_hit_rate: float = 0.0
     top_error_fingerprints: dict[str, int] = Field(default_factory=dict)
     results: list[TaskEvalResult] = Field(default_factory=list)
@@ -110,9 +115,11 @@ class EvalSummaryReport(BaseModel):
             f"| Avg Rounds / Task | {self.avg_rounds:.2f} |",
             f"| Avg LLM Calls / Task | {self.avg_llm_calls:.2f} |",
             f"| Avg Cost / Task | ${self.avg_cost_usd:.4f} (Total: ${self.total_cost_usd:.4f}) |",
+            f"| Cost / Passed Task | {f'${self.cost_per_pass_usd:.4f}' if self.cost_per_pass_usd is not None else 'N/A'} |",
             f"| Avg Cache Hit Rate | {self.avg_cache_hit_rate * 100:.1f}% |",
             f"| Circuit Breaker Rate | {self.circuit_breaker_rate * 100:.1f}% |",
             f"| Tool Error Rate | {self.tool_error_rate * 100:.1f}% |",
+            f"| Truncations / Redundant Reads | {self.total_truncations} / {self.total_redundant_reads} |",
             "",
             "## Task Breakdown",
             "",
@@ -148,6 +155,9 @@ class RunReplayMetrics(BaseModel):
     audit_violations: int = 0
     worktree_conflicts: int = 0
     tool_calls_reported: int = 0
+    tool_errors_reported: int = 0
+    truncation_count: int = 0
+    redundant_read_count: int = 0
     error_fingerprints: dict[str, int] = Field(default_factory=dict)
     duration_sec: float = 0.0
 
