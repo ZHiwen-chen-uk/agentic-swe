@@ -153,11 +153,18 @@ class ArchitectAgent:
         executor: BaseExecutor,
         max_steps: int = 15,
         system_prompt: str = ARCHITECT_SYSTEM_PROMPT,
+        global_rules_prompt: str = "",
         model_override: str | None = None,
     ) -> None:
+        self._global_rules_prompt = global_rules_prompt.strip()
+        effective_prompt = (
+            f"{system_prompt.rstrip()}\n\n{self._global_rules_prompt}"
+            if self._global_rules_prompt
+            else system_prompt
+        )
         self._agent = BaseAgent(
             role="architect",
-            system_prompt=system_prompt,
+            system_prompt=effective_prompt,
             router=router,
             executor=executor,
             max_steps=max_steps,
@@ -223,9 +230,14 @@ class ArchitectAgent:
             "## Output Requirement\n"
             "Inspect key files using read tools, then return a clear, structured Markdown report directly."
         )
+        audit_prompt = (
+            f"{ARCHITECT_AUDIT_SYSTEM_PROMPT.rstrip()}\n\n{self._global_rules_prompt}"
+            if self._global_rules_prompt
+            else ARCHITECT_AUDIT_SYSTEM_PROMPT
+        )
         audit_agent = BaseAgent(
             role="architect",
-            system_prompt=ARCHITECT_AUDIT_SYSTEM_PROMPT,
+            system_prompt=audit_prompt,
             router=self._agent.router,
             executor=self._agent.executor,
             max_steps=self._agent.max_steps,

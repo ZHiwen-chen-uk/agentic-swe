@@ -91,11 +91,16 @@ class LibrarianAgent:
         workspace_root: str | Path | None = None,
         max_steps: int = 8,
         system_prompt: str = LIBRARIAN_SYSTEM_PROMPT,
+        global_rules_prompt: str = "",
         model_override: str | None = None,
     ) -> None:
+        rules = global_rules_prompt.strip()
+        effective_prompt = (
+            f"{system_prompt.rstrip()}\n\n{rules}" if rules else system_prompt
+        )
         self._agent = BaseAgent(
             role="librarian",
-            system_prompt=system_prompt,
+            system_prompt=effective_prompt,
             router=router,
             executor=executor,
             max_steps=max_steps,

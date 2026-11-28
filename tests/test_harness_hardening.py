@@ -16,7 +16,12 @@ import pytest
 from agentic_swe.agents.base_agent import BaseAgent
 from agentic_swe.config import AppConfig, ModelConfig, ModelPricing, ModelsRegistry, RoleRouteConfig
 from agentic_swe.core.billing import BillingService
-from agentic_swe.core.cli_workers import CLISubscriptionManager
+from agentic_swe.core.cli_workers import (
+    CLISubscriptionManager,
+    RawCLIRunOutcome,
+    classify_cli_failure,
+    parse_cli_output,
+)
 from agentic_swe.core.cost_tracker import (
     BudgetExceededError,
     BudgetWarningContext,
@@ -24,6 +29,7 @@ from agentic_swe.core.cost_tracker import (
     TokenUsage,
 )
 from agentic_swe.core.event_bus import EventBus
+from agentic_swe.core.global_settings import GlobalSettingsStore
 from agentic_swe.core.llm_router import (
     BaseLLMAdapter,
     GeminiAdapter,
@@ -1207,6 +1213,316 @@ def test_isolated_budget_dialog_subprocess_smoke() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_cli_classify_ignores_source_literals_on_exit_zero_and_parses_agy_output() -> None:
+    # 1. Codex CLI quoting repo code containing "401", "429", "unauthorized", "codex login"
+    #    plus benign Windows sandbox CreateProcess stderr chatter MUST NOT trigger false auth_error!
+    codex_stdout = "\n".join(
+        [
+            json.dumps(
+                {
+                    "type": "item.completed",
+                    "item": {
+                        "type": "agent_message",
+                        "text": 'Edited cli_workers.py: handled 401 unauthorized, 429 rate limit, and `codex login`.',
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "turn.completed",
+                    "usage": {"input_tokens": 550000, "output_tokens": 5800},
+                }
+            ),
+        ]
+    )
+    codex_stderr = (
+        '2026-11-28T20:49:10Z ERROR codex_core::tools::router: '
+        'error=exec_command failed: CreateProcess { message: "Rejected(sandbox)" }\n'
+    )
+    kind, cd_sec, reason = classify_cli_failure(
+        returncode=0, stdout=codex_stdout, stderr=codex_stderr
+    )
+    assert (kind, cd_sec, reason) == ("none", 0, "")
+
+    # 2. Explicit structured JSON error envelope on exit 0 MUST still be classified accurately!
+    err_kind, err_cd, err_reason = classify_cli_failure(
+        returncode=0,
+        stdout=json.dumps(
+            {"is_error": True, "error": "Error 429: rate limit exceeded, try again in 10 minutes"}
+        ),
+        stderr="",
+    )
+    assert err_kind == "rate_limit"
+    assert err_cd == 600
+    assert "429" in err_reason
+
+    # 3. Gemini/Antigravity nested candidates envelope extracts text & usage cleanly
+    agy_payload = json.dumps(
+        {
+            "candidates": [
+                {"content": {"parts": [{"text": "Updated src/calc.py cleanly."}]}}
+            ],
+            "usageMetadata": {
+                "promptTokenCount": 1800,
+                "candidatesTokenCount": 240,
+                "cachedContentTokenCount": 600,
+            },
+        }
+    )
+    summary, in_t, out_t, cache_t = parse_cli_output("cli_antigravity", agy_payload)
+    assert "src/calc.py" in summary
+    assert (in_t, out_t, cache_t) == (1800, 240, 600)
+
+
+def test_vip_cli_empty_diff_triggers_cooldown_and_failover_to_api_coder(tmp_path: Path) -> None:
+    """When VIP CLIs exit 0 without modifying src/, pipeline marks empty_diff and fails over to API Coder."""
+    ws = tmp_path / "repo_empty_diff"
+    (ws / "src").mkdir(parents=True)
+    (ws / "tests").mkdir(parents=True)
+    (ws / "src" / "__init__.py").write_text("", encoding="utf-8")
+    subprocess.run(["git", "init"], cwd=str(ws), check=True, capture_output=True)
+    subprocess.run(["git", "add", "-A"], cwd=str(ws), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-m", "init"],
+        cwd=str(ws),
+        check=True,
+        capture_output=True,
+    )
+
+    cfg = AppConfig.load(project_root=Path(__file__).resolve().parents[1])
+
+    class _Adapter(BaseLLMAdapter):
+        def __init__(self) -> None:
+            self.api_coder_called = False
+            self.steps: dict[str, int] = {}
+
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            role_alias = model.alias
+            self.steps[role_alias] = self.steps.get(role_alias, 0) + 1
+            step = self.steps[role_alias]
+            if role_alias == cfg.registry.roles["architect"].primary:
+                return LLMResponse(
+                    content=json.dumps(
+                        {
+                            "summary": "实现加法函数模块",
+                            "nodes": [
+                                {
+                                    "id": "n_add",
+                                    "title": "实现加法函数",
+                                    "description": "在 src/calc.py 中实现 add(a, b)",
+                                    "target_files": ["src/calc.py"],
+                                    "test_files": ["tests/test_calc.py"],
+                                }
+                            ],
+                        }
+                    )
+                )
+            if role_alias == cfg.registry.roles["coder"].primary:
+                self.api_coder_called = True
+                if step == 1:
+                    return LLMResponse(
+                        tool_calls=[
+                            ToolCall(
+                                id="c_add",
+                                name="create_file",
+                                arguments={
+                                    "path": "src/calc.py",
+                                    "content": "def add(a: int, b: int) -> int:\n    return a + b\n",
+                                },
+                            )
+                        ]
+                    )
+                return LLMResponse(
+                    content=json.dumps({"summary": "已完成 src/calc.py 编写", "modified_files": ["src/calc.py"]})
+                )
+            if role_alias == cfg.registry.roles["tester"].primary:
+                if step == 1:
+                    return LLMResponse(
+                        tool_calls=[
+                            ToolCall(
+                                id="t_add",
+                                name="create_file",
+                                arguments={
+                                    "path": "tests/test_calc.py",
+                                    "content": "from calc import add\n\ndef test_add() -> None:\n    assert add(3, 4) == 7\n",
+                                },
+                            )
+                        ]
+                    )
+                return LLMResponse(content=json.dumps({"passed": True, "summary": "全部测试通过"}))
+            return LLMResponse(content="{}")
+
+    adapter = _Adapter()
+    router = LLMRouter(
+        registry=cfg.registry,
+        cost_tracker=CostTracker(run_id="r_empty_diff", budget_usd=5.0),
+        adapters={
+            "anthropic": adapter,
+            "openai": adapter,
+            "gemini": adapter,
+            "openai_compatible": adapter,
+        },
+    )
+
+    cli_calls: list[str] = []
+
+    def _noop_cli_runner(
+        seat_id: str,
+        argv: list[str],
+        cwd: Path,
+        stdin_payload: str | None,
+        hard_to: float,
+        idle_to: float,
+    ) -> RawCLIRunOutcome:
+        cli_calls.append(seat_id)
+        # Exits 0 cleanly but writes ZERO files under src/!
+        return RawCLIRunOutcome(
+            returncode=0,
+            stdout=json.dumps({"response": "I suggest creating src/calc.py with add(a, b)."}),
+            stderr="",
+            duration_ms=450,
+        )
+
+    cli_mgr = CLISubscriptionManager(
+        storage_path=tmp_path / "cli_usage_empty.json",
+        runner_fn=_noop_cli_runner,
+        binary_resolver_fn=lambda sid, _ov: f"/fake/{sid}",
+    )
+    bus = EventBus(run_id="r_empty_diff", events_path=tmp_path / "events_empty.jsonl")
+    pipe = SerialPipeline(
+        workspace_root=ws,
+        router=router,
+        config=PipelineConfig(
+            max_fix_rounds=2,
+            gate=IntegrationGateConfig(enable_ruff=False, enable_mypy=False),
+        ),
+        run_dir=tmp_path / "run_empty",
+        event_bus=bus,
+        cli_worker_manager=cli_mgr,
+    )
+
+    result = pipe.run("实现加法模块", run_id="r_empty_diff")
+    assert result.status == "completed", result.message
+    assert adapter.api_coder_called is True
+    assert set(cli_calls) == {"cli_antigravity", "cli_codex"}
+
+    cd_events = [e for e in bus.events if e.event_type == "CLI_WORKER_COOLDOWN"]
+    assert len(cd_events) == 2
+    assert all(e.data.get("failure_kind") == "empty_diff" for e in cd_events)
+    failovers = [e for e in bus.events if e.event_type == "WORKER_FAILOVER"]
+    assert any(e.data.get("to_worker_id") == "station_coder" for e in failovers)
+
+
+def test_global_settings_persistence_prompt_injection_and_cockpit_apis(tmp_path: Path) -> None:
+    store_path = tmp_path / "global_settings.json"
+    store = GlobalSettingsStore(store_path)
+    default_snap = store.snapshot()
+    assert default_snap["enforce_chinese_ui_descriptions"] is True
+    assert default_snap["allow_english_llm_reasoning"] is True
+    assert default_snap["allow_english_error_messages"] is True
+    assert "Simplified Chinese" in default_snap["prompt_addendum"]
+    assert "original English" in default_snap["prompt_addendum"]
+
+    models_yaml = Path(__file__).resolve().parents[1] / "models.yaml"
+    cfg = AppConfig.load(project_root=tmp_path, models_yaml=models_yaml)
+    cfg.paths.workspace_root = tmp_path / "ws_state"
+    cfg.paths.workspace_root.mkdir(parents=True, exist_ok=True)
+    billing = BillingService.from_app_config(cfg)
+    runtime = CockpitRuntime(app_config=cfg, billing_service=billing)
+    app = DashboardApp(billing, runtime=runtime)
+
+    # 1. GET & POST /api/settings/global + persistence across reload
+    r_get = app.handle("GET", "/api/settings/global")
+    assert r_get.status == 200
+    assert r_get.json()["enforce_chinese_ui_descriptions"] is True
+
+    r_post = app.handle(
+        "POST",
+        "/api/settings/global",
+        json.dumps(
+            {
+                "enforce_chinese_ui_descriptions": True,
+                "allow_english_llm_reasoning": True,
+                "allow_english_error_messages": True,
+                "custom_global_instructions": "- 所有结论必须附带具体文件路径",
+            }
+        ).encode("utf-8"),
+    )
+    assert r_post.status == 200
+    post_data = r_post.json()
+    assert post_data["ok"] is True
+    assert "所有结论必须附带具体文件路径" in post_data["settings"]["prompt_addendum"]
+
+    reloaded = GlobalSettingsStore(cfg.paths.workspace_root / "global_settings.json")
+    assert reloaded.get().custom_global_instructions == "- 所有结论必须附带具体文件路径"
+    assert runtime.cockpit_status()["global_settings"]["custom_global_instructions"] == "- 所有结论必须附带具体文件路径"
+
+    # 2. Verify ParallelDAGPipeline injects global_rules_prompt into both Architect and Critic system prompts!
+    repo = tmp_path / "gs_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    seen_system_prompts: list[str] = []
+
+    class _PromptCaptureAdapter(BaseLLMAdapter):
+        def complete(
+            self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
+        ) -> LLMResponse:
+            seen_system_prompts.append(request.messages[0].content)
+            return LLMResponse(content="### 中文自检结论\n已检查 src/a.py。")
+
+    cap_adapter = _PromptCaptureAdapter()
+    router = LLMRouter(
+        registry=cfg.registry,
+        adapters={
+            "anthropic": cap_adapter,
+            "openai": cap_adapter,
+            "gemini": cap_adapter,
+            "openai_compatible": cap_adapter,
+        },
+    )
+    pipe = ParallelDAGPipeline(
+        workspace_root=repo,
+        router=router,
+        config=ParallelPipelineConfig(
+            read_only_audit=True,
+            enable_critic_review=True,
+            global_rules_prompt=reloaded.build_prompt_addendum(),
+        ),
+        run_dir=tmp_path / "gs_run",
+    )
+    res = pipe.run("中文自检", run_id="r_gs_inject")
+    assert res.status == "completed"
+    assert len(seen_system_prompts) == 2
+    for sys_p in seen_system_prompts:
+        assert "[GLOBAL USER CONFIGURATION & WORKSTATION LANGUAGE RULES]" in sys_p
+        assert "所有结论必须附带具体文件路径" in sys_p
+
+    # 3. Reset restores clean defaults
+    r_reset = app.handle(
+        "POST", "/api/settings/global", json.dumps({"reset": True}).encode("utf-8")
+    )
+    assert r_reset.status == 200
+    assert r_reset.json()["settings"]["custom_global_instructions"] == ""
+    assert r_reset.json()["settings"]["enforce_chinese_ui_descriptions"] is True
+
+    # 4. Verify Cockpit HTML contains Global Settings UI window & hooks
+    html = app.handle("GET", "/").text
+    for token in (
+        'id="openGlobalSettingsBtn"',
+        'id="globalSettingsModal"',
+        'id="gsEnforceZhUi"',
+        'id="gsAllowEnLlm"',
+        'id="gsAllowEnErr"',
+        'id="gsCustomRules"',
+        "/api/settings/global",
+        "PIPELINE_STATUS_LABELS",
+    ):
+        assert token in html
+
 
 
 

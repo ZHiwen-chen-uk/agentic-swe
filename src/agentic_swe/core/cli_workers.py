@@ -46,6 +46,7 @@ CLIFailureKind = Literal[
     "idle_timeout",
     "not_installed",
     "aborted",
+    "empty_diff",
     "execution_error",
 ]
 
@@ -311,6 +312,68 @@ def parse_cooldown_seconds(error_text: str, *, default_sec: int = 1800) -> int:
     return default_sec
 
 
+_NON_FATAL_STDERR_PREFIXES = (
+    "warning: proceeding, even though",
+    "error codex_core::tools::router: error=exec_command failed: createprocess",
+)
+
+
+def _filter_non_fatal_stderr(stderr: str) -> str:
+    """Strip benign CLI sandbox chatter that should never trigger false cooldowns."""
+    kept: list[str] = []
+    for line in stderr.splitlines():
+        low = line.strip().lower()
+        if not low:
+            continue
+        if any(prefix in low for prefix in _NON_FATAL_STDERR_PREFIXES):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _extract_structured_cli_errors(stdout: str) -> str:
+    """Extract explicit error messages from CLI JSON / NDJSON payloads without scanning source dumps."""
+    raw = stdout.strip()
+    if not raw:
+        return ""
+    errors: list[str] = []
+
+    def _collect(obj: dict[str, Any]) -> None:
+        err = obj.get("error")
+        if isinstance(err, str) and err.strip():
+            errors.append(err.strip())
+        elif isinstance(err, dict):
+            msg = err.get("message") or err.get("detail") or err.get("code")
+            if isinstance(msg, str) and msg.strip():
+                errors.append(msg.strip())
+        ev_type = str(obj.get("type") or "").lower()
+        if obj.get("is_error") is True or ev_type in ("error", "turn.failed", "run.failed"):
+            for k in ("message", "result", "detail", "response", "text"):
+                val = obj.get(k)
+                if isinstance(val, str) and val.strip():
+                    errors.append(val.strip())
+
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            _collect(parsed)
+            return "\n".join(errors)
+    except json.JSONDecodeError:
+        pass
+
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            _collect(obj)
+    return "\n".join(errors)
+
+
 def classify_cli_failure(
     *,
     returncode: int,
@@ -320,7 +383,13 @@ def classify_cli_failure(
     idle_timed_out: bool = False,
     aborted: bool = False,
 ) -> tuple[CLIFailureKind, int, str]:
-    """Classify a CLI invocation failure and determine recommended cooldown seconds."""
+    """Classify a CLI invocation failure and determine recommended cooldown seconds.
+
+    IMPORTANT: When `returncode == 0`, NEVER regex-scan raw `stdout` because coding transcripts
+    frequently quote repository source files containing literals like `"401"`, `"429"`,
+    `"unauthorized"`, or `"codex login"`. Only inspect filtered `stderr` and explicit
+    JSON error envelopes (`is_error: true`, `error`, `turn.failed`) on clean exit 0.
+    """
     if aborted:
         return "aborted", 0, "Operator aborted the run."
     if idle_timed_out:
@@ -328,33 +397,75 @@ def classify_cli_failure(
     if timed_out:
         return "timeout", 300, "CLI exceeded hard execution timeout."
 
-    combined = f"{stderr}\n{stdout}".strip()
+    clean_stderr = _filter_non_fatal_stderr(stderr)
+    structured_errors = _extract_structured_cli_errors(stdout)
+
+    if returncode == 0:
+        # On clean exit 0, inspect ONLY explicit stderr errors and structured JSON error events.
+        surface = f"{clean_stderr}\n{structured_errors}".strip()
+        if not surface:
+            return "none", 0, ""
+        lower = surface.lower()
+        for pat in _RATE_LIMIT_PATTERNS:
+            if re.search(pat, lower):
+                cd = parse_cooldown_seconds(surface, default_sec=1800)
+                excerpt = _first_meaningful_line(surface) or "CLI usage/rate limit reached"
+                return "rate_limit", cd, excerpt[:240]
+        for pat in _AUTH_ERROR_PATTERNS:
+            if re.search(pat, lower):
+                excerpt = _first_meaningful_line(surface) or "CLI authentication required"
+                return "auth_error", 600, excerpt[:240]
+        return "none", 0, ""
+
+    # Non-zero exit: check filtered stderr + structured JSON errors + bounded tail of stdout
+    stdout_tail = stdout[-2500:] if stdout else ""
+    combined = f"{clean_stderr}\n{structured_errors}\n{stdout_tail}".strip()
     lower = combined.lower()
 
     for pat in _RATE_LIMIT_PATTERNS:
         if re.search(pat, lower):
             cd = parse_cooldown_seconds(combined, default_sec=1800)
-            excerpt = _first_meaningful_line(stderr) or _first_meaningful_line(stdout) or "CLI usage/rate limit reached"
+            excerpt = (
+                _first_meaningful_line(clean_stderr)
+                or _first_meaningful_line(structured_errors)
+                or _first_meaningful_line(stdout_tail)
+                or "CLI usage/rate limit reached"
+            )
             return "rate_limit", cd, excerpt[:240]
 
     for pat in _AUTH_ERROR_PATTERNS:
         if re.search(pat, lower):
-            excerpt = _first_meaningful_line(stderr) or _first_meaningful_line(stdout) or "CLI authentication required"
+            excerpt = (
+                _first_meaningful_line(clean_stderr)
+                or _first_meaningful_line(structured_errors)
+                or _first_meaningful_line(stdout_tail)
+                or "CLI authentication required"
+            )
             return "auth_error", 600, excerpt[:240]
 
-    if returncode != 0:
-        excerpt = _first_meaningful_line(stderr) or _first_meaningful_line(stdout) or f"CLI exited with code {returncode}"
-        return "execution_error", 120, excerpt[:240]
-
-    return "none", 0, ""
+    excerpt = (
+        _first_meaningful_line(clean_stderr)
+        or _first_meaningful_line(structured_errors)
+        or _first_meaningful_line(stderr)
+        or _first_meaningful_line(stdout_tail)
+        or f"CLI exited with code {returncode}"
+    )
+    return "execution_error", 120, excerpt[:240]
 
 
 def _first_meaningful_line(text: str) -> str:
+    fallback = ""
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped and not stripped.startswith("WARNING: proceeding, even though"):
-            return stripped
-    return ""
+        if not stripped:
+            continue
+        if not fallback:
+            fallback = stripped
+        low = stripped.lower()
+        if any(prefix in low for prefix in _NON_FATAL_STDERR_PREFIXES):
+            continue
+        return stripped
+    return fallback
 
 
 def parse_cli_output(seat_id: str, stdout: str) -> tuple[str, int, int, int]:
@@ -408,10 +519,50 @@ def parse_cli_output(seat_id: str, stdout: str) -> tuple[str, int, int, int]:
             if isinstance(item.get("content"), str):
                 summaries.append(item["content"].strip())
 
-        for key in ("result", "response", "text", "message", "summary"):
+        for key in (
+            "result",
+            "response",
+            "text",
+            "message",
+            "summary",
+            "output",
+            "final_response",
+            "assistant_message",
+            "content",
+        ):
             val = obj.get(key)
             if isinstance(val, str) and val.strip():
                 summaries.append(val.strip())
+            elif isinstance(val, dict):
+                for sub_key in ("text", "content", "summary", "message"):
+                    sv = val.get(sub_key)
+                    if isinstance(sv, str) and sv.strip():
+                        summaries.append(sv.strip())
+            elif isinstance(val, list):
+                part_texts = [
+                    p.get("text", "").strip()
+                    for p in val
+                    if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text", "").strip()
+                ]
+                if part_texts:
+                    summaries.append("\n".join(part_texts))
+
+        # Gemini / Antigravity candidates[0].content.parts[].text envelope
+        candidates = obj.get("candidates")
+        if isinstance(candidates, list) and candidates:
+            first = candidates[0]
+            if isinstance(first, dict):
+                content = first.get("content")
+                if isinstance(content, dict) and isinstance(content.get("parts"), list):
+                    part_texts = [
+                        p.get("text", "").strip()
+                        for p in content["parts"]
+                        if isinstance(p, dict)
+                        and isinstance(p.get("text"), str)
+                        and p.get("text", "").strip()
+                    ]
+                    if part_texts:
+                        summaries.append("\n".join(part_texts))
 
     # First try parsing full stdout as a single JSON object (claude / agy --output-format json)
     try:
@@ -918,6 +1069,28 @@ class CLISubscriptionManager:
             self._rr_cursor += 1
             return ready[start:] + ready[:start]
 
+    def mark_empty_diff_failure(
+        self,
+        *,
+        seat_id: str,
+        node_id: str,
+        duration_ms: int,
+        detail: str,
+        cooldown_sec: int = 120,
+    ) -> str:
+        """Apply short protective cooldown when a VIP CLI exits 0 without modifying any permitted src/ files."""
+        reason = detail.strip() or "CLI exited 0 without producing any permitted file edits under src/."
+        cd_until = self.mark_cooldown(seat_id, duration_sec=cooldown_sec, reason=reason)
+        self.record_usage(
+            seat_id=seat_id,
+            node_id=node_id,
+            success=False,
+            duration_ms=duration_ms,
+            error_kind="empty_diff",
+            error_summary=reason,
+        )
+        return cd_until
+
     def build_coding_prompt(
         self,
         *,
@@ -933,6 +1106,7 @@ class CLISubscriptionManager:
         git_diff: str = "",
         failure_feedback: str = "",
         amendment_notes: str = "",
+        global_rules_prompt: str = "",
     ) -> str:
         """Assemble a tightly scoped, non-interactive coding prompt for VIP CLI workers."""
         parts = [
@@ -944,9 +1118,12 @@ class CLISubscriptionManager:
             "STRICT WORKSPACE RULES:",
             f"1. You MAY ONLY create or modify files under `src/` or these target files: {target_files}.",
             f"2. DO NOT modify any test files ({test_files} or `tests/`). Any edits outside target files will be automatically reverted by the Harness audit.",
-            "3. Make clean, well-typed, minimal production code edits directly in the current working directory.",
-            "4. Do NOT ask interactive questions; complete the edits and exit cleanly with a brief summary.",
+            "3. Make clean, well-typed, minimal production code edits directly on disk in the current working directory.",
+            "4. Do NOT ask interactive questions; apply the actual file edits before exiting with a brief summary.",
+            "5. Returning only a text plan without writing changes to disk will be treated as a failed empty-diff turn.",
         ]
+        if global_rules_prompt.strip():
+            parts.append(f"\n{global_rules_prompt.strip()}")
         if acceptance_criteria:
             parts.append("\nAcceptance Criteria:\n" + "\n".join(f"- {c}" for c in acceptance_criteria))
         if amendment_notes:
@@ -956,7 +1133,7 @@ class CLISubscriptionManager:
         if git_diff:
             parts.append(f"\nCurrent src/ Diff:\n{git_diff[:4000]}")
         if context_text:
-            parts.append(f"\nRelevant Context Slices:\n{context_text[:10000]}")
+            parts.append(f"\nRelevant Context Slices:\n{context_text[:9000]}")
         return "\n".join(parts)
 
     def execute_coding_turn(
@@ -1093,4 +1270,6 @@ class CLISubscriptionManager:
             input_tokens=in_tok,
             output_tokens=out_tok,
             cache_tokens=cache_tok,
+            stdout_excerpt=raw.stdout[-600:],
+            stderr_excerpt=raw.stderr[-600:],
         )

@@ -77,6 +77,7 @@ class PipelineConfig(BaseModel):
     shell_timeout_sec: float = Field(default=60.0, gt=0.0)
     read_only_audit: bool = False
     scoped_node_tests: bool = False
+    global_rules_prompt: str = ""
     gate: IntegrationGateConfig = Field(default_factory=IntegrationGateConfig)
 
     @classmethod
@@ -249,6 +250,7 @@ class SerialPipeline:
             router=self.router,
             executor=admin_exec,
             max_steps=self.config.architect_max_steps,
+            global_rules_prompt=self.config.global_rules_prompt,
         )
         res = architect.audit(
             goal=state.goal,
@@ -499,12 +501,12 @@ class SerialPipeline:
             else:
                 event_bus.emit(
                     "PIPELINE_STARTED",
-                    summary=f"Started pipeline run '{state.run_id}': {state.goal[:140]}",
+                    summary=f"启动多 Agent 流水线「{state.run_id}」：{state.goal[:140]}",
                     data={"baseline_commit_sha": baseline_sha},
                 )
                 event_bus.emit(
                     "CHECKPOINT_SAVED",
-                    summary=f"Baseline Git checkpoint bound: {baseline_sha[:10]}",
+                    summary=f"已绑定本地 Git 基线检查点：{baseline_sha[:10]}",
                     data={"git_commit_sha": baseline_sha, "label": "baseline"},
                 )
 
@@ -705,12 +707,13 @@ class SerialPipeline:
             event_bus.emit(
                 "ARCHITECT_STARTED",
                 role="architect",
-                summary=f"Architect planning attempt {attempt}/{max_attempts} (replan={state.replan_count}).",
+                summary=f"方案决策官开始第 {attempt}/{max_attempts} 次规划（重规划次数={state.replan_count}）。",
             )
             architect = ArchitectAgent(
                 router=self.router,
                 executor=admin_exec,
                 max_steps=self.config.architect_max_steps,
+                global_rules_prompt=self.config.global_rules_prompt,
             )
             res = architect.plan(
                 goal=state.goal,
@@ -767,7 +770,7 @@ class SerialPipeline:
             event_bus.emit(
                 "ARCHITECT_PLAN_CREATED",
                 role="architect",
-                summary=f"Architect proposed {len(plan.nodes)} node(s): {plan.summary[:120]}",
+                summary=f"方案决策官提出 {len(plan.nodes)} 个任务节点：{plan.summary[:120]}",
                 data={
                     "node_ids": [n.id for n in plan.nodes],
                     "summary": plan.summary,
@@ -846,7 +849,7 @@ class SerialPipeline:
             "CODER_STARTED",
             node_id=node.id,
             role="coder",
-            summary=f"Coder round {round_num} started on {node.target_files}.",
+            summary=f"核心开发第 {round_num} 轮开始编码：{node.target_files}",
             data={
                 "worker_id": coder_worker_id or "station_coder",
                 "model_alias": coder_model_override,
@@ -857,6 +860,7 @@ class SerialPipeline:
             router=self.router,
             executor=coder_executor,
             max_steps=self.config.coder_max_steps,
+            global_rules_prompt=self.config.global_rules_prompt,
             model_override=coder_model_override,
         )
         return coder.implement(
@@ -918,6 +922,7 @@ class SerialPipeline:
             git_diff=current_src_diff,
             failure_feedback=failure_feedback,
             amendment_notes=amendment_notes,
+            global_rules_prompt=self.config.global_rules_prompt,
         )
 
         def _check_aborted() -> bool:
@@ -949,7 +954,7 @@ class SerialPipeline:
                 "CODER_STARTED",
                 node_id=node.id,
                 role="coder",
-                summary=f"VIP CLI [{seat_title}] round {round_num} started on {node.target_files}.",
+                summary=f"会员 CLI [{seat_title}] 第 {round_num} 轮开始编码：{node.target_files}",
                 data={
                     "worker_id": seat_id,
                     "model_alias": seat_title,
@@ -965,7 +970,39 @@ class SerialPipeline:
                 abort_check=_check_aborted,
             )
             if outcome.ok:
-                return outcome, None
+                # Guard against silent no-op CLI turns (e.g. CLI exits 0 after printing text without editing src/).
+                # Check ONLY permitted paths here so Layer-4 audit still detects & reports forbidden test edits.
+                diff_paths = list(node.target_files) if node.target_files else ["src"]
+                turn_diff = coder_executor.git_diff(
+                    base_ref=turn_base_sha,
+                    paths=diff_paths,
+                    include_untracked=True,
+                )
+                if not turn_diff.ok or turn_diff.metadata.get("has_diff"):
+                    return outcome, None
+                raw_hint = (
+                    outcome.summary or outcome.stdout_excerpt or outcome.stderr_excerpt
+                ).strip()
+                empty_reason = (
+                    f"{seat_title} 返回成功但未对允许目录 {diff_paths} 产生任何代码改动"
+                    + (f"（摘要: {raw_hint[:140]}）" if raw_hint else "")
+                )
+                cd_until = self.cli_worker_manager.mark_empty_diff_failure(
+                    seat_id=seat_id,
+                    node_id=node.id,
+                    duration_ms=outcome.duration_ms,
+                    detail=empty_reason,
+                    cooldown_sec=120,
+                )
+                outcome = outcome.model_copy(
+                    update={
+                        "ok": False,
+                        "failure_kind": "empty_diff",
+                        "error": empty_reason,
+                        "cooldown_applied_sec": 120,
+                        "cooldown_until": cd_until,
+                    }
+                )
 
             # Layer 3: Atomically discard any partial dirty edits made by failed CLI
             coder_executor.git_rollback(turn_base_sha)
@@ -1064,7 +1101,7 @@ class SerialPipeline:
         event_bus.emit(
             "NODE_STARTED",
             node_id=node.id,
-            summary=f"Started node '{node.id}': {node.title}",
+            summary=f"开始执行任务节点「{node.id}」：{node.title}",
             data={
                 "target_files": node.target_files,
                 "test_files": node.test_files,
@@ -1374,7 +1411,7 @@ class SerialPipeline:
                 "CODER_FINISHED",
                 node_id=node.id,
                 role="coder",
-                summary=f"Coder round {round_num} finished ({finished_status}): {node.last_coder_summary[:120]}",
+                summary=f"核心开发第 {round_num} 轮完成（{finished_status}）：{node.last_coder_summary[:120]}",
                 tokens=finished_tokens,
                 data={
                     "status": finished_status,
@@ -1385,7 +1422,9 @@ class SerialPipeline:
                     "cli_mode": cli_outcome is not None,
                     "output_summary": node.last_coder_summary,
                     "modified_files": (
-                        list(coder_report.modified_files) if coder_report is not None else []
+                        list(coder_report.modified_files)
+                        if coder_report is not None
+                        else list(coder_audit.metadata.get("changed") or [])
                     ),
                     "reasoning_preview": (
                         "\n\n".join(coder_res.reasoning_trace[-3:])[:2000]
@@ -1530,7 +1569,7 @@ class SerialPipeline:
                 "TESTER_STARTED",
                 node_id=node.id,
                 role="tester",
-                summary=f"Tester round {round_num} started (locked_tests={effective_locked_tests}).",
+                summary=f"质量测试第 {round_num} 轮开始校验（锁定测试={effective_locked_tests}）。",
                 data={
                     "worker_id": tester_worker_id or "station_tester",
                     "model_alias": tester_model_override,
@@ -1540,6 +1579,7 @@ class SerialPipeline:
                 router=self.router,
                 executor=tester_executor,
                 max_steps=self.config.tester_max_steps,
+                global_rules_prompt=self.config.global_rules_prompt,
                 model_override=tester_model_override,
             )
             tester_res = tester.verify(
@@ -1624,8 +1664,8 @@ class SerialPipeline:
                 node_id=node.id,
                 role="tester",
                 summary=(
-                    f"Tester round {round_num} finished "
-                    f"(reported_passed={tester_report.passed if tester_report else False}): "
+                    f"质量测试第 {round_num} 轮完成"
+                    f"（{'通过' if (tester_report and tester_report.passed) else '未通过'}）："
                     f"{node.last_tester_summary[:120]}"
                 ),
                 data={
@@ -1657,8 +1697,8 @@ class SerialPipeline:
                     "INTEGRATION_GATE_PASSED",
                     node_id=node.id,
                     summary=(
-                        f"Integration gate passed ({len(gate_report.checks)} checks, "
-                        f"passed_tests={gate_report.passed_test_count})."
+                        f"确定性集成门禁通过（{len(gate_report.checks)} 项检查，"
+                        f"通过测试 {gate_report.passed_test_count} 个）。"
                     ),
                     data={"checks": [c.name for c in gate_report.checks]},
                 )
@@ -1666,7 +1706,7 @@ class SerialPipeline:
                 event_bus.emit(
                     "INTEGRATION_GATE_FAILED",
                     node_id=node.id,
-                    summary=f"Integration gate failed on node '{node.id}'.",
+                    summary=f"节点「{node.id}」确定性集成门禁未通过。",
                     data={
                         "failed_checks": [c.name for c in gate_report.checks if not c.passed],
                         "failed_test_count": gate_report.failed_test_count,
@@ -1717,13 +1757,13 @@ class SerialPipeline:
                 event_bus.emit(
                     "CHECKPOINT_SAVED",
                     node_id=node.id,
-                    summary=f"Verified node checkpoint committed: {ckpt_sha[:10]}",
+                    summary=f"已提交节点验证检查点：{ckpt_sha[:10]}",
                     data={"git_commit_sha": ckpt_sha, "label": f"node:{node.id}"},
                 )
                 event_bus.emit(
                     "NODE_COMPLETED",
                     node_id=node.id,
-                    summary=f"Node '{node.id}' passed verification in {round_num} round(s).",
+                    summary=f"任务节点「{node.id}」在第 {round_num} 轮通过全部验证。",
                     data={"commit_sha": ckpt_sha, "rounds": round_num},
                 )
                 return None, None

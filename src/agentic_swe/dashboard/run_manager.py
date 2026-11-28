@@ -27,6 +27,7 @@ from agentic_swe.core.billing import BillingService
 from agentic_swe.core.cli_workers import CLISubscriptionManager
 from agentic_swe.core.cost_tracker import BudgetWarningContext, CostTracker
 from agentic_swe.core.event_bus import EventBus, PipelineEvent
+from agentic_swe.core.global_settings import GlobalSettingsStore
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import ApprovalDecision, ProjectState
 from agentic_swe.core.steering import BudgetDecision, SteeringController
@@ -223,6 +224,7 @@ class CockpitRuntime:
         folder_picker_fn: Callable[[str | None], str | None] | None = None,
         budget_dialog_fn: Callable[..., tuple[bool, float] | None] | None = None,
         cli_workers: CLISubscriptionManager | None = None,
+        global_settings: GlobalSettingsStore | None = None,
     ) -> None:
         self.app_config = app_config
         self.billing_service = billing_service
@@ -258,6 +260,9 @@ class CockpitRuntime:
         self._recent_workspaces_file = app_config.paths.workspace_root / "recent_workspaces.json"
         self.cli_workers = cli_workers or CLISubscriptionManager(
             storage_path=app_config.paths.workspace_root / "cli_subscription_usage.json"
+        )
+        self.global_settings = global_settings or GlobalSettingsStore(
+            storage_path=app_config.paths.workspace_root / "global_settings.json"
         )
 
     # === Workspace Folder Picker & Browser ===
@@ -424,7 +429,7 @@ class CockpitRuntime:
                     "tier": "support",
                     "visibility": "cubicle",
                     "title": "GPT 异构护航",
-                    "subtitle": "GPT Fallback · 跨模型复核（用时弹出隔间）",
+                    "subtitle": "跨模型异构复核与降级护航（用时弹出隔间）",
                     "model_alias": gpt_cfg.alias,
                     "model_id": gpt_cfg.model_id,
                     "provider": gpt_cfg.provider,
@@ -1277,6 +1282,7 @@ class CockpitRuntime:
             max_parallel_workers=min(8, max(2, coder_pool_len)),
             enable_librarian=enable_librarian,
             read_only_audit=read_only_audit,
+            global_rules_prompt=self.global_settings.build_prompt_addendum(),
             shell_timeout_sec=self.app_config.safety.shell_timeout_sec,
             gate=IntegrationGateConfig(timeout_sec=gate_timeout),
             role_worker_pools=worker_pools,
@@ -1381,6 +1387,7 @@ class CockpitRuntime:
             "steering": self.steering.status_snapshot(),
             "state": state_dict,
             "agent_traces": traces_copy,
+            "global_settings": self.get_global_settings(),
             "live_budget": {
                 "default_budget_usd": default_budget,
                 "active": tracker is not None,
@@ -1586,6 +1593,31 @@ class CockpitRuntime:
 
     def get_cli_workers_status(self) -> dict[str, Any]:
         return self.cli_workers.build_status_snapshot()
+
+    def get_global_settings(self) -> dict[str, Any]:
+        return self.global_settings.snapshot()
+
+    def update_global_settings(
+        self,
+        *,
+        ui_language: str | None = None,
+        enforce_chinese_ui_descriptions: bool | None = None,
+        allow_english_llm_reasoning: bool | None = None,
+        allow_english_error_messages: bool | None = None,
+        custom_global_instructions: str | None = None,
+    ) -> dict[str, Any]:
+        self.global_settings.update(
+            ui_language=ui_language,
+            enforce_chinese_ui_descriptions=enforce_chinese_ui_descriptions,
+            allow_english_llm_reasoning=allow_english_llm_reasoning,
+            allow_english_error_messages=allow_english_error_messages,
+            custom_global_instructions=custom_global_instructions,
+        )
+        return {"ok": True, "settings": self.global_settings.snapshot()}
+
+    def reset_global_settings(self) -> dict[str, Any]:
+        self.global_settings.reset()
+        return {"ok": True, "settings": self.global_settings.snapshot()}
 
     def set_cli_routing_mode(self, routing_mode: str) -> dict[str, Any]:
         snap = self.cli_workers.set_routing_mode(routing_mode)

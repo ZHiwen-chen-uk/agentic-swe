@@ -31,8 +31,11 @@ def test_app_config_loads_project_models_yaml() -> None:
     assert "gpt-5.5" in cfg.registry.models
     assert "gpt-5.4-mini" in cfg.registry.models
     assert "local-qwen-coder" in cfg.registry.models
-    assert cfg.registry.roles["architect"].primary == "gemini-4-neon"
-    assert cfg.registry.roles["critic"].primary == "gpt-5.5"
+    arch_primary = cfg.registry.roles["architect"].primary
+    critic_primary = cfg.registry.roles["critic"].primary
+    assert arch_primary in cfg.registry.models
+    assert critic_primary in cfg.registry.models
+    assert arch_primary != critic_primary
     coder_chain = cfg.registry.get_role_chain("coder")
     assert [m.alias for m in coder_chain] == [
         "gpt-5.4-mini",

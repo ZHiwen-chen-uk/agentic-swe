@@ -193,6 +193,7 @@ class ParallelDAGPipeline(SerialPipeline):
             router=self.router,
             executor=admin_exec,
             max_steps=self.config.architect_max_steps,
+            global_rules_prompt=self.config.global_rules_prompt,
         )
         a_res = architect.audit(
             goal=state.goal,
@@ -269,6 +270,7 @@ class ParallelDAGPipeline(SerialPipeline):
             router=self.router,
             executor=critic_exec,
             max_steps=self.p3_config.critic_max_steps,
+            global_rules_prompt=self.config.global_rules_prompt,
         )
         c_res = critic.review_audit(
             goal=state.goal,
@@ -426,7 +428,7 @@ class ParallelDAGPipeline(SerialPipeline):
             event_bus.emit(
                 "CRITIC_REVIEW_STARTED",
                 role="critic",
-                summary=f"Critic red-team review round {debate_round}/{max_debate} started.",
+                summary=f"红队反方开始第 {debate_round}/{max_debate} 轮源码查证与评审。",
             )
             critic_exec = LocalExecutor(
                 self.workspace_root,
@@ -437,6 +439,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 router=self.router,
                 executor=critic_exec,
                 max_steps=self.p3_config.critic_max_steps,
+                global_rules_prompt=self.config.global_rules_prompt,
             )
             c_res = critic.review_plan(
                 goal=state.goal,
@@ -508,7 +511,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 "CRITIC_REVIEW_FINISHED",
                 role="critic",
                 summary=(
-                    f"Critic round {debate_round}: approved={effectively_approved} "
+                    f"红队反方第 {debate_round} 轮评审：{'批准放行' if effectively_approved else '发现阻塞项驳回'} "
                     f"(Blocker={len(blockers)}, Major={len(majors)}, Minor={len(minors)})"
                 ),
                 data={
@@ -631,12 +634,13 @@ class ParallelDAGPipeline(SerialPipeline):
             event_bus.emit(
                 "ARCHITECT_STARTED",
                 role="architect",
-                summary=f"Architect planning attempt {attempt}/{max_attempts} (replan={state.replan_count}).",
+                summary=f"方案决策官开始第 {attempt}/{max_attempts} 次规划（重规划次数={state.replan_count}）。",
             )
             architect = ArchitectAgent(
                 router=self.router,
                 executor=admin_exec,
                 max_steps=self.config.architect_max_steps,
+                global_rules_prompt=self.config.global_rules_prompt,
             )
             res = architect.plan(
                 goal=state.goal,
@@ -696,7 +700,7 @@ class ParallelDAGPipeline(SerialPipeline):
             event_bus.emit(
                 "ARCHITECT_PLAN_CREATED",
                 role="architect",
-                summary=f"Architect proposed {len(plan.nodes)} node(s): {plan.summary[:120]}",
+                summary=f"方案决策官提出 {len(plan.nodes)} 个任务节点：{plan.summary[:120]}",
                 data={
                     "node_ids": [n.id for n in plan.nodes],
                     "summary": plan.summary,
@@ -716,7 +720,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 event_bus.emit(
                     "DAG_VALIDATED",
                     role="architect",
-                    summary=f"DAG validated cleanly: order={dag_res.execution_order}",
+                    summary=f"DAG 依赖校验通过：执行顺序={dag_res.execution_order}",
                     data={"execution_order": dag_res.execution_order},
                 )
                 return plan, dag_res.execution_order, None
@@ -772,6 +776,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 router=self.router,
                 executor=critic_exec,
                 max_steps=self.p3_config.critic_max_steps,
+                global_rules_prompt=self.config.global_rules_prompt,
             )
             res = critic.arbitrate_amendment(
                 request=request,
@@ -829,12 +834,12 @@ class ParallelDAGPipeline(SerialPipeline):
             else:
                 event_bus.emit(
                     "PIPELINE_STARTED",
-                    summary=f"Started Phase 3 pipeline '{state.run_id}': {state.goal[:140]}",
+                    summary=f"启动多 Agent 并行协作流水线「{state.run_id}」：{state.goal[:140]}",
                     data={"baseline_commit_sha": baseline_sha},
                 )
                 event_bus.emit(
                     "CHECKPOINT_SAVED",
-                    summary=f"Baseline Git checkpoint bound: {baseline_sha[:10]}",
+                    summary=f"已绑定本地 Git 基线检查点：{baseline_sha[:10]}",
                     data={"git_commit_sha": baseline_sha, "label": "baseline"},
                 )
             state.save(state_path)
@@ -1003,8 +1008,8 @@ class ParallelDAGPipeline(SerialPipeline):
                 event_bus.emit(
                     "PIPELINE_COMPLETED",
                     summary=(
-                        f"All {len(state.completed_node_ids())} DAG nodes completed cleanly "
-                        f"(HEAD={state.last_good_commit_sha})."
+                        f"全部 {len(state.completed_node_ids())} 个 DAG 任务节点已通过验收并落盘检查点"
+                        f"（HEAD={state.last_good_commit_sha}）。"
                     ),
                     data={
                         "completed_nodes": state.completed_node_ids(),
@@ -1332,6 +1337,7 @@ class ParallelDAGPipeline(SerialPipeline):
             rag_jsonl_path=self.rag_jsonl_path,
             workspace_root=self.workspace_root,
             max_steps=self.p3_config.librarian_max_steps,
+            global_rules_prompt=self.config.global_rules_prompt,
         )
         fut = librarian.distill_async(
             run_id=state.run_id,

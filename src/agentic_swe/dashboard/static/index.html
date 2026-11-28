@@ -1087,6 +1087,41 @@
     .dir-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 9px; background: #0b101b; padding: 6px; margin-top: 8px; }
     .dir-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: none; background: transparent; color: var(--text); border-radius: 6px; cursor: pointer; text-align: left; font-size: 12px; }
     .dir-item:hover { background: var(--surface-2); }
+
+    /* Global Settings Modal */
+    .gs-modal { max-width: 560px; max-height: 88vh; overflow-y: auto; }
+    .gs-check-card {
+      display: flex; align-items: flex-start; gap: 10px;
+      padding: 10px 12px; border-radius: 10px;
+      border: 1px solid var(--border); background: #0c1220;
+      margin-bottom: 8px; cursor: pointer; transition: border-color 0.15s, background 0.15s;
+    }
+    .gs-check-card:hover { border-color: var(--border-strong); background: #10192b; }
+    .gs-check-card input[type="checkbox"] { width: auto; margin-top: 2px; accent-color: var(--accent); cursor: pointer; }
+    .gs-check-title { font-size: 12.5px; font-weight: 700; color: var(--text); line-height: 1.35; }
+    .gs-check-desc { font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.45; }
+    .gs-chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .gs-chip {
+      font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--cyan);
+      cursor: pointer;
+    }
+    .gs-chip:hover { border-color: var(--cyan); background: rgba(56,189,248,0.12); }
+    .gs-textarea {
+      width: 100%; padding: 9px 11px; border-radius: 9px;
+      border: 1px solid var(--border); background: #0b101b; color: var(--text);
+      font-family: inherit; font-size: 12px; line-height: 1.55; resize: vertical;
+    }
+    .gs-textarea:focus { outline: none; border-color: var(--accent); }
+    .gs-preview-details {
+      margin-top: 10px; border: 1px solid var(--border); border-radius: 9px;
+      background: #090d16; padding: 8px 10px; font-size: 11px; color: var(--muted);
+    }
+    .gs-preview-details summary { cursor: pointer; font-weight: 600; color: #93c5fd; }
+    .gs-preview-pre {
+      margin: 8px 0 0; white-space: pre-wrap; word-break: break-word;
+      font-family: var(--mono); font-size: 11px; color: #cbd5e1; max-height: 140px; overflow-y: auto;
+    }
   </style>
 </head>
 <body>
@@ -1108,6 +1143,7 @@
         <button class="nav-btn active" data-view="codex">💬 协作工作台</button>
         <button class="nav-btn" data-view="billing">💳 计费中心 Billing</button>
         <button class="nav-btn" data-view="knowledge">🗺️ 知识库 RepoMap & Wiki</button>
+        <button class="nav-btn" type="button" id="openGlobalSettingsBtn">⚙ 全局配置</button>
       </nav>
 
       <div class="sidebar-section">
@@ -1722,10 +1758,80 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL 6: GLOBAL SETTINGS & WORKSTATION RULES ==================== -->
+  <div class="modal-backdrop" id="globalSettingsModal">
+    <div class="modal gs-modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+        <h3 style="margin:0;">⚙ 全局配置与工作站规则</h3>
+        <span class="pill healthy" id="gsSavedBadge">已持久化</span>
+      </div>
+      <p class="hint">
+        在此编写的规则会自动持久化到 <code class="mono">.agent_workspace/global_settings.json</code>，并在每次启动任务时自动注入所有 AI 工位（方案决策官、红队反方、核心开发、质量测试、记忆蒸馏与会员 CLI）。
+      </p>
+      <div class="modal-error" id="gsModalError"></div>
+
+      <form id="globalSettingsForm">
+        <label class="gs-check-card">
+          <input type="checkbox" id="gsEnforceZhUi" checked />
+          <div>
+            <div class="gs-check-title">工作站与界面描述强制使用简体中文</div>
+            <div class="gs-check-desc">所有方案摘要、DAG 任务节点标题/说明、红队评审意见、开发与测试汇报以及自检报告必须以中文输出到工作台界面。</div>
+          </div>
+        </label>
+
+        <label class="gs-check-card">
+          <input type="checkbox" id="gsAllowEnLlm" checked />
+          <div>
+            <div class="gs-check-title">允许 LLM 内部推理、工具调用与代码标识使用英文</div>
+            <div class="gs-check-desc">模型内部思考与代码工程指令仍可使用英文以保证最佳准确率，同时严格保留函数名、文件路径与 JSON 字段原样。</div>
+          </div>
+        </label>
+
+        <label class="gs-check-card">
+          <input type="checkbox" id="gsAllowEnErr" checked />
+          <div>
+            <div class="gs-check-title">允许报错信息、异常堆栈与测试日志保留英文</div>
+            <div class="gs-check-desc">原始异常类型、Python Traceback、编译器/Lint 报错及 Pytest 失败输出允许保持英文原文，不做强行翻译。</div>
+          </div>
+        </label>
+
+        <div class="form-row" style="margin-top:12px;">
+          <label for="gsCustomRules">自定义全局规则（自由编写，支持多行，长期跨会话生效）</label>
+          <div class="gs-chip-row" id="gsRuleChips">
+            <button type="button" class="gs-chip" data-rule="界面与工位摘要保持精炼中文：先给核心结论，再列关键改动要点。">＋ 精炼中文汇报</button>
+            <button type="button" class="gs-chip" data-rule="修改任何源码文件前必须先读取相关实现与测试，严禁臆测函数签名。">＋ 改前必读源码</button>
+            <button type="button" class="gs-chip" data-rule="坚持最小改动原则：只修改与当前目标直接相关的文件，不顺手重构无关模块。">＋ 最小改动原则</button>
+            <button type="button" class="gs-chip" data-rule="修复测试失败时必须修正 src/ 根因，禁止删除或弱化锁定契约测试断言。">＋ 严禁弱化测试</button>
+          </div>
+          <textarea
+            id="gsCustomRules"
+            class="gs-textarea"
+            rows="5"
+            placeholder="例如：&#10;- 所有架构分析结论必须附带具体文件路径与行号&#10;- 新增函数必须补充完整 Python 类型注解与 docstring&#10;- 优先复用现有工具模块，避免重复造轮子"
+          ></textarea>
+        </div>
+
+        <details class="gs-preview-details">
+          <summary>查看当前注入所有 LLM 工位的全局提示词预览（Layer 1 稳定前缀）</summary>
+          <pre class="gs-preview-pre" id="gsPromptPreview">加载中...</pre>
+        </details>
+
+        <div class="modal-footer">
+          <button type="button" class="warn" id="resetGlobalSettingsBtn">↺ 恢复默认</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="cancelGlobalSettingsBtn">取消</button>
+            <button type="submit" class="primary" id="saveGlobalSettingsBtn">💾 保存全局配置</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script>
     let currentBilling = null;
     let currentRoster = null;
     let currentCliWorkers = null;
+    let currentGlobalSettings = null;
     let currentStatus = null;
     let routingMode = "cli_first"; // "cli_first" | "api_first"
     let activeWorkspace = "";
@@ -1752,6 +1858,24 @@
       healthy: "余额充足", warning: "余额偏低", critical: "余额预警",
       uncalibrated: "未校准", free: "本地免费",
     };
+
+    const PIPELINE_STATUS_LABELS = {
+      idle: "空闲",
+      planning: "方案规划中",
+      running: "运行中",
+      replanning: "重新规划中",
+      waiting_for_approval: "待人工审批",
+      paused: "已暂停",
+      completed: "已完成",
+      escalated: "异常中断",
+      aborted: "已中止",
+      pending: "等待执行",
+      in_progress: "执行中",
+      failed: "失败",
+    };
+    function fmtPipelineStatus(st) {
+      return PIPELINE_STATUS_LABELS[st] || st || "空闲";
+    }
 
     function escapeHtml(s) {
       return String(s ?? "")
@@ -1863,7 +1987,8 @@
 
     // === Navigation Views ===
     function switchView(viewName) {
-      document.querySelectorAll(".nav-btn").forEach((b) => {
+      if (!viewName) return;
+      document.querySelectorAll(".nav-btn[data-view]").forEach((b) => {
         b.classList.toggle("active", b.dataset.view === viewName);
       });
       document.querySelectorAll(".main-pane").forEach((p) => {
@@ -1872,7 +1997,7 @@
       if (viewName === "billing") fetchBilling();
       if (viewName === "knowledge") fetchKnowledge();
     }
-    document.querySelectorAll(".nav-btn").forEach((btn) => {
+    document.querySelectorAll(".nav-btn[data-view]").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
 
@@ -5200,7 +5325,10 @@
       const statusText = st ? st.status : (data.running ? "running" : "idle");
       const pill = document.getElementById("runStatePill");
       pill.className = "pill " + statusText;
-      pill.textContent = data.active_run_id ? `${statusText}` : "空闲";
+      pill.textContent = data.active_run_id ? fmtPipelineStatus(statusText) : "空闲";
+      if (data.global_settings && typeof data.global_settings === "object") {
+        currentGlobalSettings = data.global_settings;
+      }
 
       const ckptPill = document.getElementById("ckptPill");
       if (st && st.last_good_commit_sha) {
@@ -5366,7 +5494,7 @@
         document.getElementById("welcomeHero").style.display = "none";
         const debateHtml = (st.debate_history || []).map((d) => `
           <div style="font-size:11px;padding:5px 8px;border-radius:7px;background:#0c1220;border:1px solid var(--border);margin-bottom:7px;">
-            <strong>Critic Round ${d.round_num}</strong>: ${d.approved ? "✅ 放行" : "⛔ Blocker"} · ${escapeHtml(d.summary)}
+            <strong>红队评审 第 ${d.round_num} 轮</strong>: ${d.approved ? "✅ 放行" : "⛔ 阻塞驳回"} · ${escapeHtml(d.summary)}
           </div>
         `).join("");
         const nodesHtml = st.execution_order.map((nid) => {
@@ -5378,10 +5506,10 @@
                 <div><strong class="mono" style="font-size:12px;">${escapeHtml(n.id)}</strong> · ${escapeHtml(n.title)}</div>
                 <div style="font-size:11px;color:var(--muted);margin-top:2px;">
                   <code class="mono">${escapeHtml((n.target_files || []).join(", "))}</code> · 轮次 ${n.fix_rounds || 0}
-                  ${n.commit_sha ? ` · SHA <code class="mono">${escapeHtml(n.commit_sha.slice(0, 8))}</code>` : ""}
+                  ${n.commit_sha ? ` · 检查点 <code class="mono">${escapeHtml(n.commit_sha.slice(0, 8))}</code>` : ""}
                 </div>
               </div>
-              <span class="pill ${escapeHtml(n.status)}">${escapeHtml(n.status)}</span>
+              <span class="pill ${escapeHtml(n.status)}">${escapeHtml(fmtPipelineStatus(n.status))}</span>
             </div>
           `;
         }).join("");
@@ -5389,7 +5517,7 @@
           <div class="dag-card">
             <div class="dag-card-head">
               <strong>🧭 执行计划 DAG · ${escapeHtml(st.plan_summary || st.run_id)}</strong>
-              <span class="pill ${escapeHtml(st.status)}">${escapeHtml(st.status)}</span>
+              <span class="pill ${escapeHtml(st.status)}">${escapeHtml(fmtPipelineStatus(st.status))}</span>
             </div>
             ${debateHtml}
             ${nodesHtml}
@@ -5624,9 +5752,117 @@
     }
     document.getElementById("refreshKnowledgeBtn").addEventListener("click", fetchKnowledge);
 
+    // === Global Settings Modal (全局配置与工作站语言规则) ===
+    function syncGlobalSettingsForm(cfg) {
+      if (!cfg) return;
+      currentGlobalSettings = cfg;
+      document.getElementById("gsEnforceZhUi").checked = cfg.enforce_chinese_ui_descriptions !== false;
+      document.getElementById("gsAllowEnLlm").checked = cfg.allow_english_llm_reasoning !== false;
+      document.getElementById("gsAllowEnErr").checked = cfg.allow_english_error_messages !== false;
+      document.getElementById("gsCustomRules").value = cfg.custom_global_instructions || "";
+      document.getElementById("gsPromptPreview").textContent =
+        (cfg.prompt_addendum || "").trim() || "（当前未启用任何全局附加规则）";
+      const badge = document.getElementById("gsSavedBadge");
+      if (badge) {
+        badge.textContent = cfg.updated_at ? `已保存 · ${fmtTime(cfg.updated_at).slice(11)}` : "默认规则生效";
+      }
+    }
+
+    async function fetchGlobalSettings() {
+      try {
+        const resp = await fetch("/api/settings/global", { cache: "no-store" });
+        if (resp.ok) {
+          const data = await resp.json();
+          syncGlobalSettingsForm(data);
+        }
+      } catch (err) {
+        console.error("Failed to fetch global settings:", err);
+      }
+    }
+
+    async function openGlobalSettingsModal() {
+      document.getElementById("gsModalError").textContent = "";
+      await fetchGlobalSettings();
+      document.getElementById("globalSettingsModal").classList.add("open");
+    }
+
+    document.getElementById("openGlobalSettingsBtn")?.addEventListener("click", openGlobalSettingsModal);
+    document.getElementById("cancelGlobalSettingsBtn")?.addEventListener("click", () => {
+      document.getElementById("globalSettingsModal").classList.remove("open");
+    });
+    document.getElementById("globalSettingsModal")?.addEventListener("click", (e) => {
+      if (e.target.id === "globalSettingsModal") {
+        document.getElementById("globalSettingsModal").classList.remove("open");
+      }
+    });
+    document.querySelectorAll("#gsRuleChips .gs-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const rule = chip.dataset.rule || "";
+        if (!rule) return;
+        const ta = document.getElementById("gsCustomRules");
+        const cur = ta.value.trim();
+        if (cur.includes(rule)) return;
+        ta.value = cur ? `${cur}\n- ${rule}` : `- ${rule}`;
+        ta.focus();
+      });
+    });
+
+    document.getElementById("globalSettingsForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("gsModalError");
+      errEl.textContent = "";
+      const payload = {
+        ui_language: "zh-CN",
+        enforce_chinese_ui_descriptions: document.getElementById("gsEnforceZhUi").checked,
+        allow_english_llm_reasoning: document.getElementById("gsAllowEnLlm").checked,
+        allow_english_error_messages: document.getElementById("gsAllowEnErr").checked,
+        custom_global_instructions: document.getElementById("gsCustomRules").value.trim(),
+      };
+      try {
+        const resp = await fetch("/api/settings/global", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          errEl.textContent = data.error || "保存全局配置失败";
+          return;
+        }
+        if (data.settings) syncGlobalSettingsForm(data.settings);
+        document.getElementById("globalSettingsModal").classList.remove("open");
+        document.getElementById("composerHintLine").textContent = "✅ 全局配置已保存并持久化，将在后续全部任务中自动生效";
+        const hudEl = document.getElementById("pixelHudSpeech");
+        if (hudEl) hudEl.textContent = "⚙ 全局配置已更新 · 工作站规则已生效";
+      } catch (err) {
+        errEl.textContent = "网络请求失败: " + String(err);
+      }
+    });
+
+    document.getElementById("resetGlobalSettingsBtn")?.addEventListener("click", async () => {
+      const errEl = document.getElementById("gsModalError");
+      errEl.textContent = "";
+      try {
+        const resp = await fetch("/api/settings/global", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reset: true }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          errEl.textContent = data.error || "恢复默认配置失败";
+          return;
+        }
+        if (data.settings) syncGlobalSettingsForm(data.settings);
+        document.getElementById("composerHintLine").textContent = "↺ 已恢复默认全局配置（界面中文描述 + 允许英文推理与英文报错）";
+      } catch (err) {
+        errEl.textContent = "恢复默认失败: " + String(err);
+      }
+    });
+
     // === Bootstrap ===
     (async () => {
-      await Promise.all([fetchCockpitStatus(), fetchBilling(), fetchRoster()]);
+      await Promise.all([fetchCockpitStatus(), fetchBilling(), fetchRoster(), fetchGlobalSettings()]);
       const evResp = await fetch("/api/events/recent?limit=50");
       if (evResp.ok) {
         const d = await evResp.json();

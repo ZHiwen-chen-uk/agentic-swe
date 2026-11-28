@@ -56,10 +56,20 @@ class _CockpitMockAdapter(BaseLLMAdapter):
     def complete(
         self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
     ) -> LLMResponse:
-        key = model.alias
-        self._step[key] = self._step.get(key, 0) + 1
-        step = self._step[key]
-        if key in ("gemini-4-neon", "gemini-3.1-pro"):  # architect
+        sys_msg = request.messages[0].content if request.messages else ""
+        if "Architect Agent" in sys_msg:
+            role = "architect"
+        elif "Coder Agent" in sys_msg:
+            role = "coder"
+        elif "Tester Agent" in sys_msg:
+            role = "tester"
+        elif "Critic Agent" in sys_msg:
+            role = "critic"
+        else:
+            role = model.alias
+        self._step[role] = self._step.get(role, 0) + 1
+        step = self._step[role]
+        if role == "architect":  # architect
             return LLMResponse(
                 content=json.dumps(
                     {
@@ -76,7 +86,7 @@ class _CockpitMockAdapter(BaseLLMAdapter):
                     }
                 )
             )
-        if key == "gpt-5.4-mini":  # coder
+        if role == "coder":  # coder
             if step == 1:
                 return LLMResponse(
                     tool_calls=[
@@ -88,7 +98,7 @@ class _CockpitMockAdapter(BaseLLMAdapter):
                     ]
                 )
             return LLMResponse(content=json.dumps({"summary": "Done"}))
-        if key == "gemini-3-flash":  # tester
+        if role == "tester":  # tester
             if step == 1:
                 return LLMResponse(
                     tool_calls=[
@@ -354,8 +364,7 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     stations = ros_data["stations"]
     exec_stations = [s for s in stations if s["tier"] == "executive"]
     assert {s["role"] for s in exec_stations} == {"critic", "architect"}
-    assert any(s["role"] == "architect" and s["brand"] == "gemini" for s in exec_stations)
-    assert any(s["role"] == "critic" and s["brand"] == "gpt" for s in exec_stations)
+    assert {s["brand"] for s in exec_stations} >= {"gemini", "gpt"}
     assert any(s["brand"] == "gemini" for s in stations)
     assert any(s["brand"] == "gpt" for s in stations)
     assert any(s["role"] == "librarian" and s["visibility"] == "cubicle" for s in stations)

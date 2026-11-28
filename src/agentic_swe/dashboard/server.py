@@ -164,6 +164,15 @@ class SetCLIRoutingModeRequest(BaseModel):
     routing_mode: Literal["cli_first", "api_first"]
 
 
+class UpdateGlobalSettingsRequest(BaseModel):
+    ui_language: str | None = Field(default=None, max_length=24)
+    enforce_chinese_ui_descriptions: bool | None = None
+    allow_english_llm_reasoning: bool | None = None
+    allow_english_error_messages: bool | None = None
+    custom_global_instructions: str | None = Field(default=None, max_length=8000)
+    reset: bool = False
+
+
 @dataclass(frozen=True)
 class DashboardResponse:
     """Transport-agnostic HTTP response emitted by DashboardApp."""
@@ -279,6 +288,14 @@ class DashboardApp:
                     )
                 return self._json_resp(HTTPStatus.OK, self.runtime.get_cli_workers_status())
 
+            if path == "/api/settings/global":
+                if self.runtime is None:
+                    return self._json_resp(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "Cockpit runtime not configured."},
+                    )
+                return self._json_resp(HTTPStatus.OK, self.runtime.get_global_settings())
+
             if path == "/api/workspace/browse":
                 if self.runtime is None:
                     return self._json_resp(
@@ -350,6 +367,7 @@ class DashboardApp:
                 "/api/cockpit/roster/seat/remove",
                 "/api/cli_workers/configure",
                 "/api/cli_workers/mode",
+                "/api/settings/global",
                 "/api/workspace/pick",
             ):
                 return self._json_resp(
@@ -360,6 +378,23 @@ class DashboardApp:
                 try:
                     req = SetCLIRoutingModeRequest.model_validate(raw_data)
                     res = self.runtime.set_cli_routing_mode(req.routing_mode)
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/settings/global" and self.runtime is not None:
+                try:
+                    req = UpdateGlobalSettingsRequest.model_validate(raw_data)
+                    if req.reset:
+                        res = self.runtime.reset_global_settings()
+                    else:
+                        res = self.runtime.update_global_settings(
+                            ui_language=req.ui_language,
+                            enforce_chinese_ui_descriptions=req.enforce_chinese_ui_descriptions,
+                            allow_english_llm_reasoning=req.allow_english_llm_reasoning,
+                            allow_english_error_messages=req.allow_english_error_messages,
+                            custom_global_instructions=req.custom_global_instructions,
+                        )
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

@@ -189,11 +189,19 @@ class _FailoverMockAdapter(BaseLLMAdapter):
     def complete(
         self, model: ModelConfig, request: LLMRequest, *, timeout_sec: float
     ) -> LLMResponse:
-        key = model.alias
-        self._steps[key] = self._steps.get(key, 0) + 1
-        step = self._steps[key]
+        sys_msg = request.messages[0].content if request.messages else ""
+        if "Architect Agent" in sys_msg:
+            role = "architect"
+        elif "Coder Agent" in sys_msg:
+            role = "coder"
+        elif "Tester Agent" in sys_msg:
+            role = "tester"
+        else:
+            role = model.alias
+        self._steps[role] = self._steps.get(role, 0) + 1
+        step = self._steps[role]
 
-        if key in ("gemini-4-neon", "gemini-3.1-pro"):  # Architect
+        if role == "architect":  # Architect
             return LLMResponse(
                 content=json.dumps(
                     {
@@ -210,7 +218,7 @@ class _FailoverMockAdapter(BaseLLMAdapter):
                     }
                 )
             )
-        if key == "gpt-5.4-mini":  # Standard API Coder fallback
+        if role == "coder":  # Standard API Coder fallback
             self.api_coder_called = True
             if step == 1:
                 return LLMResponse(
@@ -226,7 +234,7 @@ class _FailoverMockAdapter(BaseLLMAdapter):
                     ]
                 )
             return LLMResponse(content=json.dumps({"summary": "API Coder fallback succeeded"}))
-        if key == "gemini-3-flash":  # Tester
+        if role == "tester":  # Tester
             if step == 1:
                 return LLMResponse(
                     tool_calls=[
