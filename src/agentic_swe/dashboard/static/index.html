@@ -1011,7 +1011,7 @@
             <span class="routing-mode-label" id="routingModeHint">🎯 优先策略</span>
             <div class="routing-mode-seg" role="group" aria-label="编码额度优先级">
               <button type="button" class="routing-seg-btn active" id="modeCliFirstBtn" data-mode="cli_first" title="优先用会员 CLI 额度（VIP 移至第二排 · Coder 单独成排 · 验证与质测在右侧面对 Coder）">👑 CLI 优先</button>
-              <button type="button" class="routing-seg-btn" id="modeApiFirstBtn" data-mode="api_first" title="优先用 API 额度（API 工程组居第二排 · VIP CLI 退居底部备援）">⚡ API 优先</button>
+              <button type="button" class="routing-seg-btn" id="modeApiFirstBtn" data-mode="api_first" title="优先用 API 额度（Coder 上移至第二排 · VIP 退居第三排 · 右侧验证与质测面对 Coder）">⚡ API 优先</button>
             </div>
           </div>
 
@@ -1687,168 +1687,133 @@
       const balconyBottom = 56 + execRows * 68 + (execRows - 1) * 20;
       const railingY = balconyBottom + 4;
 
+      // === UNIFIED SPLIT-WING FLOORPLAN (ALIGNED ACROSS BOTH CLI-FIRST & API-FIRST!) ===
+      // Left Zone (x=10..258): Row 2 & Row 3 cleanly swap between VIP CLI seats and API Coder row(s)!
+      // Right Side Wing (x=270..354): Verification & Quality Testing ALWAYS grouped on the right facing LEFT toward Coders!
+      const coderStations = engStations.filter((s) => s.role === "coder");
+      const coderRowH = 84;
+      const coderRows = Math.max(1, Math.ceil(coderStations.length / PER_ROW));
+      const row2BaseY = railingY + 72;
+
+      let vipRowY;
+      let coderStartY;
+      let leftBottomY;
       if (mode === "cli_first") {
-        // === CLI FIRST FLOORPLAN ===
-        // Left Zone (x=10..258): Row 2 = 3 VIP CLI seats; Row 3 = Coder solo row
-        // Right Side Wing (x=270..354): Verification & Quality Testing grouped vertically facing LEFT toward Coders!
-        const vipRowY = railingY + 72;
-        const vipXs = [52, 134, 216];
-        vipSeats.slice(0, 3).forEach((seat, idx) => {
-          slots.push({
-            id: seat.seat_id,
-            station_id: seat.seat_id,
-            seat_id: seat.seat_id,
-            role: "vip_cli",
-            tier: "vip_cli",
-            facing: "front",
-            x: vipXs[idx],
-            y: vipRowY,
-            w: 72,
-            h: 52,
-            row: 0,
-            label: seat.short_label || seat.title.slice(0, 9),
-            cliSeat: seat,
-            station: {
-              station_id: seat.seat_id,
-              role: "vip_cli",
-              title: `👑 ${seat.title}`,
-              model_alias: seat.provider_name,
-              brand: seat.brand,
-            },
-          });
-        });
-
-        // Row 3 (Left Zone): Coder solo row(s)
-        const coderStations = engStations.filter((s) => s.role === "coder");
-        const coderStartY = vipRowY + 90;
-        const coderRowH = 84;
-        const coderRows = Math.max(1, Math.ceil(coderStations.length / PER_ROW));
-        for (let r = 0; r < coderRows; r++) {
-          const slice = coderStations.slice(r * PER_ROW, (r + 1) * PER_ROW);
-          const n = slice.length;
-          const y = coderStartY + r * coderRowH;
-          let xs = [134], w = 90;
-          if (n === 2) { xs = [84, 184]; w = 78; }
-          else if (n >= 3) { xs = [52, 134, 216]; w = 72; }
-          slice.forEach((st, idx) => {
-            slots.push({
-              id: st.station_id,
-              station_id: st.station_id,
-              role: st.role,
-              tier: "engineering",
-              facing: "front",
-              x: xs[idx],
-              y,
-              w,
-              h: 52,
-              row: r,
-              label: makeLabel(st),
-              station: st,
-            });
-          });
-        }
+        vipRowY = row2BaseY;
+        coderStartY = vipRowY + 90;
+        leftBottomY = coderStartY + (coderRows - 1) * coderRowH;
+      } else {
+        coderStartY = row2BaseY;
         const lastCoderY = coderStartY + (coderRows - 1) * coderRowH;
+        vipRowY = lastCoderY + 90;
+        leftBottomY = vipRowY;
+      }
 
-        // Right Side Wing: Verification (reviewer_fallback) + Quality Testing (tester) facing LEFT toward Coder group!
-        const verifierStations = stations.filter((s) => s.role === "reviewer_fallback");
-        const testerStations = engStations.filter((s) => s.role === "tester");
-        const qaStations = [...verifierStations, ...testerStations];
-        let qaYs = [];
-        if (qaStations.length === 1) {
-          qaYs = [Math.round((vipRowY + coderStartY) / 2)];
-        } else if (qaStations.length === 2) {
-          qaYs = [vipRowY - 4, coderStartY + 2];
-        } else {
-          qaYs = qaStations.map((_, i) => vipRowY - 6 + i * 84);
-        }
-        qaStations.forEach((st, idx) => {
+      // VIP CLI row (Row 2 in cli_first, Row 3 in api_first)
+      const vipXs = [52, 134, 216];
+      vipSeats.slice(0, 3).forEach((seat, idx) => {
+        slots.push({
+          id: seat.seat_id,
+          station_id: seat.seat_id,
+          seat_id: seat.seat_id,
+          role: "vip_cli",
+          tier: "vip_cli",
+          facing: "front",
+          x: vipXs[idx],
+          y: vipRowY,
+          w: 72,
+          h: 52,
+          row: 0,
+          label: seat.short_label || seat.title.slice(0, 9),
+          cliSeat: seat,
+          station: {
+            station_id: seat.seat_id,
+            role: "vip_cli",
+            title: `👑 ${seat.title}`,
+            model_alias: seat.provider_name,
+            brand: seat.brand,
+          },
+        });
+      });
+
+      // API Coder solo row(s) (Row 3 in cli_first, Row 2 in api_first)
+      for (let r = 0; r < coderRows; r++) {
+        const slice = coderStations.slice(r * PER_ROW, (r + 1) * PER_ROW);
+        const n = slice.length;
+        const y = coderStartY + r * coderRowH;
+        let xs = [134], w = 90;
+        if (n === 2) { xs = [84, 184]; w = 78; }
+        else if (n >= 3) { xs = [52, 134, 216]; w = 72; }
+        slice.forEach((st, idx) => {
           slots.push({
             id: st.station_id,
             station_id: st.station_id,
             role: st.role,
-            tier: "qa_side",
-            facing: "left",
-            x: 314,
-            y: qaYs[idx],
-            w: 70,
-            h: 68,
-            row: idx,
-            label: st.role === "reviewer_fallback" ? "验证复核" : makeLabel(st),
+            tier: "engineering",
+            facing: "front",
+            x: xs[idx],
+            y,
+            w,
+            h: 52,
+            row: r,
+            label: makeLabel(st),
             station: st,
           });
         });
-        const lastQaY = qaYs.length ? qaYs[qaYs.length - 1] : coderStartY;
-        const totalH = Math.max(lastCoderY + 52, lastQaY + 52);
-
-        PX_H = totalH;
-        dynamicLayout = {
-          mode,
-          slots,
-          execRows,
-          engRows: coderRows,
-          balconyBottom,
-          railingY,
-          vipRowY,
-          coderStartY,
-          coderRowH,
-          qaWingX: 266,
-          qaTopY: railingY + 26,
-          qaBottomY: totalH - 10,
-          engStartY: coderStartY,
-          vipDividerY: railingY + 22,
-          vipY: vipRowY,
-          totalH,
-        };
-      } else {
-        // === API FIRST FLOORPLAN ===
-        // Row 2: Standard API Engineering Hall (Coder + Tester)
-        // Row 3: Bottom VIP Subscription CLI Bay (Standby)
-        const engStartY = railingY + 76;
-        const engRows = placeTierRows(engStations, engStartY, "engineering");
-        const lastEngY = engStartY + (engRows - 1) * ROW_H;
-        const vipDividerY = lastEngY + 34;
-        const vipY = vipDividerY + 62;
-        const vipXs = [66, 180, 294];
-        vipSeats.slice(0, 3).forEach((seat, idx) => {
-          slots.push({
-            id: seat.seat_id,
-            station_id: seat.seat_id,
-            seat_id: seat.seat_id,
-            role: "vip_cli",
-            tier: "vip_cli",
-            facing: "front",
-            x: vipXs[idx],
-            y: vipY,
-            w: 82,
-            h: 52,
-            row: 0,
-            label: seat.short_label || seat.title.slice(0, 9),
-            cliSeat: seat,
-            station: {
-              station_id: seat.seat_id,
-              role: "vip_cli",
-              title: `👑 ${seat.title}`,
-              model_alias: seat.provider_name,
-              brand: seat.brand,
-            },
-          });
-        });
-        const totalH = vipY + 46;
-
-        PX_H = totalH;
-        dynamicLayout = {
-          mode,
-          slots,
-          execRows,
-          engRows,
-          balconyBottom,
-          railingY,
-          engStartY,
-          vipDividerY,
-          vipY,
-          totalH,
-        };
       }
+
+      // Right Side Wing (Both Modes): Verification (reviewer_fallback) + Quality Testing (tester) facing LEFT toward Coders!
+      const verifierStations = stations.filter((s) => s.role === "reviewer_fallback");
+      const testerStations = engStations.filter((s) => s.role === "tester");
+      const qaStations = [...verifierStations, ...testerStations];
+      const topRowY = row2BaseY;
+      const botRowY = mode === "cli_first" ? coderStartY : vipRowY;
+      let qaYs = [];
+      if (qaStations.length === 1) {
+        qaYs = [Math.round((topRowY + botRowY) / 2)];
+      } else if (qaStations.length === 2) {
+        qaYs = [topRowY - 4, botRowY + 2];
+      } else {
+        qaYs = qaStations.map((_, i) => topRowY - 6 + i * 84);
+      }
+      qaStations.forEach((st, idx) => {
+        slots.push({
+          id: st.station_id,
+          station_id: st.station_id,
+          role: st.role,
+          tier: "qa_side",
+          facing: "left",
+          x: 314,
+          y: qaYs[idx],
+          w: 70,
+          h: 68,
+          row: idx,
+          label: st.role === "reviewer_fallback" ? "验证复核" : makeLabel(st),
+          station: st,
+        });
+      });
+      const lastQaY = qaYs.length ? qaYs[qaYs.length - 1] : botRowY;
+      const totalH = Math.max(leftBottomY + 52, lastQaY + 52);
+
+      PX_H = totalH;
+      dynamicLayout = {
+        mode,
+        slots,
+        execRows,
+        engRows: coderRows,
+        balconyBottom,
+        railingY,
+        vipRowY,
+        coderStartY,
+        coderRowH,
+        qaWingX: 266,
+        qaTopY: railingY + 26,
+        qaBottomY: totalH - 10,
+        engStartY: coderStartY,
+        vipDividerY: railingY + 22,
+        vipY: vipRowY,
+        totalH,
+      };
 
       const canvas = document.getElementById("pixelOfficeCanvas");
       if (canvas) {
@@ -2548,13 +2513,13 @@
       px(0, rY + 13, 154, 4, "rgba(0,0,0,0.20)");
       px(206, rY + 13, 154, 4, "rgba(0,0,0,0.20)");
 
-      // ==================== 4 & 5. 1ST FLOOR ARCHITECTURE (CLI-FIRST SPLIT WING vs API-FIRST CLASSIC) ====================
-      if (lay.mode === "cli_first") {
+      // ==================== 4 & 5. UNIFIED 1ST FLOOR SPLIT-WING ARCHITECTURE (BOTH MODES ALIGNED) ====================
+      {
         const qaX = lay.qaWingX || 266;
         const qTop = lay.qaTopY || (lay.railingY + 26);
         const qBot = lay.qaBottomY || (PX_H - 10);
 
-        // --- Row 2 (Left Coding Zone): Obsidian-Gold VIP CLI Carpet (Zero Text) ---
+        // --- VIP CLI Obsidian-Gold Carpet (follows Row 2 in cli_first OR Row 3 in api_first, Zero Text) ---
         const vRugY = lay.vipRowY - 38;
         const vRugH = 68;
         px(10, vRugY, qaX - 18, vRugH, "#1c1528");
@@ -2563,7 +2528,7 @@
         px(15, vRugY + vRugH - 5, qaX - 28, 1, "#d4a24c");
         px(15, vRugY + 4, 1, vRugH - 8, "#d4a24c");
         px(qaX - 14, vRugY + 4, 1, vRugH - 8, "#d4a24c");
-        // Tiny golden brass crown jewel inlaid into top center of Row 2 VIP rug (no text)
+        // Tiny golden brass crown jewel inlaid into top center of VIP rug (no text)
         px(126, vRugY - 3, 18, 8, "#1f1526");
         px(127, vRugY - 2, 16, 6, "#30213d");
         px(130, vRugY + 1, 10, 2, "#fde047");
@@ -2571,7 +2536,7 @@
         px(134, vRugY - 2, 2, 3, "#fde047");
         px(138, vRugY - 1, 2, 2, "#fde047");
 
-        // --- Row 3 (Left Coding Zone): Dedicated API Coder Solo Row Emerald Rug(s) ---
+        // --- Dedicated API Coder Solo Row Emerald Rug(s) (follows Row 3 in cli_first OR Row 2 in api_first) ---
         for (let cr = 0; cr < lay.engRows; cr++) {
           const rugY = lay.coderStartY + cr * (lay.coderRowH || 84) + 18;
           const rX = 14;
@@ -2586,7 +2551,7 @@
           }
         }
 
-        // Cozy Left Mini Bookshelf flanking single Coder seat in Row 3
+        // Cozy Left Mini Bookshelf & Plant flanking single Coder seat in its dedicated row
         if (engSlots.length === 1) {
           const bTop = lay.coderStartY - 28;
           px(14, bTop, 30, 52, "#382113");
@@ -2603,7 +2568,7 @@
           drawStardewPlant(ctx, 218, lay.coderStartY - 8, f, 1.8);
         }
 
-        // --- Vertical Oak Partition Rail + Right Side Verification & QA Wing ---
+        // --- Vertical Oak Partition Rail + Right Side Verification & QA Wing (ALWAYS on right side!) ---
         px(qaX - 3, qTop, 5, qBot - qTop, "#472a18");
         px(qaX - 2, qTop, 2, qBot - qTop, "#8c5834");
         px(qaX - 4, qTop - 2, 7, 4, "#e9c46a");
@@ -2625,7 +2590,6 @@
         });
         const qaAlert = qaSlots.some((s) => getStationLive(s.station).state === "alert");
         for (const qs of qaSlots) {
-          // Open carved gate slot in divider beam directly in front of each QA desk
           px(qaX - 4, qs.y - 10, 7, 20, "#2b1a10");
           const beamCol = qaAlert
             ? "rgba(239,68,68,0.65)"
@@ -2637,95 +2601,6 @@
           // Left-pointing inspection arrow chevron facing Coder group!
           px(qaX - 18, qs.y - 2, 2, 4, beamCol);
           px(qaX - 20, qs.y - 1, 2, 2, beamCol);
-        }
-      } else {
-        // --- API-FIRST CLASSIC FULL-WIDTH ENGINEERING HALL (ROW 2) + BOTTOM VIP CLI BAY (ROW 3) ---
-        for (let er = 0; er < lay.engRows; er++) {
-          const rugY = lay.engStartY + er * 88 + 28;
-          const rX = engSlots.length >= 3 ? 18 : 52;
-          const rW = engSlots.length >= 3 ? 324 : 256;
-          px(rX, rugY, rW, 18, "#174347");
-          px(rX + 2, rugY + 2, rW - 4, 14, "#236369");
-          px(rX + 5, rugY + 4, rW - 10, 2, "#52b788");
-          px(rX + 5, rugY + 12, rW - 10, 2, "#52b788");
-          for (let gx = rX + 14; gx < rX + rW - 10; gx += 18) {
-            px(gx, rugY + 7, 4, 4, "#a7f3d0");
-            px(gx + 1, rugY + 8, 2, 2, "#236369");
-          }
-          for (let ty = rugY + 2; ty < rugY + 16; ty += 4) {
-            px(rX - 3, ty, 3, 2, "#a7f3d0");
-            px(rX + rW, ty, 3, 2, "#a7f3d0");
-          }
-        }
-
-        if (engSlots.length === 2) {
-          const coderLive = engSlots.some((s) => s.role === "coder" && getStationLive(s.station).state === "working");
-          const testAlert = engSlots.some((s) => s.role === "tester" && getStationLive(s.station).state === "alert");
-          const testLive = engSlots.some((s) => s.role === "tester" && getStationLive(s.station).state === "working");
-          const loopActive = coderLive || testLive || testAlert;
-          const lxLoop = 180, lyLoop = lay.engStartY - 14;
-          if (loopActive) {
-            const dashOff = (f >> 1) % 8;
-            const loopCol = testAlert ? "rgba(239,68,68,0.45)" : "rgba(56,189,248,0.42)";
-            for (let bx = 148; bx <= 212; bx += 8) px(bx + (dashOff % 4), lyLoop, 5, 2, loopCol);
-            px(lxLoop - 11, lyLoop - 9, 22, 18, "rgba(56,189,248,0.20)");
-          }
-          px(lxLoop - 9, lyLoop - 7, 18, 14, "#17373c");
-          px(lxLoop - 8, lyLoop - 6, 16, 12, loopActive ? "#1e4b52" : "#1f3e44");
-          px(lxLoop - 5, lyLoop - 3, 10, 2, loopActive ? "#38bdf8" : "#74c69d");
-          px(lxLoop + 3, lyLoop - 4, 2, 4, loopActive ? "#38bdf8" : "#74c69d");
-          px(lxLoop - 5, lyLoop + 2, 10, 2, loopActive ? "#fde047" : "#74c69d");
-          px(lxLoop - 5, lyLoop + 1, 2, 4, loopActive ? "#fde047" : "#74c69d");
-
-          const bTop = lay.engStartY - 30;
-          px(10, bTop, 34, 60, "#382113");
-          px(12, bTop + 2, 30, 56, "#633c23");
-          px(8, bTop - 2, 38, 4, "#8c5834");
-          px(9, bTop - 2, 36, 1, "#b57a4e");
-          px(17, bTop - 8, 6, 6, "#38bdf8");
-          px(31, bTop - 6, 4, 4, "#f8fafc");
-          px(32, bTop - 9 + ((f >> 2) % 2), 2, 3, "#fde047");
-          const bookPal = ["#dc2626", "#2563eb", "#eab308", "#16a34a", "#9333ea", "#ea580c"];
-          for (let sh = 0; sh < 3; sh++) {
-            const sy = bTop + 6 + sh * 17;
-            px(14, sy, 26, 14, "#29180e");
-            px(14, sy + 13, 26, 2, "#805030");
-            for (let b = 0; b < 5; b++) {
-              const bh = 9 + ((b * 3 + sh) % 4);
-              px(15 + b * 5, sy + 13 - bh, 4, bh, bookPal[(b + sh * 2) % bookPal.length]);
-              px(15 + b * 5, sy + 13 - bh, 1, bh, "rgba(255,255,255,0.28)");
-            }
-          }
-          drawStardewPlant(ctx, 322, lay.engStartY - 6, f, 2.4);
-        }
-
-        const vDivY = lay.vipDividerY || (PX_H - 108);
-        px(0, vDivY, PX_W, 10, "#291810");
-        px(0, vDivY, PX_W, 2, "#d4a24c");
-        px(0, vDivY + 2, PX_W, 2, "#6b4428");
-        px(0, vDivY + 9, PX_W, 1, "#180d08");
-        px(164, vDivY - 2, 32, 13, "#1f1526");
-        px(165, vDivY - 1, 30, 11, "#30213d");
-        px(165, vDivY - 1, 30, 1, "#f5d07a");
-        px(165, vDivY + 9, 30, 1, "#b88732");
-        px(174, vDivY + 6, 12, 2, "#b45309");
-        px(174, vDivY + 4, 12, 2, "#fde047");
-        px(174, vDivY + 2, 2, 2, "#fde047");
-        px(179, vDivY + 1, 2, 3, "#fde047");
-        px(184, vDivY + 2, 2, 2, "#fde047");
-        px(179, vDivY + 4, 2, 1, "#ffffff");
-
-        const vRugY = vDivY + 14;
-        const vRugH = Math.max(76, PX_H - vRugY - 8);
-        px(12, vRugY, PX_W - 24, vRugH, "#1c1528");
-        px(14, vRugY + 2, PX_W - 28, vRugH - 4, "#271f38");
-        px(17, vRugY + 4, PX_W - 34, 1, "#d4a24c");
-        px(17, vRugY + vRugH - 5, PX_W - 34, 1, "#d4a24c");
-        px(17, vRugY + 4, 1, vRugH - 8, "#d4a24c");
-        px(PX_W - 18, vRugY + 4, 1, vRugH - 8, "#d4a24c");
-        for (let gx = 28; gx < PX_W - 24; gx += 22) {
-          px(gx, vRugY + vRugH - 12, 4, 4, "rgba(245,208,122,0.38)");
-          px(gx + 1, vRugY + vRugH - 11, 2, 2, "#271f38");
         }
       }
 
@@ -3220,9 +3095,9 @@
     // === On-Demand Pop-up Stardew Mini-Cubicles (Hidden when idle, spawned when active!) ===
     function getAuxiliaryStations() {
       const stations = currentRoster?.stations || [];
-      const inSideQa = getRoutingMode() === "cli_first";
       return stations.filter((s) => {
-        if (inSideQa && s.role === "reviewer_fallback") return false;
+        // reviewer_fallback now sits permanently in the Right Side QA Wing in BOTH routing modes!
+        if (s.role === "reviewer_fallback") return false;
         return s.visibility === "cubicle" || !["architect", "critic", "coder", "tester"].includes(s.role);
       });
     }
