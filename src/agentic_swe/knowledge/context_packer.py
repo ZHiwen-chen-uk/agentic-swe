@@ -609,7 +609,11 @@ class ContextPacker:
             if remaining <= 80:
                 unresolved.append(f"{kind}:{ref_id} (budget exhausted)")
                 return
-            scrubbed = scrub_secrets(raw_text, extra_secrets=self.extra_secrets).strip()
+            scrubbed = scrub_secrets(
+                raw_text,
+                extra_secrets=self.extra_secrets,
+                scrub_generic_kv=False,
+            ).strip()
             truncated = False
             if len(scrubbed) > remaining:
                 cut = max(40, remaining - 64)

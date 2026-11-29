@@ -458,8 +458,13 @@ class LocalExecutor(BaseExecutor):
         raw_text: str,
         *,
         always_persist_log: bool = False,
+        scrub_generic_kv: bool = True,
     ) -> tuple[str, bool, str | None]:
-        scrubbed = scrub_secrets(raw_text, extra_secrets=self.extra_secrets)
+        scrubbed = scrub_secrets(
+            raw_text,
+            extra_secrets=self.extra_secrets,
+            scrub_generic_kv=scrub_generic_kv,
+        )
         log_path: str | None = None
         truncated = False
 
@@ -527,7 +532,9 @@ class LocalExecutor(BaseExecutor):
         if end_line > clamped_end:
             header += f" [clamped to {max_span} lines/call]"
         body = header + "\n" + "\n".join(numbered)
-        out, truncated, log_path = self._scrub_and_truncate("read_file", body)
+        out, truncated, log_path = self._scrub_and_truncate(
+            "read_file", body, scrub_generic_kv=False
+        )
         return ToolResult(
             ok=True,
             tool="read_file",
@@ -719,7 +726,9 @@ class LocalExecutor(BaseExecutor):
                             break
 
         raw_out = "\n".join(matches) if matches else "No matches found."
-        out, truncated, log_path = self._scrub_and_truncate("ripgrep_search", raw_out)
+        out, truncated, log_path = self._scrub_and_truncate(
+            "ripgrep_search", raw_out, scrub_generic_kv=False
+        )
         return ToolResult(
             ok=True,
             tool="ripgrep_search",
@@ -1391,7 +1400,9 @@ class LocalExecutor(BaseExecutor):
                             continue
 
         raw_diff = "\n\n".join(chunks)
-        out, truncated, log_path = self._scrub_and_truncate("git_diff", raw_diff)
+        out, truncated, log_path = self._scrub_and_truncate(
+            "git_diff", raw_diff, scrub_generic_kv=False
+        )
         return ToolResult(
             ok=True,
             tool="git_diff",

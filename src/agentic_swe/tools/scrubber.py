@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+_PROVIDER_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Anthropic keys
     (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{16,}\b"), "[REDACTED:ANTHROPIC_KEY]"),
     # OpenAI project / legacy keys
@@ -27,14 +27,56 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"(?i)(Authorization\s*[:=]\s*Bearer\s+)[A-Za-z0-9._\-]{12,}"),
         r"\1[REDACTED:BEARER_TOKEN]",
     ),
-    # Generic KEY=VALUE secret assignments in env dumps or logs
-    (
-        re.compile(
-            r"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET_KEY|ACCESS_KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*)\s*([=:])\s*(['\"]?)([^\s'\"]{6,})\3"
-        ),
-        r"\1\2\3[REDACTED]\3",
-    ),
 ]
+
+# Generic KEY=VALUE secret assignments in env dumps or shell logs (NOT Python code expressions)
+_GENERIC_KV_SECRET_RE = re.compile(
+    r"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET_KEY|ACCESS_KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*)"
+    r"\s*([=:])\s*(['\"]?)([^\s'\",)\]}]{6,})\3"
+)
+
+_BENIGN_TEST_SECRET_VALUES = frozenset(
+    {
+        "secret",
+        "secret-key",
+        "secret_key",
+        "secretkey",
+        "test-key",
+        "test_key",
+        "test-secret",
+        "test_secret",
+        "test-token",
+        "dummy-key",
+        "dummy_key",
+        "changeme",
+        "password",
+        "example",
+        "placeholder",
+        "your-api-key",
+        "your_api_key",
+        "[redacted]",
+    }
+)
+
+
+def _replace_generic_kv_secret(match: re.Match[str]) -> str:
+    key_name, sep, quote, val = match.group(1), match.group(2), match.group(3), match.group(4)
+    low_val = val.lower()
+    if low_val in _BENIGN_TEST_SECRET_VALUES or low_val.startswith("[redacted"):
+        return match.group(0)
+    # Never redact Python variable/attribute/type expressions like `secret_key=secret_key` or `secret_key=self.key`
+    if not quote:
+        if sep == ":" and key_name.islower():
+            return match.group(0)
+        if "." in val or "(" in val or val.lower() in ("none", "true", "false", "bytes", "str", "int"):
+            return match.group(0)
+        if key_name.islower() and re.fullmatch(r"[a-z_][a-z0-9_]*", val):
+            return match.group(0)
+    return f"{key_name}{sep}{quote}[REDACTED]{quote}"
+
+
+# Backward-compatible alias for any callers inspecting `_SECRET_PATTERNS`
+_SECRET_PATTERNS = _PROVIDER_SECRET_PATTERNS
 
 _SENSITIVE_ENV_SUBSTRINGS = (
     "API_KEY",
@@ -86,8 +128,14 @@ def scrub_secrets(
     *,
     extra_secrets: Iterable[str] | None = None,
     include_host_env_secrets: bool = True,
+    scrub_generic_kv: bool = True,
 ) -> str:
-    """Redact credentials and API keys before writing logs or returning to an LLM."""
+    """Redact credentials and API keys before writing logs or returning to an LLM.
+
+    Set `scrub_generic_kv=False` when returning normal source/test files via `read_file`
+    or `git_diff` so real provider keys and host env secrets are still redacted while
+    legitimate Python expressions like `secret_key="secret-key"` remain verbatim.
+    """
     if not text:
         return text
 
@@ -103,8 +151,11 @@ def scrub_secrets(
         if secret in result:
             result = result.replace(secret, "[REDACTED:SECRET]")
 
-    for pattern, replacement in _SECRET_PATTERNS:
+    for pattern, replacement in _PROVIDER_SECRET_PATTERNS:
         result = pattern.sub(replacement, result)
+
+    if scrub_generic_kv:
+        result = _GENERIC_KV_SECRET_RE.sub(_replace_generic_kv_secret, result)
 
     return result
 

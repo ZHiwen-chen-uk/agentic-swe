@@ -146,6 +146,26 @@ class IntegrationGate:
     def _has_test_files(self) -> bool:
         return self._count_test_files() > 0
 
+    def _effective_venv_path(self) -> Path | None:
+        if self.venv_path is not None and self.venv_path.is_dir():
+            return self.venv_path
+        for cand_name in (".venv", "venv"):
+            cand = self.workspace_root / cand_name
+            if cand.is_dir():
+                return cand.resolve()
+        return None
+
+    def _resolve_target_python(self) -> str:
+        """Prefer the target workspace's own venv python so target dependencies & plugins match."""
+        vpath = self._effective_venv_path()
+        if vpath is not None:
+            bin_dir = vpath / ("Scripts" if os.name == "nt" else "bin")
+            for exe_name in ("python.exe", "python", "python3"):
+                cand = bin_dir / exe_name
+                if cand.is_file():
+                    return str(cand)
+        return resolve_console_python()
+
     def _make_shell_executor(self) -> LocalExecutor:
         py_paths = [str(self.workspace_root)]
         src_dir = self.workspace_root / "src"
@@ -164,7 +184,7 @@ class IntegrationGate:
             self.workspace_root,
             policy=policy,
             log_dir=self.log_dir,
-            venv_path=self.venv_path,
+            venv_path=self._effective_venv_path(),
             extra_env=extra_env,
         )
 
@@ -238,7 +258,7 @@ class IntegrationGate:
         total_test_files = self._count_test_files()
         has_tests = total_test_files > 0
         if test_cmd is None and has_tests:
-            py_exe = resolve_console_python()
+            py_exe = self._resolve_target_python()
             valid_scoped: list[str] = []
             if scoped_test_files and total_test_files > 5:
                 for rel in scoped_test_files:

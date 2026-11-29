@@ -378,3 +378,64 @@ def test_p1_extracted_planning_allocation_and_eval_telemetry(tmp_path: Path) -> 
         update={"passed_tasks": 2, "total_tasks": 2, "cost_per_pass_usd": 0.21}
     )
     assert "Cost / Passed Task | $0.2100" in ok_report.to_markdown()
+
+
+def test_integration_gate_uses_target_workspace_venv_python(tmp_path: Path) -> None:
+    """IntegrationGate must invoke the target repo's .venv python, never the host Cockpit venv."""
+    import os
+
+    from agentic_swe.orchestrator.gates import IntegrationGate
+
+    repo = tmp_path / "ext_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests").mkdir(parents=True)
+    fake_venv = repo / ".venv"
+    bin_dir = fake_venv / ("Scripts" if os.name == "nt" else "bin")
+    bin_dir.mkdir(parents=True)
+    fake_py = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    fake_py.write_bytes(b"")
+
+    # 1. Explicit venv_path selected
+    gate_explicit = IntegrationGate(repo, venv_path=fake_venv)
+    assert Path(gate_explicit._resolve_target_python()).resolve() == fake_py.resolve()
+
+    # 2. Auto-detected .venv inside target workspace even when venv_path=None
+    gate_auto = IntegrationGate(repo)
+    assert Path(gate_auto._resolve_target_python()).resolve() == fake_py.resolve()
+
+
+def test_scrubber_preserves_python_secret_key_code_while_redacting_real_secrets(
+    tmp_path: Path,
+) -> None:
+    """read_file/git_diff/run_shell must NEVER turn `secret_key=\"secret-key\"` into `[REDACTED]`."""
+    from agentic_swe.tools.scrubber import scrub_secrets
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tests").mkdir()
+    code_sample = (
+        'def make_signer(secret_key: str = "secret-key"):\n'
+        "    return Signer(secret_key=secret_key, key=self.secret_key)\n"
+        'real_leak = "sk-proj-1234567890abcdefghijklmnop"\n'
+    )
+    (tmp_path / "tests" / "test_timed.py").write_text(code_sample, encoding="utf-8")
+
+    ex = LocalExecutor(tmp_path, policy=ExecutorPolicy.for_role("tester"))
+    rf = ex.read_file("tests/test_timed.py")
+    assert rf.ok
+    assert 'secret_key: str = "secret-key"' in rf.output
+    assert "secret_key=secret_key" in rf.output
+    assert "sk-proj-1234567890" not in rf.output
+    assert "[REDACTED:OPENAI_KEY]" in rf.output
+
+    # Even with generic KV scrubbing enabled (run_shell output), benign test keys & Python refs stay intact
+    shell_out = (
+        'secret_key="secret-key"\n'
+        "secret_key=self.secret_key\n"
+        "MY_API_KEY=supersecretvalue999\n"
+    )
+    scrubbed = scrub_secrets(shell_out, scrub_generic_kv=True)
+    assert 'secret_key="secret-key"' in scrubbed
+    assert "secret_key=self.secret_key" in scrubbed
+    assert "supersecretvalue999" not in scrubbed
+    assert "MY_API_KEY=[REDACTED]" in scrubbed
+
