@@ -19,7 +19,7 @@ import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -28,6 +28,32 @@ from agentic_swe.knowledge.wiki_manager import (
     WikiManager,
     WikiSectionUpdate,
     compute_dependencies_hash,
+)
+from agentic_swe.tools.schemas import DEFAULT_SKIP_DIRS
+
+_PROJECT_MANIFEST_FILES: tuple[str, ...] = (
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "requirements.txt",
+    "Pipfile",
+    "poetry.lock",
+    "uv.lock",
+    "package.json",
+    "Cargo.toml",
+    "go.mod",
+    "pom.xml",
+    "build.gradle",
+    "Makefile",
+    "CMakeLists.txt",
+)
+
+_SOURCE_EXTENSIONS: frozenset[str] = frozenset(
+    {".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".go", ".java", ".c", ".cpp", ".cs", ".rb"}
+)
+
+_NON_PROJECT_SCAN_SKIP: frozenset[str] = DEFAULT_SKIP_DIRS | frozenset(
+    {"runs", "projects", "global_wiki", "System Volume Information", "$RECYCLE.BIN"}
 )
 
 
@@ -61,6 +87,211 @@ def workspace_storage_key(workspace_root: str | Path) -> str:
     raw_name = resolved.name or "root"
     slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_name).strip("._-")[:32] or "workspace"
     return f"{slug}_{digest}"
+
+
+class ProjectCandidate(BaseModel):
+    """Detected real project directory nested inside a suspect parent folder."""
+
+    name: str
+    path: str
+    relative_path: str
+    markers: list[str] = Field(default_factory=list)
+
+
+class WorkspaceInspection(BaseModel):
+    """Structural pre-flight check classifying whether a selected folder is a real project root."""
+
+    workspace_root: str
+    kind: Literal["valid_project", "parent_of_projects", "uninitialized_non_project"] = (
+        "valid_project"
+    )
+    needs_confirmation: bool = False
+    title: str = ""
+    message: str = ""
+    markers: list[str] = Field(default_factory=list)
+    candidates: list[ProjectCandidate] = Field(default_factory=list)
+    recommended_path: str | None = None
+
+
+class WorkspaceConfirmationRequiredError(ValueError):
+    """Raised before pipeline startup when the selected folder appears to be a misselected parent."""
+
+    def __init__(self, inspection: WorkspaceInspection) -> None:
+        super().__init__(inspection.message)
+        self.inspection = inspection
+
+
+def _collect_code_and_manifest_markers(directory: Path) -> list[str]:
+    """Return non-git project markers present directly inside `directory`."""
+    markers: list[str] = []
+    for manifest in _PROJECT_MANIFEST_FILES:
+        if (directory / manifest).is_file():
+            markers.append(manifest)
+    if (directory / "src").is_dir():
+        markers.append("src/")
+    if (directory / "tests").is_dir():
+        markers.append("tests/")
+
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return markers
+
+    has_top_pkg = False
+    has_top_src_file = False
+    for entry in entries[:80]:
+        if entry.name.startswith(".") or entry.name in _NON_PROJECT_SCAN_SKIP:
+            continue
+        if (
+            entry.is_dir()
+            and entry.name not in ("src", "tests", "docs", "wiki")
+            and (entry / "__init__.py").is_file()
+        ):
+            has_top_pkg = True
+        elif entry.is_file() and entry.suffix.lower() in _SOURCE_EXTENSIONS:
+            has_top_src_file = True
+
+    if has_top_pkg:
+        markers.append("python_package/")
+    if has_top_src_file:
+        markers.append("source_files")
+    return markers
+
+
+def inspect_workspace_directory(workspace_root: str | Path) -> WorkspaceInspection:
+    """Detect whether `workspace_root` is a real project root or a misselected parent folder."""
+    ws_path = Path(workspace_root).expanduser().resolve()
+    root_code_markers = _collect_code_and_manifest_markers(ws_path)
+    root_has_git = (ws_path / ".git").exists()
+    root_all_markers = ([".git"] if root_has_git else []) + root_code_markers
+
+    if root_code_markers:
+        return WorkspaceInspection(
+            workspace_root=str(ws_path),
+            kind="valid_project",
+            needs_confirmation=False,
+            markers=root_all_markers,
+        )
+
+    try:
+        top_entries = sorted(ws_path.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return WorkspaceInspection(workspace_root=str(ws_path), kind="valid_project")
+
+    visible_entries = [
+        e
+        for e in top_entries
+        if not e.name.startswith(".")
+        and e.name not in _NON_PROJECT_SCAN_SKIP
+        and not e.name.startswith("desktop_profile")
+    ]
+
+    # Scan depth 1 (and depth 2 if depth 1 is a grouping folder) for real project roots
+    scored_candidates: list[tuple[int, int, str, ProjectCandidate]] = []
+    for child in visible_entries[:50]:
+        if not child.is_dir():
+            continue
+        c_markers = _collect_code_and_manifest_markers(child)
+        c_git = (child / ".git").exists()
+        if c_markers:
+            full_markers = ([".git"] if c_git else []) + c_markers
+            scored_candidates.append(
+                (
+                    1,
+                    -len(full_markers),
+                    child.name.lower(),
+                    ProjectCandidate(
+                        name=child.name,
+                        path=str(child.resolve()),
+                        relative_path=child.name,
+                        markers=full_markers,
+                    ),
+                )
+            )
+            continue
+
+        # Depth-2 check for nested workspace grouping folders (e.g. D:\bench\python\repo)
+        if not c_git:
+            try:
+                sub_entries = sorted(child.iterdir(), key=lambda p: p.name.lower())
+            except OSError:
+                continue
+            for grandchild in sub_entries[:25]:
+                if (
+                    not grandchild.is_dir()
+                    or grandchild.name.startswith(".")
+                    or grandchild.name in _NON_PROJECT_SCAN_SKIP
+                ):
+                    continue
+                gc_markers = _collect_code_and_manifest_markers(grandchild)
+                if gc_markers:
+                    gc_git = (grandchild / ".git").exists()
+                    full_gc = ([".git"] if gc_git else []) + gc_markers
+                    rel = f"{child.name}/{grandchild.name}"
+                    scored_candidates.append(
+                        (
+                            2,
+                            -len(full_gc),
+                            rel.lower(),
+                            ProjectCandidate(
+                                name=grandchild.name,
+                                path=str(grandchild.resolve()),
+                                relative_path=rel,
+                                markers=full_gc,
+                            ),
+                        )
+                    )
+
+    scored_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    candidates = [item[3] for item in scored_candidates[:8]]
+
+    if candidates:
+        primary = candidates[0]
+        if len(candidates) == 1:
+            msg = (
+                f"检测到当前选中的「{ws_path}」是外层父目录（本身不含项目配置或源码目录），"
+                f"但在其下识别到真实项目目录「{primary.name}」（{primary.path}）。"
+                "为防止误操作与空耗 Token，已暂停执行，请确认是否切换到该子项目目录。"
+            )
+        else:
+            names = "、".join(f"「{c.name}」" for c in candidates[:4])
+            msg = (
+                f"检测到当前选中的「{ws_path}」是包含多个子项目的外层父目录"
+                f"（发现 {names} 等 {len(candidates)} 个项目）。"
+                "请先选择要操作的具体子项目目录，或确认强制在当前外层目录继续。"
+            )
+        return WorkspaceInspection(
+            workspace_root=str(ws_path),
+            kind="parent_of_projects",
+            needs_confirmation=True,
+            title="检测到疑似误选外层父目录",
+            message=msg,
+            markers=root_all_markers,
+            candidates=candidates,
+            recommended_path=primary.path,
+        )
+
+    if root_has_git or not visible_entries:
+        return WorkspaceInspection(
+            workspace_root=str(ws_path),
+            kind="valid_project",
+            needs_confirmation=False,
+            markers=root_all_markers,
+        )
+
+    return WorkspaceInspection(
+        workspace_root=str(ws_path),
+        kind="uninitialized_non_project",
+        needs_confirmation=True,
+        title="当前目录未检测到标准项目结构",
+        message=(
+            f"当前目录「{ws_path}」未检测到 Git 仓库、项目配置文件（如 pyproject.toml / package.json）"
+            "或源码目录（src/、tests/），但包含其他非空文件。请确认是否确实要在此目录初始化并执行任务。"
+        ),
+        markers=root_all_markers,
+        candidates=[],
+        recommended_path=None,
+    )
 
 
 class WorkspaceChatBubble(BaseModel):

@@ -333,6 +333,11 @@ class SerialPipeline:
                 raise RuntimeError(
                     f"Workspace '{self.workspace_root}' is not a Git repository root and auto_init_git=False."
                 )
+            from agentic_swe.knowledge.workspace_memory import inspect_workspace_directory
+
+            insp = inspect_workspace_directory(self.workspace_root)
+            if insp.kind == "parent_of_projects":
+                raise RuntimeError(insp.message)
             init_proc = self._run_git(["init"])
             if init_proc.returncode != 0:
                 raise RuntimeError(f"git init failed: {init_proc.stderr.strip()}")

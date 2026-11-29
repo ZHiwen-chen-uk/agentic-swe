@@ -34,7 +34,11 @@ from agentic_swe.core.steering import BudgetDecision, SteeringController
 from agentic_swe.knowledge.context_packer import ContextPacker, JsonlRAGStore
 from agentic_swe.knowledge.repo_map import RepoMapBuilder
 from agentic_swe.knowledge.wiki_manager import WikiManager, compute_dependencies_hash
-from agentic_swe.knowledge.workspace_memory import WorkspaceMemoryStore
+from agentic_swe.knowledge.workspace_memory import (
+    WorkspaceConfirmationRequiredError,
+    WorkspaceMemoryStore,
+    inspect_workspace_directory,
+)
 from agentic_swe.orchestrator.gates import IntegrationGateConfig
 from agentic_swe.orchestrator.parallel_pipeline import ParallelDAGPipeline, ParallelPipelineConfig
 from agentic_swe.orchestrator.pipeline import PipelineResult
@@ -302,6 +306,17 @@ class CockpitRuntime:
                             self._validate_workspace_allowed(cand)
                         except PermissionError:
                             continue
+                        insp = inspect_workspace_directory(cand)
+                        if insp.kind == "parent_of_projects" and insp.recommended_path:
+                            rec_cand = Path(insp.recommended_path).resolve()
+                            if rec_cand.is_dir():
+                                try:
+                                    self._validate_workspace_allowed(rec_cand)
+                                    self._active_workspace = str(rec_cand)
+                                    break
+                                except PermissionError:
+                                    pass
+                            continue
                         self._active_workspace = str(cand)
                         break
             except (OSError, json.JSONDecodeError):
@@ -386,12 +401,37 @@ class CockpitRuntime:
             self._active_workspace = norm
         return items
 
-    def select_workspace(self, workspace_root: str) -> dict[str, Any]:
+    def _remove_recent_workspace(self, path_str: str) -> list[str]:
+        norm_remove = str(Path(path_str).expanduser().resolve())
+        items = [p for p in self._load_recent_workspaces() if str(Path(p).expanduser().resolve()) != norm_remove]
+        try:
+            self._recent_workspaces_file.parent.mkdir(parents=True, exist_ok=True)
+            self._recent_workspaces_file.write_text(
+                json.dumps(items[:10], indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+        except OSError:
+            pass
+        return items[:10]
+
+    def inspect_workspace(self, workspace_root: str | None = None) -> dict[str, Any]:
+        ws_path = Path(workspace_root or self._active_workspace).expanduser().resolve()
+        if not ws_path.is_dir():
+            raise ValueError(f"项目文件夹不存在：'{ws_path}'")
+        self._validate_workspace_allowed(ws_path)
+        return inspect_workspace_directory(ws_path).model_dump()
+
+    def select_workspace(
+        self,
+        workspace_root: str,
+        *,
+        remove_previous: str | None = None,
+    ) -> dict[str, Any]:
         """Switch the active project directory and restore its retained session & project memory."""
         ws_path = Path(workspace_root).expanduser().resolve()
         if not ws_path.is_dir():
             raise ValueError(f"项目文件夹不存在：'{ws_path}'")
         self._validate_workspace_allowed(ws_path)
+        inspection = inspect_workspace_directory(ws_path)
 
         with self._lock:
             current_ws = Path(self._active_workspace).expanduser().resolve()
@@ -409,17 +449,33 @@ class CockpitRuntime:
                     agent_traces=self._agent_traces,
                 )
 
-        recent = self._remember_workspace(str(ws_path))
-        with self._lock:
-            if not self._running:
-                self._restore_workspace_session_locked(ws_path)
-                self.steering.reset()
+        if remove_previous:
+            self._remove_recent_workspace(remove_previous)
 
-        self._record_control_audit("select_workspace", {"workspace_root": str(ws_path)})
+        if inspection.kind == "parent_of_projects":
+            # Do not pollute recent_workspaces.json with an unconfirmed wrapper parent folder
+            with self._lock:
+                self._active_workspace = str(ws_path)
+                if not self._running:
+                    self._restore_workspace_session_locked(ws_path)
+                    self.steering.reset()
+            recent = self._load_recent_workspaces()
+        else:
+            recent = self._remember_workspace(str(ws_path))
+            with self._lock:
+                if not self._running:
+                    self._restore_workspace_session_locked(ws_path)
+                    self.steering.reset()
+
+        self._record_control_audit(
+            "select_workspace",
+            {"workspace_root": str(ws_path), "inspection_kind": inspection.kind},
+        )
         return {
             "ok": True,
             "workspace_root": str(ws_path),
             "recent": recent,
+            "workspace_inspection": inspection.model_dump(),
             "status": self.cockpit_status(),
             "events": self.recent_events(limit=80),
         }
@@ -1318,6 +1374,7 @@ class CockpitRuntime:
         enable_librarian: bool = False,
         read_only_audit: bool = False,
         budget_usd: float | None = None,
+        force_workspace: bool = False,
     ) -> dict[str, Any]:
         ws_path = Path(workspace_root).expanduser().resolve()
         if not ws_path.is_dir():
@@ -1326,6 +1383,18 @@ class CockpitRuntime:
         cleaned_goal = goal.strip()
         if not cleaned_goal:
             raise ValueError("Goal cannot be empty.")
+
+        inspection = inspect_workspace_directory(ws_path)
+        if inspection.needs_confirmation and not force_workspace:
+            self._record_control_audit(
+                "start_run_blocked_suspect_workspace",
+                {
+                    "workspace_root": str(ws_path),
+                    "kind": inspection.kind,
+                    "recommended_path": inspection.recommended_path,
+                },
+            )
+            raise WorkspaceConfirmationRequiredError(inspection)
 
         self._record_control_audit(
             "start_run",
@@ -1661,11 +1730,17 @@ class CockpitRuntime:
         pct_used = round((spent_usd / active_limit) * 100.0, 1) if active_limit > 0 else 0.0
 
         sess = self.workspace_memory.load_session(ws)
+        ws_inspection = (
+            inspect_workspace_directory(ws).model_dump()
+            if Path(ws).is_dir()
+            else None
+        )
         return {
             "running": running,
             "active_run_id": run_id,
             "workspace_root": ws,
             "recent_workspaces": self._load_recent_workspaces(),
+            "workspace_inspection": ws_inspection,
             "last_error": last_err,
             "steering": self.steering.status_snapshot(),
             "state": state_dict,

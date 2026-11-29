@@ -5,11 +5,15 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from urllib.parse import quote
+
+import pytest
 
 from agentic_swe.agents.architect import build_architect_task_prompt
 from agentic_swe.config import AppConfig
 from agentic_swe.core.billing import BillingService
 from agentic_swe.core.event_bus import EventBus
+from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import ProjectState, TaskNode
 from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.dashboard.server import DashboardApp
@@ -17,8 +21,10 @@ from agentic_swe.knowledge.context_packer import JsonlRAGStore, RAGEntry
 from agentic_swe.knowledge.wiki_manager import WikiSectionUpdate
 from agentic_swe.knowledge.workspace_memory import (
     WorkspaceMemoryStore,
+    inspect_workspace_directory,
     workspace_storage_key,
 )
+from agentic_swe.orchestrator.pipeline import SerialPipeline
 
 
 def _seed_project_dir(base: Path, name: str) -> Path:
@@ -252,3 +258,136 @@ def test_cockpit_multi_project_switching_restart_and_reset_preserves_memory(
     assert reset_res["status"]["chat_messages"] == []
     assert reset_res["status"]["workspace_memory"]["wiki_file_count"] == 2
     assert reset_res["status"]["workspace_memory"]["run_count"] == 1
+
+
+def test_inspect_workspace_detects_parent_folder_even_with_accidental_git_dir(
+    tmp_path: Path,
+) -> None:
+    bench = tmp_path / "agent_bench"
+    # Simulate an accidental outer .git initialized by a previous misselected run
+    (bench / ".git").mkdir(parents=True)
+    child = _seed_project_dir(bench, "itsdangerous")
+    (child / "pyproject.toml").write_text("[project]\nname = 'itsdangerous'\n", encoding="utf-8")
+    (child / ".git").mkdir()
+
+    insp_parent = inspect_workspace_directory(bench)
+    assert insp_parent.kind == "parent_of_projects"
+    assert insp_parent.needs_confirmation is True
+    assert insp_parent.recommended_path is not None
+    assert Path(insp_parent.recommended_path).resolve() == child.resolve()
+    assert len(insp_parent.candidates) == 1
+    assert insp_parent.candidates[0].name == "itsdangerous"
+
+    insp_child = inspect_workspace_directory(child)
+    assert insp_child.kind == "valid_project"
+    assert insp_child.needs_confirmation is False
+
+    # Depth-2 grouping folder detection (e.g. bench/python/flask_ext)
+    grouped = tmp_path / "grouped_bench"
+    nested_repo = _seed_project_dir(grouped / "python", "flask_ext")
+    insp_grouped = inspect_workspace_directory(grouped)
+    assert insp_grouped.kind == "parent_of_projects"
+    assert insp_grouped.recommended_path == str(nested_repo.resolve())
+
+    # Non-empty uninitialized non-project folder requires confirmation
+    misc = tmp_path / "downloads"
+    misc.mkdir()
+    (misc / "notes.txt").write_text("random notes\n", encoding="utf-8")
+    insp_misc = inspect_workspace_directory(misc)
+    assert insp_misc.kind == "uninitialized_non_project"
+    assert insp_misc.needs_confirmation is True
+
+    # Completely empty folder is allowed for greenfield project scaffolding
+    empty = tmp_path / "greenfield_empty"
+    empty.mkdir()
+    insp_empty = inspect_workspace_directory(empty)
+    assert insp_empty.kind == "valid_project"
+    assert insp_empty.needs_confirmation is False
+
+
+def test_start_run_blocks_parent_directory_and_startup_auto_redirects_to_child(
+    tmp_path: Path,
+) -> None:
+    bench = tmp_path / "agent_bench"
+    child = _seed_project_dir(bench, "itsdangerous")
+    (child / "pyproject.toml").write_text("[project]\nname = 'itsdangerous'\n", encoding="utf-8")
+
+    models_yaml = Path(__file__).resolve().parents[1] / "models.yaml"
+    cfg = AppConfig.load(project_root=child, models_yaml=models_yaml)
+    cfg.paths.workspace_root = tmp_path / "cockpit_state"
+    cfg.paths.global_wiki_dir = cfg.paths.workspace_root / "global_wiki"
+    cfg.paths.workspace_root.mkdir(parents=True, exist_ok=True)
+
+    billing = BillingService.from_app_config(cfg)
+    runtime = CockpitRuntime(app_config=cfg, billing_service=billing)
+    app = DashboardApp(billing, runtime=runtime, auth_token="tok_guard")
+    headers = {"X-Cockpit-Token": "tok_guard"}
+
+    # 1. Inspect endpoint flags parent directory
+    insp_resp = app.handle("GET", f"/api/workspace/inspect?path={quote(str(bench))}")
+    assert insp_resp.status == 200
+    insp_data = insp_resp.json()
+    assert insp_data["kind"] == "parent_of_projects"
+    assert insp_data["needs_confirmation"] is True
+    assert Path(insp_data["recommended_path"]).resolve() == child.resolve()
+
+    # 2. Starting a run on the parent folder is blocked with 409 BEFORE git init or run creation
+    start_resp = app.handle(
+        "POST",
+        "/api/runs/start",
+        json.dumps({"goal": "实现时间戳超前保护", "workspace_root": str(bench)}).encode("utf-8"),
+        headers=headers,
+    )
+    assert start_resp.status == 409
+    err_payload = start_resp.json()
+    assert err_payload["code"] == "WORKSPACE_CONFIRMATION_REQUIRED"
+    assert Path(err_payload["workspace_inspection"]["recommended_path"]).resolve() == child.resolve()
+    assert runtime.cockpit_status()["running"] is False
+    assert not (bench / ".git").exists()
+
+    # 3. Direct SerialPipeline guard also refuses auto_init_git on a parent wrapper directory
+    direct_pipeline = SerialPipeline(
+        workspace_root=bench,
+        router=LLMRouter(registry=cfg.registry),
+        run_dir=tmp_path / "direct_run",
+    )
+    with pytest.raises(RuntimeError, match="itsdangerous"):
+        direct_pipeline.run("实现时间戳超前保护")
+    assert not (bench / ".git").exists()
+
+    # 4. Legacy recent_workspaces.json with parent folder auto-redirects to child repo on startup,
+    #    and select_workspace(remove_previous=...) cleans the parent entry from recents.
+    recent_file = cfg.paths.workspace_root / "recent_workspaces.json"
+    recent_file.write_text(
+        json.dumps([str(bench.resolve()), str(child.resolve())]), encoding="utf-8"
+    )
+    restarted = CockpitRuntime(
+        app_config=cfg,
+        billing_service=BillingService.from_app_config(cfg),
+    )
+    assert Path(restarted.cockpit_status()["workspace_root"]).resolve() == child.resolve()
+
+    sel_resp = app.handle(
+        "POST",
+        "/api/workspace/select",
+        json.dumps(
+            {"workspace_root": str(child), "remove_previous": str(bench)}
+        ).encode("utf-8"),
+        headers=headers,
+    )
+    assert sel_resp.status == 200
+    saved_recents = json.loads(recent_file.read_text(encoding="utf-8"))
+    assert str(bench.resolve()) not in saved_recents
+    assert str(child.resolve()) in saved_recents
+
+    # 5. Cockpit HTML includes the interactive workspace confirmation modal
+    index_html = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "agentic_swe"
+        / "dashboard"
+        / "static"
+        / "index.html"
+    ).read_text(encoding="utf-8")
+    assert 'id="workspaceConfirmModal"' in index_html
+    assert "WORKSPACE_CONFIRMATION_REQUIRED" in index_html

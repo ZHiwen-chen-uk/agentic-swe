@@ -40,6 +40,7 @@ from agentic_swe import __version__
 from agentic_swe.config import AppConfig, ProviderType
 from agentic_swe.core.billing import BillingService
 from agentic_swe.dashboard.run_manager import CockpitRuntime
+from agentic_swe.knowledge.workspace_memory import WorkspaceConfirmationRequiredError
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ class StartRunRequest(BaseModel):
     enable_librarian: bool = False
     read_only_audit: bool = False
     budget_usd: float | None = Field(default=None, gt=0.0)
+    force_workspace: bool = False
 
 
 class SteeringActionRequest(BaseModel):
@@ -151,6 +153,7 @@ class WorkspacePickRequest(BaseModel):
 
 class WorkspaceSelectRequest(BaseModel):
     workspace_root: str = Field(..., min_length=1)
+    remove_previous: str | None = None
 
 
 class ConfigureCLIWorkerRequest(BaseModel):
@@ -343,6 +346,20 @@ class DashboardApp:
                 target = qs.get("path", [None])[0]
                 return self._json_resp(HTTPStatus.OK, self.runtime.browse_directories(target))
 
+            if path == "/api/workspace/inspect":
+                if self.runtime is None:
+                    return self._json_resp(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "Cockpit runtime not configured."},
+                    )
+                target = qs.get("path", [None])[0]
+                try:
+                    return self._json_resp(HTTPStatus.OK, self.runtime.inspect_workspace(target))
+                except PermissionError as exc:
+                    return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
             if path == "/api/events/recent":
                 try:
                     limit = max(1, min(300, int(qs.get("limit", ["80"])[0])))
@@ -471,7 +488,10 @@ class DashboardApp:
                 try:
                     req = WorkspaceSelectRequest.model_validate(raw_data)
                     return self._json_resp(
-                        HTTPStatus.OK, self.runtime.select_workspace(req.workspace_root)
+                        HTTPStatus.OK,
+                        self.runtime.select_workspace(
+                            req.workspace_root, remove_previous=req.remove_previous
+                        ),
                     )
                 except PermissionError as exc:
                     return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
@@ -566,8 +586,19 @@ class DashboardApp:
                         enable_librarian=req.enable_librarian,
                         read_only_audit=req.read_only_audit,
                         budget_usd=req.budget_usd,
+                        force_workspace=req.force_workspace,
                     )
                     return self._json_resp(HTTPStatus.OK, info)
+                except WorkspaceConfirmationRequiredError as exc:
+                    return self._json_resp(
+                        HTTPStatus.CONFLICT,
+                        {
+                            "ok": False,
+                            "code": "WORKSPACE_CONFIRMATION_REQUIRED",
+                            "error": exc.inspection.message,
+                            "workspace_inspection": exc.inspection.model_dump(),
+                        },
+                    )
                 except PermissionError as exc:
                     return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                 except (ValidationError, ValueError) as exc:

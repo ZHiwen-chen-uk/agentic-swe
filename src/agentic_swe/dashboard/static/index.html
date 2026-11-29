@@ -1841,6 +1841,33 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL 7: PARENT / NON-PROJECT WORKSPACE GUARD ==================== -->
+  <div class="modal-backdrop" id="workspaceConfirmModal">
+    <div class="modal" style="width:min(600px,95vw);">
+      <div class="modal-head">
+        <strong id="wsConfirmTitle">⚠️ 检测到疑似误选外层父目录</strong>
+        <button class="mini-btn" type="button" id="closeWsConfirmModalBtn">✕</button>
+      </div>
+      <div style="padding:14px 18px;display:flex;flex-direction:column;gap:12px;">
+        <div style="padding:10px 12px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.38);color:#fde68a;font-size:13px;line-height:1.55;" id="wsConfirmMessage"></div>
+        <div style="font-size:12px;color:var(--muted);">
+          当前选中路径：<code class="mono" id="wsConfirmCurrentPath"></code>
+        </div>
+        <div id="wsConfirmCandidatesWrap" style="display:none;flex-direction:column;gap:8px;">
+          <div style="font-size:12px;font-weight:600;color:#93c5fd;">识别到的真实项目子目录（推荐点击切换）：</div>
+          <div id="wsConfirmCandidatesList" style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="warn" id="wsConfirmForceBtn" title="仅当您确实要在该外层目录初始化新仓库时使用">仍强制在当前目录继续（不推荐）</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="wsConfirmCancelBtn">取消</button>
+          <button type="button" class="primary" id="wsConfirmPrimaryBtn" style="display:none;">✅ 切换到推荐项目目录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     // Automatically attach per-session local X-Cockpit-Token on mutating requests (CSRF/Auth guard)
     (() => {
@@ -5038,8 +5065,97 @@
       document.getElementById("aiModal").classList.remove("open");
     });
 
-    // === Workspace Folder Picker, Multi-Project Memory & Switching ===
+    // === Workspace Folder Picker, Multi-Project Memory & Parent-Folder Guard ===
     let hydratedChatWorkspace = null;
+    let initialWorkspaceInspectionChecked = false;
+    const forceConfirmedWorkspaces = new Set();
+    let activeWsInspection = null;
+    let pendingWorkspaceRunContext = null; // { hasPendingRun: bool }
+
+    function closeWorkspaceConfirmModal() {
+      document.getElementById("workspaceConfirmModal")?.classList.remove("open");
+      pendingWorkspaceRunContext = null;
+    }
+
+    async function acceptRecommendedWorkspace(targetPath, parentToClean, autoStartAfterSwitch) {
+      closeWorkspaceConfirmModal();
+      await switchWorkspace(targetPath, parentToClean, true);
+      if (autoStartAfterSwitch) {
+        await handleComposerSubmit({ workspaceOverride: targetPath });
+      }
+    }
+
+    function openWorkspaceConfirmModal(inspection, runCtx = null) {
+      if (!inspection) return;
+      activeWsInspection = inspection;
+      pendingWorkspaceRunContext = runCtx;
+      const hasPendingRun = Boolean(runCtx && runCtx.hasPendingRun);
+
+      document.getElementById("wsConfirmTitle").textContent = "⚠️ " + (inspection.title || "检测到疑似误选外层父目录");
+      document.getElementById("wsConfirmMessage").textContent = inspection.message || "当前选中的目录不包含标准项目结构，请确认。";
+      document.getElementById("wsConfirmCurrentPath").textContent = inspection.workspace_root || activeWorkspace || "";
+
+      const candidates = Array.isArray(inspection.candidates) ? inspection.candidates : [];
+      const wrap = document.getElementById("wsConfirmCandidatesWrap");
+      const listEl = document.getElementById("wsConfirmCandidatesList");
+      const primaryBtn = document.getElementById("wsConfirmPrimaryBtn");
+
+      if (candidates.length > 0) {
+        wrap.style.display = "flex";
+        listEl.innerHTML = candidates.map((c, idx) => {
+          const badges = (c.markers || []).map((m) => `<span class="pill" style="font-size:10px;padding:1px 6px;">${escapeHtml(m)}</span>`).join(" ");
+          const actionLabel = hasPendingRun ? "✅ 切换并立即执行任务" : "✅ 切换到此项目";
+          return `
+            <div class="dag-node-row completed" style="align-items:center;gap:10px;">
+              <div style="min-width:0;flex:1;">
+                <div><strong>📁 ${escapeHtml(c.name)}</strong> ${idx === 0 ? '<span class="pill healthy" style="font-size:10px;">推荐</span>' : ""}</div>
+                <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;word-break:break-all;">${escapeHtml(c.path)}</div>
+                <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;">${badges}</div>
+              </div>
+              <button type="button" class="primary ws-cand-pick-btn" data-cand-idx="${idx}" style="white-space:nowrap;">${actionLabel}</button>
+            </div>
+          `;
+        }).join("");
+
+        listEl.querySelectorAll(".ws-cand-pick-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.getAttribute("data-cand-idx") || 0);
+            const chosen = candidates[idx];
+            if (chosen) {
+              acceptRecommendedWorkspace(chosen.path, inspection.workspace_root, hasPendingRun);
+            }
+          });
+        });
+
+        const first = candidates[0];
+        primaryBtn.style.display = "inline-flex";
+        primaryBtn.textContent = hasPendingRun
+          ? `✅ 切换到「${first.name}」并启动任务`
+          : `✅ 切换到「${first.name}」`;
+        primaryBtn.onclick = () => acceptRecommendedWorkspace(first.path, inspection.workspace_root, hasPendingRun);
+      } else {
+        wrap.style.display = "none";
+        listEl.innerHTML = "";
+        primaryBtn.style.display = "none";
+        primaryBtn.onclick = null;
+      }
+
+      document.getElementById("workspaceConfirmModal")?.classList.add("open");
+    }
+
+    document.getElementById("closeWsConfirmModalBtn")?.addEventListener("click", closeWorkspaceConfirmModal);
+    document.getElementById("wsConfirmCancelBtn")?.addEventListener("click", closeWorkspaceConfirmModal);
+    document.getElementById("wsConfirmForceBtn")?.addEventListener("click", async () => {
+      const targetWs = activeWsInspection?.workspace_root || activeWorkspace;
+      const shouldStart = Boolean(pendingWorkspaceRunContext && pendingWorkspaceRunContext.hasPendingRun);
+      if (targetWs) forceConfirmedWorkspaces.add(targetWs);
+      closeWorkspaceConfirmModal();
+      if (shouldStart) {
+        await handleComposerSubmit({ forceWorkspace: true });
+      } else if (targetWs) {
+        document.getElementById("composerHintLine").textContent = `当前项目: ${targetWs} · ⚠ 已手动确认使用当前外层目录`;
+      }
+    });
 
     function formatWorkspaceMemoryBadge(wm) {
       if (!wm || (!wm.wiki_file_count && !wm.rag_count && !wm.run_count)) {
@@ -5075,12 +5191,14 @@
       if (recentList) renderRecentWorkspaces(recentList);
     }
 
-    async function switchWorkspace(pathStr) {
+    async function switchWorkspace(pathStr, removePrevious = null, skipInspectModal = false) {
       if (!pathStr) return;
+      const payload = { workspace_root: pathStr };
+      if (removePrevious) payload.remove_previous = removePrevious;
       const resp = await fetch("/api/workspace/select", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspace_root: pathStr }),
+        body: JSON.stringify(payload),
       });
       const data = await resp.json();
       if (!resp.ok) {
@@ -5104,6 +5222,10 @@
       await fetchCockpitStatus();
       if (document.getElementById("view-knowledge")?.classList.contains("active")) {
         fetchKnowledge();
+      }
+      const insp = data.workspace_inspection || data.status?.workspace_inspection;
+      if (!skipInspectModal && insp && insp.needs_confirmation && !forceConfirmedWorkspaces.has(data.workspace_root)) {
+        openWorkspaceConfirmModal(insp, { hasPendingRun: false });
       }
     }
 
@@ -5136,6 +5258,10 @@
             (data.events || []).forEach((ev) => { appendEventRow(ev); applyEventToStations(ev); });
             renderWorkstationFloor();
             await fetchCockpitStatus();
+            const insp = data.workspace_inspection || data.status?.workspace_inspection;
+            if (insp && insp.needs_confirmation && !forceConfirmedWorkspaces.has(data.workspace_root)) {
+              openWorkspaceConfirmModal(insp, { hasPendingRun: false });
+            }
           } else {
             await switchWorkspace(data.workspace_root);
           }
@@ -5274,7 +5400,7 @@
         });
       })();
 
-      async function handleComposerSubmit() {
+      async function handleComposerSubmit(opts = {}) {
       const inp = document.getElementById("composerInput");
       const text = inp.value.trim();
       if (!text) return;
@@ -5294,15 +5420,12 @@
         return;
       }
 
-      if (!activeWorkspace) {
+      const targetWs = opts.workspaceOverride || activeWorkspace;
+      if (!targetWs) {
         document.getElementById("composerHintLine").textContent = "请先点击左上角 📁 选择项目文件夹";
         return;
       }
-      if (demoTimer) { clearInterval(demoTimer); demoTimer = null; document.getElementById("demoSimBtn").classList.remove("active"); document.getElementById("demoSimBtn").textContent = "▶ 演示"; }
-      stationStates = {};
-      agentTraces = {};
-      seenChatEventIds.clear();
-      renderWorkstationFloor();
+      const allowForce = Boolean(opts.forceWorkspace || forceConfirmedWorkspaces.has(targetWs));
 
       const selectedBudgetUsd = getSelectedBudgetUsd();
       const resp = await fetch("/api/runs/start", {
@@ -5310,27 +5433,38 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           goal: text,
-          workspace_root: activeWorkspace,
+          workspace_root: targetWs,
           budget_usd: selectedBudgetUsd,
           enable_parallel: document.getElementById("optParallel").checked,
           enable_critic: document.getElementById("optCritic").checked,
           require_approval: document.getElementById("optApproval").checked,
           enable_librarian: document.getElementById("optLibrarian").checked,
           read_only_audit: document.getElementById("optReadOnly").checked,
+          force_workspace: allowForce,
         }),
       });
       const data = await resp.json();
       if (!resp.ok) {
+        if (resp.status === 409 && data.code === "WORKSPACE_CONFIRMATION_REQUIRED" && data.workspace_inspection) {
+          document.getElementById("composerHintLine").textContent = "⚠ 已拦截启动：检测到疑似误选外层父目录，请在弹窗中确认项目路径";
+          openWorkspaceConfirmModal(data.workspace_inspection, { hasPendingRun: true });
+          return;
+        }
         document.getElementById("composerHintLine").textContent = "启动失败: " + (data.error || resp.status);
         return;
       }
-      appendChatBubble(`你 · ${folderBasename(activeWorkspace)}`, text, "user");
+      if (demoTimer) { clearInterval(demoTimer); demoTimer = null; document.getElementById("demoSimBtn").classList.remove("active"); document.getElementById("demoSimBtn").textContent = "▶ 演示"; }
+      stationStates = {};
+      agentTraces = {};
+      seenChatEventIds.clear();
+      renderWorkstationFloor();
+      appendChatBubble(`你 · ${folderBasename(targetWs)}`, text, "user");
       inp.value = "";
       document.getElementById("eventFeed").innerHTML = "";
       fetchCockpitStatus();
     }
 
-    document.getElementById("composerSendBtn").addEventListener("click", handleComposerSubmit);
+    document.getElementById("composerSendBtn").addEventListener("click", () => handleComposerSubmit());
     document.getElementById("composerInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -5450,6 +5584,16 @@
         !document.getElementById("chatMessages").children.length
       ) {
         hydrateWorkspaceChatMessages(data.workspace_root, data.chat_messages || []);
+      }
+      if (!initialWorkspaceInspectionChecked && data.workspace_inspection) {
+        initialWorkspaceInspectionChecked = true;
+        if (
+          !data.running &&
+          data.workspace_inspection.needs_confirmation &&
+          !forceConfirmedWorkspaces.has(data.workspace_root)
+        ) {
+          openWorkspaceConfirmModal(data.workspace_inspection, { hasPendingRun: false });
+        }
       }
 
       const st = data.state;
