@@ -149,6 +149,10 @@ class WorkspacePickRequest(BaseModel):
     initial_dir: str | None = None
 
 
+class WorkspaceSelectRequest(BaseModel):
+    workspace_root: str = Field(..., min_length=1)
+
+
 class ConfigureCLIWorkerRequest(BaseModel):
     seat_id: str = Field(..., min_length=1, max_length=60)
     enabled: bool | None = None
@@ -403,6 +407,7 @@ class DashboardApp:
                 "/api/cli_workers/mode",
                 "/api/settings/global",
                 "/api/workspace/pick",
+                "/api/workspace/select",
             ):
                 return self._json_resp(
                     HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Cockpit runtime not configured."}
@@ -457,6 +462,21 @@ class DashboardApp:
                     return self._json_resp(
                         HTTPStatus.OK, self.runtime.pick_workspace_folder(req.initial_dir)
                     )
+                except PermissionError as exc:
+                    return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except (ValidationError, ValueError, RuntimeError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/workspace/select" and self.runtime is not None:
+                try:
+                    req = WorkspaceSelectRequest.model_validate(raw_data)
+                    return self._json_resp(
+                        HTTPStatus.OK, self.runtime.select_workspace(req.workspace_root)
+                    )
+                except PermissionError as exc:
+                    return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except RuntimeError as exc:
+                    return self._json_resp(HTTPStatus.CONFLICT, {"error": str(exc)})
                 except (ValidationError, ValueError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 

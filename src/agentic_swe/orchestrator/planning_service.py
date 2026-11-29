@@ -62,6 +62,7 @@ class PlanningService:
         architect_max_steps: int,
         max_plan_validation_retries: int,
         global_rules_prompt: str = "",
+        project_memory_prompt: str = "",
         enforce_chinese_output: bool = False,
         steering_callback: SteeringCallback | None = None,
         sync_cost_fn: Callable[[ProjectState], None] | None = None,
@@ -73,6 +74,7 @@ class PlanningService:
         self.architect_max_steps = architect_max_steps
         self.max_plan_validation_retries = max_plan_validation_retries
         self.global_rules_prompt = global_rules_prompt
+        self.project_memory_prompt = project_memory_prompt
         self.enforce_chinese_output = enforce_chinese_output
         self.steering_callback = steering_callback
         self._sync_cost = sync_cost_fn or (lambda _st: None)
@@ -127,6 +129,7 @@ class PlanningService:
                 goal=state.goal,
                 repo_overview=repo_overview,
                 wiki_index=wiki_index,
+                project_memory=self.project_memory_prompt,
                 completed_nodes=completed_nodes or None,
                 replan_feedback=replan_feedback,
                 validation_errors=validation_errors,

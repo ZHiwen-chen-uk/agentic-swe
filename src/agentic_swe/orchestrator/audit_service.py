@@ -37,6 +37,7 @@ class ReadOnlyAuditService:
         critic_max_steps: int = 12,
         shell_timeout_sec: float = 60.0,
         global_rules_prompt: str = "",
+        project_memory_prompt: str = "",
         enforce_chinese_output: bool = False,
         steering_callback: SteeringCallback | None = None,
         sync_cost_fn: Callable[[ProjectState], None] | None = None,
@@ -49,6 +50,7 @@ class ReadOnlyAuditService:
         self.critic_max_steps = critic_max_steps
         self.shell_timeout_sec = shell_timeout_sec
         self.global_rules_prompt = global_rules_prompt
+        self.project_memory_prompt = project_memory_prompt
         self.enforce_chinese_output = enforce_chinese_output
         self.steering_callback = steering_callback
         self._sync_cost = sync_cost_fn or (lambda _st: None)
@@ -97,6 +99,7 @@ class ReadOnlyAuditService:
             repo_overview=repo_overview,
             repo_map=repo_map,
             wiki_index=wiki_index,
+            project_memory=self.project_memory_prompt,
             steering_callback=self.steering_callback,
             step_callback=self._make_step_cb(
                 event_bus, role="architect", worker_id="station_architect"
@@ -209,6 +212,7 @@ class ReadOnlyAuditService:
             repo_overview=repo_overview,
             repo_map=repo_map,
             wiki_index=wiki_index,
+            project_memory=self.project_memory_prompt,
             steering_callback=self.steering_callback,
             step_callback=self._make_step_cb(
                 event_bus, role="architect", worker_id="station_architect"

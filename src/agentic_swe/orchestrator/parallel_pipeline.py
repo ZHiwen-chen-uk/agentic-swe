@@ -479,6 +479,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 repo_overview=repo_overview,
                 repo_map=repo_map,
                 wiki_index=wiki_index,
+                project_memory=self.config.project_memory_prompt,
                 completed_nodes=completed_nodes or None,
                 replan_feedback=replan_feedback,
                 critic_feedback=critic_feedback,

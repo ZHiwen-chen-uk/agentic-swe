@@ -34,6 +34,7 @@ from agentic_swe.core.steering import BudgetDecision, SteeringController
 from agentic_swe.knowledge.context_packer import ContextPacker, JsonlRAGStore
 from agentic_swe.knowledge.repo_map import RepoMapBuilder
 from agentic_swe.knowledge.wiki_manager import WikiManager, compute_dependencies_hash
+from agentic_swe.knowledge.workspace_memory import WorkspaceMemoryStore
 from agentic_swe.orchestrator.gates import IntegrationGateConfig
 from agentic_swe.orchestrator.parallel_pipeline import ParallelDAGPipeline, ParallelPipelineConfig
 from agentic_swe.orchestrator.pipeline import PipelineResult
@@ -229,8 +230,9 @@ class CockpitRuntime:
     ) -> None:
         self.app_config = app_config
         self.billing_service = billing_service
-        self.wiki_manager = wiki_manager or WikiManager(
-            project_wiki_dir=app_config.paths.workspace_root / "project_wiki",
+        self._explicit_wiki_manager = wiki_manager
+        self.workspace_memory = WorkspaceMemoryStore(
+            app_config.paths.workspace_root / "projects",
             global_wiki_dir=app_config.paths.global_wiki_dir,
         )
         self._router_factory = router_factory or (
@@ -271,6 +273,61 @@ class CockpitRuntime:
             else None
         )
         self._control_audit_path = app_config.paths.workspace_root / "control_audit.jsonl"
+        self._restore_initial_workspace()
+
+    @property
+    def wiki_manager(self) -> WikiManager:
+        if self._explicit_wiki_manager is not None:
+            return self._explicit_wiki_manager
+        return self.workspace_memory.for_workspace(self._active_workspace).wiki_manager
+
+    def wiki_manager_for(self, workspace_root: str | Path) -> WikiManager:
+        if self._explicit_wiki_manager is not None:
+            return self._explicit_wiki_manager
+        return self.workspace_memory.for_workspace(workspace_root).wiki_manager
+
+    def _restore_initial_workspace(self) -> None:
+        """Restore the most recent valid workspace and its retained session on Cockpit startup."""
+        if self._recent_workspaces_file.is_file():
+            try:
+                raw = json.loads(self._recent_workspaces_file.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    for item in raw:
+                        if not isinstance(item, str) or not item.strip():
+                            continue
+                        cand = Path(item).expanduser().resolve()
+                        if not cand.is_dir():
+                            continue
+                        try:
+                            self._validate_workspace_allowed(cand)
+                        except PermissionError:
+                            continue
+                        self._active_workspace = str(cand)
+                        break
+            except (OSError, json.JSONDecodeError):
+                pass
+        with self._lock:
+            self._restore_workspace_session_locked(Path(self._active_workspace).resolve())
+
+    def _restore_workspace_session_locked(self, ws_path: Path) -> None:
+        """Load persisted session pointers, agent traces, and events for `ws_path` (caller holds _lock)."""
+        sess = self.workspace_memory.load_session(ws_path)
+        self._active_workspace = str(ws_path)
+        self._active_run_id = sess.last_run_id
+        st_path = Path(sess.last_state_path) if sess.last_state_path else None
+        ev_path = Path(sess.last_events_path) if sess.last_events_path else None
+        self._active_state_path = st_path if (st_path and st_path.is_file()) else None
+        self._active_events_path = ev_path if (ev_path and ev_path.is_file()) else None
+        self._last_result = None
+        self._last_error = sess.last_error
+        self._agent_traces = {k: dict(v) for k, v in sess.agent_traces.items()}
+        if self._active_events_path is not None:
+            self._recent_events = EventBus.read_events(self._active_events_path)[-300:]
+            run_folder = self._active_events_path.parent
+            if run_folder not in self.billing_service.scan_roots:
+                self.billing_service.scan_roots.append(run_folder)
+        else:
+            self._recent_events = []
 
     def _record_control_audit(self, action: str, detail: dict[str, Any]) -> None:
         """Append a scrubbed JSONL audit entry for sensitive Cockpit control-plane mutations."""
@@ -329,10 +386,52 @@ class CockpitRuntime:
             self._active_workspace = norm
         return items
 
+    def select_workspace(self, workspace_root: str) -> dict[str, Any]:
+        """Switch the active project directory and restore its retained session & project memory."""
+        ws_path = Path(workspace_root).expanduser().resolve()
+        if not ws_path.is_dir():
+            raise ValueError(f"项目文件夹不存在：'{ws_path}'")
+        self._validate_workspace_allowed(ws_path)
+
+        with self._lock:
+            current_ws = Path(self._active_workspace).expanduser().resolve()
+            if self._running and current_ws != ws_path:
+                raise RuntimeError(
+                    "当前项目有任务正在运行，请等待完成或先点击「强制中止」后再切换项目文件夹。"
+                )
+            if not self._running and self._active_run_id is not None and current_ws.is_dir():
+                self.workspace_memory.update_live_pointers(
+                    current_ws,
+                    run_id=self._active_run_id,
+                    state_path=self._active_state_path,
+                    events_path=self._active_events_path,
+                    last_error=self._last_error,
+                    agent_traces=self._agent_traces,
+                )
+
+        recent = self._remember_workspace(str(ws_path))
+        with self._lock:
+            if not self._running:
+                self._restore_workspace_session_locked(ws_path)
+                self.steering.reset()
+
+        self._record_control_audit("select_workspace", {"workspace_root": str(ws_path)})
+        return {
+            "ok": True,
+            "workspace_root": str(ws_path),
+            "recent": recent,
+            "status": self.cockpit_status(),
+            "events": self.recent_events(limit=80),
+        }
+
     def pick_workspace_folder(self, initial_dir: str | None = None) -> dict[str, Any]:
         chosen = self._folder_picker(initial_dir or self._active_workspace)
         if not chosen:
             return {"ok": False, "cancelled": True, "workspace_root": self._active_workspace}
+        chosen_path = Path(chosen).expanduser().resolve()
+        if chosen_path.is_dir() and not self._running:
+            switched = self.select_workspace(str(chosen_path))
+            return {"cancelled": False, **switched}
         recent = self._remember_workspace(chosen)
         return {"ok": True, "cancelled": False, "workspace_root": chosen, "recent": recent}
 
@@ -1148,13 +1247,63 @@ class CockpitRuntime:
             if len(self._recent_events) > 400:
                 self._recent_events = self._recent_events[-300:]
             self._record_agent_trace_locked(ev)
+            active_ws = self._active_workspace
             subscribers = list(self._sse_queues)
+
+        self._persist_chat_from_event(active_ws, ev)
 
         for q in subscribers:
             try:
                 q.put_nowait(ev)
             except queue.Full:
                 continue
+
+    def _persist_chat_from_event(self, workspace_root: str, ev: PipelineEvent) -> None:
+        """Persist key milestone chat bubbles per workspace so switching projects retains history."""
+        et = ev.event_type
+        data = ev.data or {}
+        ev_key = ev.event_id or f"{et}:{ev.timestamp}:{(ev.summary or '')[:40]}"
+        if et == "ARCHITECT_PLAN_CREATED":
+            plan_txt = str(data.get("summary") or ev.summary or "").strip()
+            if plan_txt:
+                self.workspace_memory.append_chat_bubble(
+                    workspace_root,
+                    role_label="方案决策官 (Architect)",
+                    text=plan_txt,
+                    cls="plan",
+                    event_key=ev_key,
+                )
+        elif et == "CRITIC_REVIEW_FINISHED" and data.get("read_only_audit"):
+            critic_txt = str(data.get("summary") or ev.summary or "").strip()
+            if critic_txt:
+                self.workspace_memory.append_chat_bubble(
+                    workspace_root,
+                    role_label="⚔ 红队反方 (Critic) 修改与优化意见",
+                    text=critic_txt,
+                    cls="plan",
+                    event_key=ev_key,
+                )
+        elif et in ("PIPELINE_ESCALATED", "PIPELINE_ABORTED", "PIPELINE_PAUSED"):
+            title = (
+                "⏹ 任务已中止 (已原子回滚)"
+                if et == "PIPELINE_ABORTED"
+                else ("⏸ 任务已暂停" if et == "PIPELINE_PAUSED" else "⚠ 流水线异常中断 · 已触发保护回滚")
+            )
+            self.workspace_memory.append_chat_bubble(
+                workspace_root,
+                role_label=title,
+                text=ev.summary or "请查看右侧事件流，或点击顶部「🔄 重置工作台」重新开始。",
+                cls="error",
+                event_key=ev_key,
+            )
+        elif et == "PIPELINE_COMPLETED":
+            self.workspace_memory.append_chat_bubble(
+                workspace_root,
+                role_label="✅ 协作任务完成",
+                text=ev.summary or "全部 DAG 节点已通过确定性门禁并落盘检查点。",
+                cls="plan",
+                event_key=ev_key,
+            )
 
     # === Live Pipeline Execution ===
 
@@ -1207,6 +1356,22 @@ class CockpitRuntime:
             self._recent_events.clear()
             self._agent_traces.clear()
             self.steering.reset()
+
+        self.workspace_memory.update_live_pointers(
+            ws_path,
+            run_id=run_id,
+            state_path=run_dir / "state.json",
+            events_path=run_dir / "events.jsonl",
+            last_error=None,
+            agent_traces={},
+        )
+        self.workspace_memory.append_chat_bubble(
+            ws_path,
+            role_label="你 (研发目标)",
+            text=cleaned_goal,
+            cls="user",
+            event_key=f"{run_id}:goal",
+        )
 
         if run_dir not in self.billing_service.scan_roots:
             self.billing_service.scan_roots.append(run_dir)
@@ -1319,17 +1484,25 @@ class CockpitRuntime:
             self._active_event_bus = event_bus
         router = self._router_factory(self.app_config, tracker)
 
-        rag_path = self.app_config.paths.rag_dir / "pitfalls.jsonl"
+        proj_mem = self.workspace_memory.for_workspace(ws_path)
+        active_wm = self.wiki_manager_for(ws_path)
+        rag_path = proj_mem.rag_jsonl_path
         wiki_dirs = [
             ws_path / "wiki",
             ws_path / "docs",
-            self.wiki_manager.project_wiki_dir,
-            self.wiki_manager.global_wiki_dir,
+            active_wm.project_wiki_dir,
+            active_wm.global_wiki_dir,
         ]
+        default_wiki_sections = (
+            {"coder": ["workspace_history.md"], "tester": ["workspace_history.md"]}
+            if (active_wm.project_wiki_dir / "workspace_history.md").is_file()
+            else {}
+        )
         packer = ContextPacker(
             ws_path,
             wiki_dirs=wiki_dirs,
             rag_store=JsonlRAGStore(rag_path),
+            role_default_wiki_sections=default_wiki_sections,
         )
         roster_snap = self.get_roster()
         worker_pools = roster_snap.get("worker_pools") or {}
@@ -1338,6 +1511,7 @@ class CockpitRuntime:
         detected_venv = ws_path / ".venv"
         venv_path = detected_venv if detected_venv.is_dir() else None
         gs = self.global_settings.get()
+        project_memory_brief = self.workspace_memory.build_memory_brief(ws_path)
         cfg = ParallelPipelineConfig(
             max_fix_rounds=self.app_config.orchestrator.max_fix_rounds,
             max_replans=self.app_config.orchestrator.max_replans,
@@ -1349,6 +1523,7 @@ class CockpitRuntime:
             enable_librarian=enable_librarian,
             read_only_audit=read_only_audit,
             global_rules_prompt=gs.build_prompt_addendum(),
+            project_memory_prompt=project_memory_brief,
             enforce_chinese_output=gs.enforce_chinese_ui_descriptions,
             shell_timeout_sec=self.app_config.safety.shell_timeout_sec,
             shell_allowlist_mode=self.app_config.safety.shell_allowlist_mode,
@@ -1363,7 +1538,7 @@ class CockpitRuntime:
             router=router,
             config=cfg,
             context_packer=packer,
-            wiki_manager=self.wiki_manager,
+            wiki_manager=active_wm,
             rag_jsonl_path=rag_path,
             run_dir=run_dir,
             venv_path=venv_path,
@@ -1377,8 +1552,10 @@ class CockpitRuntime:
         )
 
         def _worker() -> None:
+            final_state: ProjectState | None = None
             try:
                 result = pipeline.run(cleaned_goal, run_id=run_id)
+                final_state = result.state
                 with self._lock:
                     self._last_result = result
             except Exception as exc:
@@ -1397,12 +1574,47 @@ class CockpitRuntime:
                                 if node.status == "in_progress":
                                     node.status = "failed"
                             st.save(st_path)
+                        final_state = st
                     except (OSError, ValueError):
                         logger.debug("Failed to persist escalated fallback state to %s", st_path)
                 event_bus.emit("PIPELINE_ESCALATED", summary=f"流水线异常中断：{err_msg}")
             finally:
                 with self._lock:
                     self._running = False
+                    traces_snap = {k: dict(v) for k, v in self._agent_traces.items()}
+                    err_snap = self._last_error
+                if final_state is None and (run_dir / "state.json").is_file():
+                    try:
+                        final_state = ProjectState.load(run_dir / "state.json")
+                    except (OSError, ValueError):
+                        final_state = None
+                mod_files: list[str] = []
+                if final_state is not None:
+                    for nid in final_state.completed_node_ids():
+                        n_obj = final_state.nodes.get(nid)
+                        if n_obj is not None:
+                            mod_files.extend(n_obj.target_files)
+                            mod_files.extend(n_obj.test_files)
+                self.workspace_memory.record_run_outcome(
+                    ws_path,
+                    run_id=run_id,
+                    goal=cleaned_goal,
+                    status=final_state.status if final_state is not None else "escalated",
+                    plan_summary=(final_state.plan_summary or "") if final_state is not None else "",
+                    completed_nodes=final_state.completed_node_ids() if final_state is not None else [],
+                    modified_files=mod_files,
+                    commit_sha=(
+                        final_state.last_good_commit_sha
+                        if final_state is not None
+                        else None
+                    ),
+                    cost_usd=tracker.total_cost_usd,
+                    read_only_audit=read_only_audit,
+                    state_path=run_dir / "state.json",
+                    events_path=events_path,
+                    last_error=err_snap,
+                    agent_traces=traces_snap,
+                )
 
         t = threading.Thread(target=_worker, daemon=True, name=f"pipeline-{run_id}")
         with self._lock:
@@ -1448,6 +1660,7 @@ class CockpitRuntime:
         )
         pct_used = round((spent_usd / active_limit) * 100.0, 1) if active_limit > 0 else 0.0
 
+        sess = self.workspace_memory.load_session(ws)
         return {
             "running": running,
             "active_run_id": run_id,
@@ -1457,6 +1670,8 @@ class CockpitRuntime:
             "steering": self.steering.status_snapshot(),
             "state": state_dict,
             "agent_traces": traces_copy,
+            "chat_messages": [b.model_dump() for b in sess.chat_messages],
+            "workspace_memory": self.workspace_memory.summary_snapshot(ws),
             "global_settings": self.get_global_settings(),
             "live_budget": {
                 "default_budget_usd": default_budget,
@@ -1487,11 +1702,17 @@ class CockpitRuntime:
         deps_hash = compute_dependencies_hash(target_ws) if target_ws.is_dir() else ""
 
         current_sha: str | None = None
-        status = self.cockpit_status()
-        if status.get("state"):
-            current_sha = status["state"].get("last_good_commit_sha")
+        if str(target_ws) == str(Path(self._active_workspace).expanduser().resolve()):
+            status = self.cockpit_status()
+            if status.get("state"):
+                current_sha = status["state"].get("last_good_commit_sha")
+        if current_sha is None:
+            ws_sess = self.workspace_memory.load_session(target_ws)
+            if ws_sess.run_records:
+                current_sha = ws_sess.run_records[-1].commit_sha
 
-        wiki_snap = self.wiki_manager.snapshot(
+        wm = self.wiki_manager_for(target_ws)
+        wiki_snap = wm.snapshot(
             current_commit_sha=current_sha,
             current_deps_hash=deps_hash,
         )
@@ -1499,6 +1720,7 @@ class CockpitRuntime:
             "workspace_root": str(target_ws),
             "repo_map": repo_map.model_dump() if repo_map is not None else None,
             "wiki": wiki_snap.model_dump(),
+            "workspace_memory": self.workspace_memory.summary_snapshot(target_ws),
         }
 
     def apply_steering(self, action: str, hint: str = "") -> dict[str, Any]:
@@ -1511,6 +1733,12 @@ class CockpitRuntime:
             if not hint.strip():
                 raise ValueError("Hint text cannot be empty for inject_hint.")
             self.steering.inject_hint(hint)
+            self.workspace_memory.append_chat_bubble(
+                self._active_workspace,
+                role_label="你 (热干预 Hint)",
+                text=hint.strip(),
+                cls="hint",
+            )
         elif act == "abort":
             self.steering.abort(hint or "Aborted from Cockpit UI.")
         else:
@@ -1539,6 +1767,7 @@ class CockpitRuntime:
                 }
 
         with self._lock:
+            active_ws = self._active_workspace
             self._running = False
             self._active_run_id = None
             self._active_state_path = None
@@ -1550,6 +1779,8 @@ class CockpitRuntime:
             self._recent_events.clear()
             self._agent_traces.clear()
             self.steering.reset()
+
+        self.workspace_memory.clear_active_workbench(active_ws)
 
         return {
             "ok": True,

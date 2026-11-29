@@ -82,6 +82,7 @@ def build_architect_task_prompt(
     repo_overview: str = "",
     repo_map: str = "",
     wiki_index: list[str] | None = None,
+    project_memory: str = "",
     completed_nodes: list[TaskNode] | None = None,
     replan_feedback: str = "",
     critic_feedback: str = "",
@@ -100,6 +101,11 @@ def build_architect_task_prompt(
         sections.append(
             "## Available Wiki Section IDs (pass in `context_refs.wiki_sections`)\n"
             + "\n".join(f"- {item}" for item in wiki_index)
+        )
+
+    if project_memory.strip():
+        sections.append(
+            "## Retained Workspace Memory (This Project Only)\n" + project_memory.strip()
         )
 
     if completed_nodes:
@@ -179,6 +185,7 @@ class ArchitectAgent:
         repo_overview: str = "",
         repo_map: str = "",
         wiki_index: list[str] | None = None,
+        project_memory: str = "",
         completed_nodes: list[TaskNode] | None = None,
         replan_feedback: str = "",
         critic_feedback: str = "",
@@ -192,6 +199,7 @@ class ArchitectAgent:
             repo_overview=repo_overview,
             repo_map=repo_map,
             wiki_index=wiki_index,
+            project_memory=project_memory,
             completed_nodes=completed_nodes,
             replan_feedback=replan_feedback,
             critic_feedback=critic_feedback,
@@ -219,6 +227,7 @@ class ArchitectAgent:
         repo_overview: str = "",
         repo_map: str = "",
         wiki_index: list[str] | None = None,
+        project_memory: str = "",
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
         step_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentRunResult[BaseModel]:
@@ -231,6 +240,10 @@ class ArchitectAgent:
         if wiki_index:
             sections.append(
                 "## Available Wiki Sections\n" + "\n".join(f"- {item}" for item in wiki_index)
+            )
+        if project_memory.strip():
+            sections.append(
+                "## Retained Workspace Memory (This Project Only)\n" + project_memory.strip()
             )
         sections.append(
             "## Output Requirement\n"

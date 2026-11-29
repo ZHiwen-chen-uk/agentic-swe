@@ -1237,7 +1237,7 @@
                 <label><input type="checkbox" id="optParallel" checked /> Worktree 并行</label>
                 <label><input type="checkbox" id="optCritic" checked /> Critic 红队</label>
                 <label><input type="checkbox" id="optApproval" /> 人工审批</label>
-                <label><input type="checkbox" id="optLibrarian" /> Librarian 蒸馏</label>
+                <label title="自动将每次完成的架构演进与踩坑经验持久化至当前项目的专属 Wiki 与 RAG 记忆库"><input type="checkbox" id="optLibrarian" checked /> Librarian 蒸馏</label>
                 <label title="严格只读查阅源码并输出报告，不修改代码；勾选「Critic 红队」时将由决策层与反方共同给出双视角自检与优化意见"><input type="checkbox" id="optReadOnly" /> 📖 只读分析</label>
               </div>
               <div class="composer-right">
@@ -1325,10 +1325,24 @@
           </div>
           <div class="panel">
             <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
-              <strong>项目热 Wiki（commit_sha 过期检测）</strong>
+              <strong>项目热 Wiki（每个项目独立隔离 · commit_sha 过期检测）</strong>
               <span style="font-size:11px;color:var(--muted);" id="wikiDirMeta"></span>
             </div>
             <div id="wikiFilesList"></div>
+          </div>
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+              <strong>🧠 当前项目历史任务演进记忆</strong>
+              <span style="font-size:11px;color:var(--muted);" id="runHistoryMeta"></span>
+            </div>
+            <div id="runHistoryList"></div>
+          </div>
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+              <strong>🛠️ 当前项目专属踩坑经验库 (RAG pitfalls)</strong>
+              <span style="font-size:11px;color:var(--muted);" id="ragPitfallsMeta"></span>
+            </div>
+            <div id="ragPitfallsList"></div>
           </div>
           <div class="panel">
             <strong style="display:block;margin-bottom:8px;">全局个人偏好待确认提案 (user_preferences.md)</strong>
@@ -5024,14 +5038,73 @@
       document.getElementById("aiModal").classList.remove("open");
     });
 
-    // === Workspace Folder Picker & Browser ===
-    function setActiveWorkspace(pathStr, recentList = null) {
+    // === Workspace Folder Picker, Multi-Project Memory & Switching ===
+    let hydratedChatWorkspace = null;
+
+    function formatWorkspaceMemoryBadge(wm) {
+      if (!wm || (!wm.wiki_file_count && !wm.rag_count && !wm.run_count)) {
+        return "独立记忆库已就绪";
+      }
+      return `🧠 已载入项目记忆：${wm.wiki_file_count || 0} 篇 Wiki · ${wm.rag_count || 0} 条经验 · ${wm.run_count || 0} 次历史任务`;
+    }
+
+    function hydrateWorkspaceChatMessages(wsPath, messages) {
+      const box = document.getElementById("chatMessages");
+      box.innerHTML = "";
+      seenChatEventIds.clear();
+      const list = Array.isArray(messages) ? messages : [];
+      if (list.length > 0) {
+        document.getElementById("welcomeHero").style.display = "none";
+        list.forEach((m) => {
+          if (m.event_key) seenChatEventIds.add(m.event_key);
+          appendChatBubble(m.role_label || "系统", m.text || "", m.cls || "");
+        });
+      } else {
+        document.getElementById("welcomeHero").style.display = "block";
+      }
+      hydratedChatWorkspace = wsPath || null;
+    }
+
+    function setActiveWorkspace(pathStr, recentList = null, wmSummary = null) {
       if (!pathStr) return;
       activeWorkspace = pathStr;
       document.getElementById("activeFolderLabel").textContent = folderBasename(pathStr);
       document.getElementById("headerPickFolderBtn").title = pathStr;
-      document.getElementById("composerHintLine").textContent = `当前项目: ${pathStr}`;
+      const memTag = wmSummary ? ` · ${formatWorkspaceMemoryBadge(wmSummary)}` : "";
+      document.getElementById("composerHintLine").textContent = `当前项目: ${pathStr}${memTag}`;
       if (recentList) renderRecentWorkspaces(recentList);
+    }
+
+    async function switchWorkspace(pathStr) {
+      if (!pathStr) return;
+      const resp = await fetch("/api/workspace/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspace_root: pathStr }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById("composerHintLine").textContent = "⚠ 切换项目失败: " + (data.error || resp.status);
+        return;
+      }
+      stationStates = {};
+      agentTraces = (data.status && data.status.agent_traces) ? { ...data.status.agent_traces } : {};
+      document.getElementById("inlineApprovalSlot").innerHTML = "";
+      delete document.getElementById("inlineApprovalSlot").dataset.budgetSig;
+      document.getElementById("inlineDagSlot").innerHTML = "";
+      document.getElementById("eventFeed").innerHTML = "";
+
+      setActiveWorkspace(data.workspace_root, data.recent, data.status?.workspace_memory || null);
+      hydrateWorkspaceChatMessages(data.workspace_root, data.status?.chat_messages || []);
+      (data.events || []).forEach((ev) => {
+        appendEventRow(ev);
+        applyEventToStations(ev);
+      });
+      renderWorkstationFloor();
+      await fetchCockpitStatus();
+      if (document.getElementById("view-knowledge")?.classList.contains("active")) {
+        fetchKnowledge();
+      }
     }
 
     function renderRecentWorkspaces(list) {
@@ -5039,7 +5112,7 @@
       box.innerHTML = (list || []).map((p) => `
         <button class="ws-recent-item ${p === activeWorkspace ? "active" : ""}"
                 title="${escapeHtml(p)}"
-                onclick="setActiveWorkspace('${escapeHtml(p).replace(/\\/g, "\\\\")}')">
+                onclick="switchWorkspace('${escapeHtml(p).replace(/\\/g, "\\\\")}')">
           <span>📁</span><span>${escapeHtml(folderBasename(p))}</span>
         </button>
       `).join("") || '<div class="empty">点击上方「＋ 选择」</div>';
@@ -5054,7 +5127,18 @@
       if (resp.ok) {
         const data = await resp.json();
         if (data.ok && data.workspace_root) {
-          setActiveWorkspace(data.workspace_root, data.recent);
+          if (data.status) {
+            stationStates = {};
+            agentTraces = data.status.agent_traces ? { ...data.status.agent_traces } : {};
+            document.getElementById("eventFeed").innerHTML = "";
+            setActiveWorkspace(data.workspace_root, data.recent, data.status.workspace_memory || null);
+            hydrateWorkspaceChatMessages(data.workspace_root, data.status.chat_messages || []);
+            (data.events || []).forEach((ev) => { appendEventRow(ev); applyEventToStations(ev); });
+            renderWorkstationFloor();
+            await fetchCockpitStatus();
+          } else {
+            await switchWorkspace(data.workspace_root);
+          }
           return;
         }
       }
@@ -5092,8 +5176,8 @@
     });
     document.getElementById("confirmDirBtn").addEventListener("click", () => {
       const chosen = document.getElementById("dirManualInput").value.trim();
-      if (chosen) setActiveWorkspace(chosen);
       document.getElementById("dirModal").classList.remove("open");
+      if (chosen) switchWorkspace(chosen);
     });
 
     // === Codex Thread & Composer ===
@@ -5356,9 +5440,16 @@
       }
 
       if (!activeWorkspace && data.workspace_root) {
-        setActiveWorkspace(data.workspace_root, data.recent_workspaces);
+        setActiveWorkspace(data.workspace_root, data.recent_workspaces, data.workspace_memory || null);
       } else if (data.recent_workspaces) {
         renderRecentWorkspaces(data.recent_workspaces);
+      }
+      if (
+        data.workspace_root &&
+        hydratedChatWorkspace !== data.workspace_root &&
+        !document.getElementById("chatMessages").children.length
+      ) {
+        hydrateWorkspaceChatMessages(data.workspace_root, data.chat_messages || []);
       }
 
       const st = data.state;
@@ -5772,6 +5863,32 @@
           <span class="pill ${f.is_stale ? "warning" : "healthy"}">${f.is_stale ? "已过期" : "最新"}</span>
         </div>
       `).join("") || '<div class="empty">暂无项目 Wiki</div>';
+
+      const wm = data.workspace_memory || {};
+      document.getElementById("runHistoryMeta").textContent = `累计 ${wm.run_count || 0} 次任务记录`;
+      document.getElementById("runHistoryList").innerHTML = (wm.run_records || []).map((r) => `
+        <div class="dag-node-row ${escapeHtml(r.status || "")}">
+          <div style="min-width:0;">
+            <div><strong>${escapeHtml((r.goal || "").slice(0, 120))}</strong></div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px;">
+              ${escapeHtml((r.updated_at || "").slice(0, 16).replace("T", " "))}
+              ${r.commit_sha ? ` · SHA <code class="mono">${escapeHtml(r.commit_sha.slice(0, 8))}</code>` : ""}
+              ${r.plan_summary ? ` · ${escapeHtml(r.plan_summary.slice(0, 100))}` : ""}
+            </div>
+          </div>
+          <span class="pill ${escapeHtml(r.status || "")}">${escapeHtml(fmtPipelineStatus(r.status || "idle"))}</span>
+        </div>
+      `).join("") || '<div class="empty">该项目暂无历史任务演进记忆</div>';
+
+      document.getElementById("ragPitfallsMeta").textContent = `共 ${wm.rag_count || 0} 条经验`;
+      document.getElementById("ragPitfallsList").innerHTML = (wm.rag_recent || []).map((e) => `
+        <div class="dag-node-row completed">
+          <div style="min-width:0;">
+            <div><strong class="mono">${escapeHtml(e.id)}</strong> · ${escapeHtml(e.title)}</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px;">${escapeHtml((e.content || "").slice(0, 180))}</div>
+          </div>
+        </div>
+      `).join("") || '<div class="empty">该项目暂无已沉淀的踩坑经验（开启 Librarian 蒸馏后自动积累）</div>';
 
       document.getElementById("proposalsList").innerHTML = (wiki.pending_proposals || []).map((p) => `
         <div class="dag-node-row">

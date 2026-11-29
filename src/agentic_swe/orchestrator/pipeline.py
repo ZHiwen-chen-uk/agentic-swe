@@ -98,6 +98,7 @@ class PipelineConfig(BaseModel):
     read_only_audit: bool = False
     scoped_node_tests: bool = False
     global_rules_prompt: str = ""
+    project_memory_prompt: str = ""
     enforce_chinese_output: bool = False
     review_delivery: bool = False
     gate: IntegrationGateConfig = Field(default_factory=IntegrationGateConfig)
@@ -240,6 +241,7 @@ class SerialPipeline:
             critic_max_steps=critic_max_steps,
             shell_timeout_sec=self.config.shell_timeout_sec,
             global_rules_prompt=self.config.global_rules_prompt,
+            project_memory_prompt=self.config.project_memory_prompt,
             enforce_chinese_output=self.config.enforce_chinese_output,
             steering_callback=self.steering_callback,
             sync_cost_fn=self._sync_cost_summary,
@@ -716,6 +718,7 @@ class SerialPipeline:
             architect_max_steps=self.config.architect_max_steps,
             max_plan_validation_retries=self.config.max_plan_validation_retries,
             global_rules_prompt=self.config.global_rules_prompt,
+            project_memory_prompt=self.config.project_memory_prompt,
             enforce_chinese_output=self.config.enforce_chinese_output,
             steering_callback=self.steering_callback,
             sync_cost_fn=self._sync_cost_summary,

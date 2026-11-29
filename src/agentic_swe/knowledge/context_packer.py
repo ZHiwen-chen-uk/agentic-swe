@@ -231,14 +231,26 @@ class InMemoryRAGStore(BaseRAGStore):
     def get_by_id(self, rag_id: str) -> RAGEntry | None:
         return self._entries.get(rag_id)
 
+    def all_entries(self) -> list[RAGEntry]:
+        return list(self._entries.values())
+
+    @staticmethod
+    def _tokenize(text: str) -> set[str]:
+        latin = set(re.findall(r"[a-zA-Z0-9_]{3,}", text.lower()))
+        cjk_runs = re.findall(r"[\u4e00-\u9fff]{2,}", text)
+        cjk_bigrams = {
+            run[i : i + 2] for run in cjk_runs for i in range(max(1, len(run) - 1))
+        }
+        return latin | cjk_bigrams
+
     def search(self, query: str, *, top_k: int = 3) -> list[RAGEntry]:
-        q_tokens = set(re.findall(r"[a-zA-Z0-9_]{3,}", query.lower()))
+        q_tokens = self._tokenize(query)
         if not q_tokens:
             return []
         scored: list[tuple[int, str, RAGEntry]] = []
         for entry in self._entries.values():
-            haystack = " ".join([entry.id, entry.title, entry.content, *entry.tags]).lower()
-            e_tokens = set(re.findall(r"[a-zA-Z0-9_]{3,}", haystack))
+            haystack = " ".join([entry.id, entry.title, entry.content, *entry.tags])
+            e_tokens = self._tokenize(haystack)
             overlap = len(q_tokens & e_tokens)
             if overlap > 0:
                 scored.append((overlap, entry.id, entry))
