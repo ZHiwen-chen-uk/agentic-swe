@@ -42,6 +42,12 @@ When arbitrating a `ContractAmendmentRequest`:
 - Return `approved` ONLY if the locked test genuinely contradicts the specification or has a real bug;
   return `rejected` if Coder is trying to weaken a valid assertion; return `escalate_human` if ambiguous.
 - Return ONLY a valid JSON object matching `CriticAmendmentVerdict`.
+
+When reviewing a final delivery:
+- Check the actual source and tests against the task's acceptance criteria and execution evidence.
+- Missing required behavior, weakened contract tests, and tests that pass without the claimed
+  behavior are Blockers. Passing test counts alone do not establish correctness.
+- Return ONLY JSON matching `DeliveryReview`, including `repair_role` (`coder` or `tester`).
 """
 
 
@@ -79,6 +85,12 @@ class CriticAmendmentVerdict(BaseModel):
     reason: str = Field(..., min_length=1)
     verified_evidence: str = ""
     note: str = ""
+
+
+class DeliveryReview(CriticReview):
+    """Final source/test diff review, including the owner of any required repair."""
+
+    repair_role: Literal["coder", "tester"] = "tester"
 
 
 CRITIC_AUDIT_SYSTEM_PROMPT = """\
@@ -238,6 +250,31 @@ class CriticAgent:
             steering_callback=steering_callback,
             step_callback=step_callback,
         )
+
+    def review_delivery(
+        self, *, node: TaskNode, git_diff: str, verification: str,
+        steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+        step_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AgentRunResult[DeliveryReview]:
+        prompt = (
+            "# Final Delivery Review\nReview the actual source AND test changes before acceptance.\n"
+            "Use read tools to verify all acceptance criteria. Report Blocker for missing behavior, "
+            "tests that cannot detect its absence, weakened assertions, or production monkeypatches "
+            "that manufacture a pass. Distinguish legitimate scoped mocks of external dependencies.\n"
+            "A passing test count is evidence of execution, not proof of test quality. "
+            "Set repair_role to tester for invalid/incomplete tests, coder for implementation defects.\n"
+            f"## Task and acceptance criteria\n{node.model_dump_json(indent=2)}\n"
+            f"## Execution evidence\n{verification}\n## Actual diff\n{git_diff[:40000]}\n"
+            "Return only JSON matching DeliveryReview. Read files when the diff is incomplete."
+        )
+        if "简体中文" in self._global_rules_prompt:
+            prompt += (
+                "\n\n【工作台语言硬约束】请务必使用简体中文填写 `summary` 以及每条 finding 的 "
+                "`claim`、`recommendation` 和 `verified_evidence` 说明（文件路径与代码符号原样保留）。"
+            )
+        return self._agent.run(prompt, node_id=f"critic_delivery_{node.id}",
+                               output_model=DeliveryReview, steering_callback=steering_callback,
+                               step_callback=step_callback)
 
     def arbitrate_amendment(
         self,

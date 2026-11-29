@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from agentic_swe.agents.architect import ArchitectPlan
 from agentic_swe.agents.base_agent import AgentRunResult, SteeringSignal
 from agentic_swe.agents.coder import CoderAgent, CoderReport
+from agentic_swe.agents.critic import CriticAgent, DeliveryReview
 from agentic_swe.agents.tester import TesterAgent, TesterReport
 from agentic_swe.config import OrchestratorSettings
 from agentic_swe.core.chinese_guard import (
@@ -51,12 +52,21 @@ from agentic_swe.core.state import (
 )
 from agentic_swe.knowledge.context_packer import ContextPacker
 from agentic_swe.orchestrator.audit_service import ReadOnlyAuditService
-from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfig
+from agentic_swe.orchestrator.gates import (
+    IntegrationGate,
+    IntegrationGateConfig,
+    IntegrationGateReport,
+)
 from agentic_swe.orchestrator.planning_service import PlanningService, build_plan_allocation
 from agentic_swe.orchestrator.recovery_service import RecoveryService
 from agentic_swe.orchestrator.run_context import ExecutorBackend, RunContext, build_role_executor
+from agentic_swe.orchestrator.verification import (
+    environment_failure,
+    manifest_digest,
+    workspace_manifest,
+)
 from agentic_swe.tools.executor import LocalExecutor
-from agentic_swe.tools.schemas import ExecutorPolicy
+from agentic_swe.tools.schemas import ExecutorPolicy, is_test_infrastructure
 from agentic_swe.tools.scrubber import build_safe_shell_env, win_subprocess_kwargs
 
 PlanApprovalCallback = Callable[[ProjectState], ApprovalDecision]
@@ -89,6 +99,7 @@ class PipelineConfig(BaseModel):
     scoped_node_tests: bool = False
     global_rules_prompt: str = ""
     enforce_chinese_output: bool = False
+    review_delivery: bool = False
     gate: IntegrationGateConfig = Field(default_factory=IntegrationGateConfig)
 
     @classmethod
@@ -313,10 +324,12 @@ class SerialPipeline:
     def _ensure_git_baseline(self, state: ProjectState, admin_exec: LocalExecutor) -> str:
         """Ensure workspace is a valid Git repository with a clean baseline commit SHA."""
         is_repo = self._run_git(["rev-parse", "--is-inside-work-tree"])
-        if is_repo.returncode != 0:
+        top = self._run_git(["rev-parse", "--show-toplevel"])
+        owns_repo = top.returncode == 0 and Path(top.stdout.strip()).resolve() == self.workspace_root
+        if is_repo.returncode != 0 or not owns_repo:
             if not self.config.auto_init_git:
                 raise RuntimeError(
-                    f"Workspace '{self.workspace_root}' is not a Git repository and auto_init_git=False."
+                    f"Workspace '{self.workspace_root}' is not a Git repository root and auto_init_git=False."
                 )
             init_proc = self._run_git(["init"])
             if init_proc.returncode != 0:
@@ -391,6 +404,9 @@ class SerialPipeline:
             else (self.workspace_root / ".agent_swe" / state.run_id).resolve()
         )
         run_dir.mkdir(parents=True, exist_ok=True)
+        preflight = self._preflight_environment(state, run_dir)
+        if preflight is not None:
+            return preflight
         return self._execute(state=state, run_dir=run_dir, resumed=False)
 
     def resume(
@@ -440,7 +456,40 @@ class SerialPipeline:
                         req.decision_note = dec.note
                         req.decided_by = dec.decided_by
 
+        if state.pending_amendments():
+            state.status = "waiting_for_approval"
+            state.save(spath)
+            return PipelineResult(status=state.status, state=state, state_path=str(spath),
+                                  events_path=str(run_dir / "events.jsonl"),
+                                  completed_nodes=state.completed_node_ids(),
+                                  message="测试修订仍在等待审查，尚未恢复执行。")
+
+        preflight = self._preflight_environment(state, run_dir)
+        if preflight is not None:
+            return preflight
         return self._execute(state=state, run_dir=run_dir, resumed=True)
+
+    def _preflight_environment(self, state: ProjectState, run_dir: Path) -> PipelineResult | None:
+        """Validate the runner before the first planning/model call, preserving the workspace."""
+        if self.config.read_only_audit or not self.config.gate.preflight_environment:
+            return None
+        events_path, state_path = run_dir / "events.jsonl", run_dir / "state.json"
+        bus = self._explicit_event_bus or EventBus(run_id=state.run_id, events_path=events_path)
+        gate = IntegrationGate(self.workspace_root, config=self.config.gate,
+                               venv_path=self.venv_path, log_dir=run_dir / "tool_logs")
+        check = gate.preflight()
+        bus.emit("ENVIRONMENT_PREFLIGHT", summary="测试环境预检通过" if check.passed else "测试环境预检失败",
+                 data=check.model_dump(), log_path=check.log_path)
+        if check.passed:
+            return None
+        state.status = "escalated"
+        state.escalation_summary = "测试环境预检失败，尚未调用规划或编码模型。\n" + (check.output or check.error or "")[-1200:]
+        state.save(state_path)
+        bus.emit("PIPELINE_ESCALATED", summary=state.escalation_summary,
+                 data={"failure_origin": "environment"}, log_path=check.log_path)
+        return PipelineResult(status=state.status, state=state, state_path=str(state_path),
+                              events_path=str(events_path), completed_nodes=state.completed_node_ids(),
+                              message=state.escalation_summary)
 
     # === Core Execution State Machine ===
 
@@ -972,6 +1021,7 @@ class SerialPipeline:
             config=self.config.gate,
             log_dir=tool_log_dir,
             venv_path=self.venv_path,
+            baseline_sha=node_base_sha,
         )
         py_env = self._pythonpath_env()
 
@@ -996,102 +1046,116 @@ class SerialPipeline:
             round_num += 1
             node.fix_rounds = round_num
 
-            # ------------------------------------------------------------------
-            # 1. CODER TURN (write-locked to src/ + node.target_files)
-            # ------------------------------------------------------------------
-            last_error_text = node.last_failure.raw_excerpt if node.last_failure else ""
-            coder_context = self.context_packer.pack_for_node(
-                role="coder",
-                node=node,
-                error_query=last_error_text or None,
-                budget_chars=self.config.coder_context_budget_chars,
-            )
-            event_bus.emit(
-                "CONTEXT_PACKED",
-                node_id=node.id,
-                role="coder",
-                summary=(
-                    f"已为核心开发打包 {len(coder_context.slices)} 段精准上下文切片"
-                    f"（共 {coder_context.total_chars} 字符）。"
-                ),
-                data={
-                    "slice_refs": [f"{s.kind}:{s.ref_id}" for s in coder_context.slices],
-                    "unresolved": coder_context.unresolved_refs,
-                },
-            )
-
-            coder_executor = self._make_role_executor(
-                policy=ExecutorPolicy.for_role(
-                    "coder",
-                    target_files=node.target_files,
-                    shell_timeout_sec=self.config.shell_timeout_sec,
-                    shell_allowlist_mode=self.config.shell_allowlist_mode,
-                ),
-                tool_log_dir=tool_log_dir,
-                extra_env=py_env,
-            )
-            current_src_diff = ""
-            if round_num > 1:
-                diff_res = coder_executor.git_diff(base_ref=node_base_sha, paths=["src"])
-                if diff_res.ok:
-                    current_src_diff = diff_res.output
-
-            failure_feedback = ""
-            if node.last_failure is not None:
-                failure_feedback = (
-                    f"Source: {node.last_failure.source}\n"
-                    f"Fingerprint: {node.last_failure.fingerprint_id or 'N/A'} "
-                    f"({node.last_failure.category})\n"
-                    f"Summary: {node.last_failure.summary}\n"
-                    f"Details:\n{node.last_failure.raw_excerpt}"
-                )
-
-            coder_res = None
-            cli_outcome: CLITurnResult | None = None
-            active_coder_wid = coder_worker_id or "station_coder"
-            active_coder_model = coder_model_override
-
-            head_proc = self._run_git(["rev-parse", "HEAD"])
-            turn_base_sha = (
-                head_proc.stdout.strip()
-                if head_proc.returncode == 0 and head_proc.stdout.strip()
-                else node_base_sha
-            )
-            routing_mode = (
-                self.cli_worker_manager.get_routing_mode()
-                if self.cli_worker_manager is not None
-                else "api_first"
-            )
-
-            # 5-Layer Zero-Stall Dispatch respecting user-selected routing priority:
-            # - cli_first: VIP CLIs -> backup VIP CLIs -> API CoderAgent
-            # - api_first: API CoderAgent -> (on API/budget failure) backup VIP CLIs
-            if routing_mode == "cli_first" and self.cli_worker_manager is not None:
-                cli_outcome, cli_term = self._run_vip_cli_chain(
-                    state=state,
+            if node.next_role != "tester":
+                # ------------------------------------------------------------------
+                # 1. CODER TURN (write-locked to src/ + node.target_files)
+                # ------------------------------------------------------------------
+                last_error_text = node.last_failure.raw_excerpt if node.last_failure else ""
+                coder_context = self.context_packer.pack_for_node(
+                    role="coder",
                     node=node,
-                    coder_executor=coder_executor,
-                    coder_context=coder_context,
-                    admin_exec=admin_exec,
-                    event_bus=event_bus,
-                    state_path=state_path,
-                    events_path=events_path,
-                    node_base_sha=node_base_sha,
-                    turn_base_sha=turn_base_sha,
-                    round_num=round_num,
-                    current_src_diff=current_src_diff,
-                    failure_feedback=failure_feedback,
-                    amendment_notes=amendment_notes_for_coder,
-                    coder_worker_id=coder_worker_id,
-                    coder_model_override=coder_model_override,
-                    preferred_cli_seat_id=preferred_cli_seat_id,
-                    has_api_fallback=True,
+                    error_query=last_error_text or None,
+                    budget_chars=self.config.coder_context_budget_chars,
                 )
-                if cli_term is not None:
-                    return cli_term, None
-                if cli_outcome is not None:
-                    active_coder_wid = cli_outcome.seat_id
-                    active_coder_model = cli_outcome.title
+                event_bus.emit(
+                    "CONTEXT_PACKED",
+                    node_id=node.id,
+                    role="coder",
+                    summary=(
+                        f"已为核心开发打包 {len(coder_context.slices)} 段精准上下文切片"
+                        f"（共 {coder_context.total_chars} 字符）。"
+                    ),
+                    data={
+                        "slice_refs": [f"{s.kind}:{s.ref_id}" for s in coder_context.slices],
+                        "unresolved": coder_context.unresolved_refs,
+                    },
+                )
+
+                coder_executor = self._make_role_executor(
+                    policy=ExecutorPolicy.for_role(
+                        "coder",
+                        target_files=node.target_files,
+                        shell_timeout_sec=self.config.shell_timeout_sec,
+                        shell_allowlist_mode=self.config.shell_allowlist_mode,
+                    ),
+                    tool_log_dir=tool_log_dir,
+                    extra_env=py_env,
+                )
+                current_src_diff = ""
+                if round_num > 1:
+                    diff_res = coder_executor.git_diff(base_ref=node_base_sha, paths=["src"])
+                    if diff_res.ok:
+                        current_src_diff = diff_res.output
+
+                failure_feedback = ""
+                if node.last_failure is not None:
+                    failure_feedback = (
+                        f"Source: {node.last_failure.source}\n"
+                        f"Fingerprint: {node.last_failure.fingerprint_id or 'N/A'} "
+                        f"({node.last_failure.category})\n"
+                        f"Summary: {node.last_failure.summary}\n"
+                        f"Details:\n{node.last_failure.raw_excerpt}"
+                    )
+
+                coder_res = None
+                cli_outcome: CLITurnResult | None = None
+                active_coder_wid = coder_worker_id or "station_coder"
+                active_coder_model = coder_model_override
+
+                head_proc = self._run_git(["rev-parse", "HEAD"])
+                turn_base_sha = (
+                    head_proc.stdout.strip()
+                    if head_proc.returncode == 0 and head_proc.stdout.strip()
+                    else node_base_sha
+                )
+                routing_mode = (
+                    self.cli_worker_manager.get_routing_mode()
+                    if self.cli_worker_manager is not None
+                    else "api_first"
+                )
+
+                # 5-Layer Zero-Stall Dispatch respecting user-selected routing priority:
+                # - cli_first: VIP CLIs -> backup VIP CLIs -> API CoderAgent
+                # - api_first: API CoderAgent -> (on API/budget failure) backup VIP CLIs
+                if routing_mode == "cli_first" and self.cli_worker_manager is not None:
+                    cli_outcome, cli_term = self._run_vip_cli_chain(
+                        state=state,
+                        node=node,
+                        coder_executor=coder_executor,
+                        coder_context=coder_context,
+                        admin_exec=admin_exec,
+                        event_bus=event_bus,
+                        state_path=state_path,
+                        events_path=events_path,
+                        node_base_sha=node_base_sha,
+                        turn_base_sha=turn_base_sha,
+                        round_num=round_num,
+                        current_src_diff=current_src_diff,
+                        failure_feedback=failure_feedback,
+                        amendment_notes=amendment_notes_for_coder,
+                        coder_worker_id=coder_worker_id,
+                        coder_model_override=coder_model_override,
+                        preferred_cli_seat_id=preferred_cli_seat_id,
+                        has_api_fallback=True,
+                    )
+                    if cli_term is not None:
+                        return cli_term, None
+                    if cli_outcome is not None:
+                        active_coder_wid = cli_outcome.seat_id
+                        active_coder_model = cli_outcome.title
+                    else:
+                        coder_res = self._run_api_coder_turn(
+                            node=node,
+                            coder_executor=coder_executor,
+                            coder_context=coder_context,
+                            round_num=round_num,
+                            current_src_diff=current_src_diff,
+                            failure_feedback=failure_feedback,
+                            amendment_notes=amendment_notes_for_coder,
+                            event_bus=event_bus,
+                            coder_worker_id=coder_worker_id,
+                            coder_model_override=coder_model_override,
+                        )
                 else:
                     coder_res = self._run_api_coder_turn(
                         node=node,
@@ -1105,299 +1169,226 @@ class SerialPipeline:
                         coder_worker_id=coder_worker_id,
                         coder_model_override=coder_model_override,
                     )
-            else:
-                coder_res = self._run_api_coder_turn(
-                    node=node,
-                    coder_executor=coder_executor,
-                    coder_context=coder_context,
-                    round_num=round_num,
-                    current_src_diff=current_src_diff,
-                    failure_feedback=failure_feedback,
-                    amendment_notes=amendment_notes_for_coder,
-                    event_bus=event_bus,
-                    coder_worker_id=coder_worker_id,
-                    coder_model_override=coder_model_override,
-                )
-                if (
-                    self.cli_worker_manager is not None
-                    and coder_res.status not in ("completed", "paused", "aborted")
-                ):
-                    backup_clis = self.cli_worker_manager.get_candidate_seats(
-                        preferred_seat_id=preferred_cli_seat_id
-                    )
-                    if backup_clis:
-                        coder_executor.git_rollback(turn_base_sha)
-                        event_bus.emit(
-                            "WORKER_FAILOVER",
-                            node_id=node.id,
-                            role="coder",
-                            summary=(
-                                f"API 编码异常 ({coder_res.status})，零卡死接力至会员 CLI: "
-                                f"{backup_clis[0]['title']}"
-                            ),
-                            data={
-                                "from_worker_id": coder_worker_id or "station_coder",
-                                "to_worker_id": backup_clis[0]["seat_id"],
-                                "to_label": backup_clis[0]["title"],
-                                "failure_kind": coder_res.status,
-                                "reason": coder_res.error or coder_res.status,
-                            },
+                    if (
+                        self.cli_worker_manager is not None
+                        and coder_res.status not in ("completed", "paused", "aborted")
+                    ):
+                        backup_clis = self.cli_worker_manager.get_candidate_seats(
+                            preferred_seat_id=preferred_cli_seat_id
                         )
-                        cli_outcome, cli_term = self._run_vip_cli_chain(
+                        if backup_clis:
+                            coder_executor.git_rollback(turn_base_sha)
+                            event_bus.emit(
+                                "WORKER_FAILOVER",
+                                node_id=node.id,
+                                role="coder",
+                                summary=(
+                                    f"API 编码异常 ({coder_res.status})，零卡死接力至会员 CLI: "
+                                    f"{backup_clis[0]['title']}"
+                                ),
+                                data={
+                                    "from_worker_id": coder_worker_id or "station_coder",
+                                    "to_worker_id": backup_clis[0]["seat_id"],
+                                    "to_label": backup_clis[0]["title"],
+                                    "failure_kind": coder_res.status,
+                                    "reason": coder_res.error or coder_res.status,
+                                },
+                            )
+                            cli_outcome, cli_term = self._run_vip_cli_chain(
+                                state=state,
+                                node=node,
+                                coder_executor=coder_executor,
+                                coder_context=coder_context,
+                                admin_exec=admin_exec,
+                                event_bus=event_bus,
+                                state_path=state_path,
+                                events_path=events_path,
+                                node_base_sha=node_base_sha,
+                                turn_base_sha=turn_base_sha,
+                                round_num=round_num,
+                                current_src_diff=current_src_diff,
+                                failure_feedback=failure_feedback,
+                                amendment_notes=amendment_notes_for_coder,
+                                coder_worker_id=coder_worker_id,
+                                coder_model_override=coder_model_override,
+                                preferred_cli_seat_id=preferred_cli_seat_id,
+                                has_api_fallback=False,
+                            )
+                            if cli_term is not None:
+                                return cli_term, None
+                            if cli_outcome is not None:
+                                active_coder_wid = cli_outcome.seat_id
+                                active_coder_model = cli_outcome.title
+                                coder_res = None
+
+                # Layer 4: Deterministic post-Coder file audit (catches any bypass outside src/ or target_files)
+                coder_audit = coder_executor.git_audit_changed_files(enforce_restore_forbidden=True)
+                if not coder_audit.ok and coder_audit.metadata.get("violations"):
+                    event_bus.emit(
+                        "AUDIT_VIOLATION",
+                        node_id=node.id,
+                        role="coder",
+                        summary=coder_audit.error or "核心开发尝试修改越权文件，已自动拦截还原。",
+                        data=coder_audit.metadata,
+                    )
+
+                if coder_res is not None and coder_res.status in (
+                    "budget_exceeded",
+                    "paused",
+                    "aborted",
+                    "llm_error",
+                ):
+                    return (
+                        self._abort_or_escalate_node(
                             state=state,
                             node=node,
-                            coder_executor=coder_executor,
-                            coder_context=coder_context,
                             admin_exec=admin_exec,
                             event_bus=event_bus,
                             state_path=state_path,
                             events_path=events_path,
-                            node_base_sha=node_base_sha,
-                            turn_base_sha=turn_base_sha,
-                            round_num=round_num,
-                            current_src_diff=current_src_diff,
-                            failure_feedback=failure_feedback,
-                            amendment_notes=amendment_notes_for_coder,
-                            coder_worker_id=coder_worker_id,
-                            coder_model_override=coder_model_override,
-                            preferred_cli_seat_id=preferred_cli_seat_id,
-                            has_api_fallback=False,
-                        )
-                        if cli_term is not None:
-                            return cli_term, None
-                        if cli_outcome is not None:
-                            active_coder_wid = cli_outcome.seat_id
-                            active_coder_model = cli_outcome.title
-                            coder_res = None
-
-            # Layer 4: Deterministic post-Coder file audit (catches any bypass outside src/ or target_files)
-            coder_audit = coder_executor.git_audit_changed_files(enforce_restore_forbidden=True)
-            if not coder_audit.ok and coder_audit.metadata.get("violations"):
-                event_bus.emit(
-                    "AUDIT_VIOLATION",
-                    node_id=node.id,
-                    role="coder",
-                    summary=coder_audit.error or "核心开发尝试修改越权文件，已自动拦截还原。",
-                    data=coder_audit.metadata,
-                )
-
-            if coder_res is not None and coder_res.status in (
-                "budget_exceeded",
-                "paused",
-                "aborted",
-                "llm_error",
-            ):
-                return (
-                    self._abort_or_escalate_node(
-                        state=state,
-                        node=node,
-                        admin_exec=admin_exec,
-                        event_bus=event_bus,
-                        state_path=state_path,
-                        events_path=events_path,
-                        rollback_sha=node_base_sha,
-                        role="coder",
-                        agent_status=coder_res.status,
-                        reason=coder_res.error or f"Coder exited with {coder_res.status}.",
-                    ),
-                    None,
-                )
-
-            # Commit Coder's permitted edits as a WIP snapshot so Tester's audit preserves src/
-            coder_wip = coder_executor.git_snapshot(f"[wip] {node.id} r{round_num} coder")
-            if not coder_wip.ok:
-                return (
-                    self._abort_or_escalate_node(
-                        state=state,
-                        node=node,
-                        admin_exec=admin_exec,
-                        event_bus=event_bus,
-                        state_path=state_path,
-                        events_path=events_path,
-                        rollback_sha=node_base_sha,
-                        role="coder",
-                        agent_status="budget_exceeded",
-                        reason=f"Git WIP snapshot failed after Coder turn: {coder_wip.error}",
-                    ),
-                    None,
-                )
-
-            coder_report = (
-                coder_res.parsed
-                if (coder_res is not None and isinstance(coder_res.parsed, CoderReport))
-                else None
-            )
-            if cli_outcome is not None:
-                node.last_coder_summary = cli_outcome.summary[:400]
-                finished_status = "completed"
-                finished_steps = 1
-                finished_tools = 1
-                finished_tokens = (
-                    {
-                        "input": cli_outcome.input_tokens,
-                        "output": cli_outcome.output_tokens,
-                        "cache": cli_outcome.cache_tokens,
-                    }
-                    if (
-                        cli_outcome.input_tokens
-                        or cli_outcome.output_tokens
-                        or cli_outcome.cache_tokens
-                    )
-                    else None
-                )
-            else:
-                assert coder_res is not None
-                node.last_coder_summary = (
-                    coder_report.summary if coder_report is not None else coder_res.content[:400]
-                )
-                finished_status = coder_res.status
-                finished_steps = coder_res.steps
-                finished_tools = coder_res.tool_calls_count
-                finished_tokens = None
-
-            coder_reasoning_preview = (
-                "\n\n".join(coder_res.reasoning_trace[-3:])[:2000]
-                if coder_res is not None
-                else ""
-            )
-            if self.config.enforce_chinese_output:
-                localized_coder = self._chinese_guard().ensure_chinese_fields(
-                    {
-                        "summary": node.last_coder_summary,
-                        "reasoning": coder_reasoning_preview,
-                    },
-                    node_id=node.id,
-                )
-                node.last_coder_summary = localized_coder.get("summary", node.last_coder_summary)
-                coder_reasoning_preview = localized_coder.get("reasoning", coder_reasoning_preview)
-
-            event_bus.emit(
-                "CODER_FINISHED",
-                node_id=node.id,
-                role="coder",
-                summary=(
-                    f"核心开发第 {round_num} 轮完成（{localize_status_label(finished_status)}）："
-                    f"{node.last_coder_summary[:120]}"
-                ),
-                tokens=finished_tokens,
-                data={
-                    "status": finished_status,
-                    "steps": finished_steps,
-                    "tool_calls": finished_tools,
-                    "worker_id": active_coder_wid,
-                    "model_alias": active_coder_model,
-                    "cli_mode": cli_outcome is not None,
-                    "output_summary": node.last_coder_summary,
-                    "modified_files": (
-                        list(coder_report.modified_files)
-                        if coder_report is not None
-                        else list(coder_audit.metadata.get("changed") or [])
-                    ),
-                    "reasoning_preview": coder_reasoning_preview,
-                    "tool_traces": (
-                        [t.model_dump() for t in coder_res.tool_traces[-10:]]
-                        if coder_res is not None
-                        else []
-                    ),
-                },
-            )
-
-            # Handle ContractAmendmentRequest protocol if Coder submitted an appeal
-            if coder_report is not None and coder_report.amendment_request is not None:
-                amend_req = coder_report.amendment_request.to_request(node.id)
-                if self.config.enforce_chinese_output:
-                    loc_amend = self._chinese_guard().ensure_chinese_fields(
-                        {"reason": amend_req.reason, "proposed_change": amend_req.proposed_change},
-                        node_id=node.id,
-                    )
-                    amend_req.reason = loc_amend.get("reason", amend_req.reason)
-                    amend_req.proposed_change = loc_amend.get(
-                        "proposed_change", amend_req.proposed_change
-                    )
-                state.amendment_requests.append(amend_req)
-                event_bus.emit(
-                    "CONTRACT_AMENDMENT_REQUESTED",
-                    node_id=node.id,
-                    role="coder",
-                    summary=f"核心开发申请修订契约测试 {amend_req.target_test_files}：{amend_req.reason[:120]}",
-                    data=amend_req.model_dump(),
-                )
-                amend_decision = (
-                    self.amendment_callback(amend_req, state)
-                    if self.amendment_callback is not None
-                    else ApprovalDecision(
-                        decision="pending",
-                        note="契约修订申请需由红队反方或人工审批。",
-                    )
-                )
-                if amend_decision.decision == "pending":
-                    state.status = "waiting_for_approval"
-                    self._sync_cost_summary(state)
-                    state.save(state_path)
-                    event_bus.emit(
-                        "WAIT_FOR_APPROVAL",
-                        node_id=node.id,
-                        summary=f"等待契约修订申请「{amend_req.request_id}」审批确认。",
-                        data=amend_req.model_dump(),
-                    )
-                    return (
-                        PipelineResult(
-                            status="waiting_for_approval",
-                            state=state,
-                            state_path=str(state_path),
-                            events_path=str(events_path),
-                            completed_nodes=state.completed_node_ids(),
-                            message=f"等待审批契约修订申请「{amend_req.request_id}」。",
+                            rollback_sha=node_base_sha,
+                            role="coder",
+                            agent_status=coder_res.status,
+                            reason=coder_res.error or f"Coder exited with {coder_res.status}.",
                         ),
                         None,
                     )
 
-                amend_req.status = amend_decision.decision
-                amend_req.decision_note = amend_decision.note
-                amend_req.decided_by = amend_decision.decided_by
-                event_bus.emit(
-                    "CONTRACT_AMENDMENT_RESOLVED",
-                    node_id=node.id,
-                    summary=(
-                        f"契约修订申请「{amend_req.request_id}」已由 {amend_req.decided_by} "
-                        f"裁决为：{localize_status_label(amend_req.status)}。"
-                    ),
-                    data=amend_req.model_dump(),
-                )
-                if amend_req.status == "approved":
-                    amendment_notes_for_tester += (
-                        f"- Approved amendment `{amend_req.request_id}` for "
-                        f"{amend_req.target_test_files}: {amend_req.proposed_change} "
-                        f"(reviewer note: {amend_req.decision_note})\n"
-                    )
-                else:
-                    amendment_notes_for_coder += (
-                        f"- Amendment `{amend_req.request_id}` REJECTED: {amend_req.decision_note}\n"
+                # Commit Coder's permitted edits as a WIP snapshot so Tester's audit preserves src/
+                coder_wip = coder_executor.git_snapshot(f"[wip] {node.id} r{round_num} coder")
+                if not coder_wip.ok:
+                    return (
+                        self._abort_or_escalate_node(
+                            state=state,
+                            node=node,
+                            admin_exec=admin_exec,
+                            event_bus=event_bus,
+                            state_path=state_path,
+                            events_path=events_path,
+                            rollback_sha=node_base_sha,
+                            role="coder",
+                            agent_status="budget_exceeded",
+                            reason=f"Git WIP snapshot failed after Coder turn: {coder_wip.error}",
+                        ),
+                        None,
                     )
 
-            # If Coder failed before producing valid output (e.g. max_steps / validation_failed)
-            if coder_res is not None and coder_res.status != "completed":
-                raw_err = coder_res.error or f"Coder failed with status={coder_res.status}"
-                src_diff_res = admin_exec.git_diff(base_ref=node_base_sha, paths=["src"])
-                d_hash = compute_diff_hash(src_diff_res.output if src_diff_res.ok else "")
-                terminal, replan_fb = self._handle_round_failure(
-                    state=state,
-                    node=node,
-                    breaker=breaker,
-                    admin_exec=admin_exec,
-                    event_bus=event_bus,
-                    state_path=state_path,
-                    events_path=events_path,
-                    node_base_sha=node_base_sha,
-                    round_num=round_num,
-                    source="coder",
-                    raw_error=raw_err,
-                    diff_hash=d_hash,
-                    failed_count=None,
+                coder_report = (
+                    coder_res.parsed
+                    if (coder_res is not None and isinstance(coder_res.parsed, CoderReport))
+                    else None
                 )
-                if terminal is not None or replan_fb is not None:
-                    return terminal, replan_fb
-                continue
+                if cli_outcome is not None:
+                    node.last_coder_summary = cli_outcome.summary[:400]
+                    finished_status = "completed"
+                    finished_steps = 1
+                    finished_tools = 1
+                    finished_tokens = (
+                        {
+                            "input": cli_outcome.input_tokens,
+                            "output": cli_outcome.output_tokens,
+                            "cache": cli_outcome.cache_tokens,
+                        }
+                        if (
+                            cli_outcome.input_tokens
+                            or cli_outcome.output_tokens
+                            or cli_outcome.cache_tokens
+                        )
+                        else None
+                    )
+                else:
+                    assert coder_res is not None
+                    node.last_coder_summary = (
+                        coder_report.summary if coder_report is not None else coder_res.content[:400]
+                    )
+                    finished_status = coder_res.status
+                    finished_steps = coder_res.steps
+                    finished_tools = coder_res.tool_calls_count
+                    finished_tokens = None
+
+                coder_reasoning_preview = (
+                    "\n\n".join(coder_res.reasoning_trace[-3:])[:2000]
+                    if coder_res is not None
+                    else ""
+                )
+                if self.config.enforce_chinese_output:
+                    localized_coder = self._chinese_guard().ensure_chinese_fields(
+                        {
+                            "summary": node.last_coder_summary,
+                            "reasoning": coder_reasoning_preview,
+                        },
+                        node_id=node.id,
+                    )
+                    node.last_coder_summary = localized_coder.get("summary", node.last_coder_summary)
+                    coder_reasoning_preview = localized_coder.get("reasoning", coder_reasoning_preview)
+
+                event_bus.emit(
+                    "CODER_FINISHED",
+                    node_id=node.id,
+                    role="coder",
+                    summary=(
+                        f"核心开发第 {round_num} 轮完成（{localize_status_label(finished_status)}）："
+                        f"{node.last_coder_summary[:120]}"
+                    ),
+                    tokens=finished_tokens,
+                    data={
+                        "status": finished_status,
+                        "steps": finished_steps,
+                        "tool_calls": finished_tools,
+                        "worker_id": active_coder_wid,
+                        "model_alias": active_coder_model,
+                        "cli_mode": cli_outcome is not None,
+                        "output_summary": node.last_coder_summary,
+                        "modified_files": (
+                            list(coder_report.modified_files)
+                            if coder_report is not None
+                            else list(coder_audit.metadata.get("changed") or [])
+                        ),
+                        "reasoning_preview": coder_reasoning_preview,
+                        "tool_traces": (
+                            [t.model_dump() for t in coder_res.tool_traces[-10:]]
+                            if coder_res is not None
+                            else []
+                        ),
+                    },
+                )
+
+                # Both coding and testing workers use the same reviewed amendment protocol.
+                if coder_report is not None and coder_report.amendment_request is not None:
+                    amend_req = coder_report.amendment_request.to_request(node.id)
+                    pending = self._resolve_contract_amendment(
+                        amend_req, state=state, node=node, event_bus=event_bus,
+                        state_path=state_path, events_path=events_path,
+                    )
+                    if pending is not None:
+                        return pending, None
+                    note = f"- {amend_req.status}: {amend_req.proposed_change} ({amend_req.decision_note})\n"
+                    amendment_notes_for_tester += note
+                    amendment_notes_for_coder += note
+
+                # If Coder failed before producing valid output (e.g. max_steps / validation_failed)
+                if coder_res is not None and coder_res.status != "completed":
+                    raw_err = coder_res.error or f"Coder failed with status={coder_res.status}"
+                    src_diff_res = admin_exec.git_diff(base_ref=node_base_sha, paths=["src"])
+                    d_hash = compute_diff_hash(src_diff_res.output if src_diff_res.ok else "")
+                    terminal, replan_fb = self._handle_round_failure(
+                        state=state,
+                        node=node,
+                        breaker=breaker,
+                        admin_exec=admin_exec,
+                        event_bus=event_bus,
+                        state_path=state_path,
+                        events_path=events_path,
+                        node_base_sha=node_base_sha,
+                        round_num=round_num,
+                        source="coder",
+                        raw_error=raw_err,
+                        diff_hash=d_hash,
+                        failed_count=None,
+                    )
+                    if terminal is not None or replan_fb is not None:
+                        return terminal, replan_fb
+                    continue
 
             # ------------------------------------------------------------------
             # 2. TESTER TURN (write-locked to tests/ + locked contract denylist)
@@ -1429,6 +1420,7 @@ class SerialPipeline:
             tester_executor = self._make_role_executor(
                 policy=ExecutorPolicy.for_role(
                     "tester",
+                    target_files=list(dict.fromkeys([*node.test_files, *approved_unlocked])),
                     write_denylist=effective_locked_tests,
                     shell_timeout_sec=self.config.shell_timeout_sec,
                     shell_allowlist_mode=self.config.shell_allowlist_mode,
@@ -1464,6 +1456,7 @@ class SerialPipeline:
                 coder_diff=coder_diff_for_tester,
                 locked_test_files=effective_locked_tests,
                 amendment_notes=amendment_notes_for_tester,
+                failure_feedback=node.last_failure.raw_excerpt if node.last_failure else "",
                 steering_callback=self.steering_callback,
                 step_callback=self._make_step_emitter(
                     event_bus,
@@ -1514,6 +1507,10 @@ class SerialPipeline:
             # Record locked vs debug test tiers so future rounds enforce contract locking
             self._update_node_test_tiers(node, tester_report)
 
+            for req in state.amendment_requests:
+                if req.node_id == node.id and req.status == "approved" and not req.applied:
+                    req.applied = True  # An approval grants one editing turn, not a permanent unlock.
+
             # Commit Tester's permitted tests/ edits as WIP so next Coder round cannot tamper with them
             tester_wip = tester_executor.git_snapshot(f"[wip] {node.id} r{round_num} tester")
             if not tester_wip.ok:
@@ -1533,6 +1530,30 @@ class SerialPipeline:
                     None,
                 )
 
+            if tester_report is not None and tester_report.amendment_request is not None:
+                request = tester_report.amendment_request.to_request(node.id, requested_by="tester")
+                node.next_role = "tester"
+                pending = self._resolve_contract_amendment(
+                    request, state=state, node=node, event_bus=event_bus,
+                    state_path=state_path, events_path=events_path,
+                )
+                if pending is not None:
+                    return pending, None
+                amendment_notes_for_tester += (
+                    f"- {request.status}: {request.proposed_change} ({request.decision_note})\n"
+                )
+                # Count amendment iterations too, so an agent cannot loop forever on appeals.
+                terminal, feedback = self._handle_round_failure(
+                    state=state, node=node, breaker=breaker, admin_exec=admin_exec,
+                    event_bus=event_bus, state_path=state_path, events_path=events_path,
+                    node_base_sha=node_base_sha, round_num=round_num, source="test_authoring",
+                    raw_error=f"Test amendment {request.status}: {request.reason}; {request.decision_note}",
+                    diff_hash=manifest_digest(workspace_manifest(self.workspace_root)), failed_count=None,
+                )
+                if terminal is not None or feedback is not None:
+                    return terminal, feedback
+                continue
+
             tester_reasoning_preview = "\n\n".join(tester_res.reasoning_trace[-3:])[:2000]
             if self.config.enforce_chinese_output:
                 localized_tester = self._chinese_guard().ensure_chinese_fields(
@@ -1547,30 +1568,6 @@ class SerialPipeline:
                     "reasoning", tester_reasoning_preview
                 )
 
-            event_bus.emit(
-                "TESTER_FINISHED",
-                node_id=node.id,
-                role="tester",
-                summary=(
-                    f"质量测试第 {round_num} 轮完成"
-                    f"（{'通过' if (tester_report and tester_report.passed) else '未通过'}）："
-                    f"{node.last_tester_summary[:120]}"
-                ),
-                data={
-                    "worker_id": tester_worker_id or "station_tester",
-                    "model_alias": tester_model_override,
-                    "status": tester_res.status,
-                    "reported_passed": tester_report.passed if tester_report else False,
-                    "output_summary": node.last_tester_summary,
-                    "failed_count": tester_report.failed_count if tester_report else 0,
-                    "failure_output": (tester_report.failure_output[:1000] if tester_report else ""),
-                    "reasoning_preview": tester_reasoning_preview,
-                    "tool_traces": [t.model_dump() for t in tester_res.tool_traces[-10:]],
-                    "locked_test_files": node.locked_test_files,
-                    "debug_test_files": node.debug_test_files,
-                },
-            )
-
             # ------------------------------------------------------------------
             # 3. DETERMINISTIC INTEGRATION GATE (AST + Lint/Typecheck + Pytest)
             # ------------------------------------------------------------------
@@ -1579,6 +1576,11 @@ class SerialPipeline:
                 if self.config.scoped_node_tests
                 else None
             )
+            gate.approved_test_files = {
+                p for request in state.amendment_requests
+                if request.node_id == node.id and request.status == "approved"
+                for p in request.target_test_files
+            }
             gate_report = gate.verify(scoped_test_files=scoped_tests)
             if gate_report.passed:
                 event_bus.emit(
@@ -1601,13 +1603,69 @@ class SerialPipeline:
                     },
                 )
 
+            node.verification_evidence = gate_report.model_dump()
+            if tester_report is not None and tester_report.passed != gate_report.passed:
+                event_bus.emit("VERIFICATION_MISMATCH", node_id=node.id, role="tester",
+                               summary="测试报告与真实门禁结果不一致，以执行证据为准。",
+                               data={"reported_passed": tester_report.passed,
+                                     "verified_passed": gate_report.passed,
+                                     "evidence_id": gate_report.evidence_id})
+            if not gate_report.passed:
+                node.last_tester_summary = "验证未通过：" + gate_report.combined_failure_output[:600]
+
+            event_bus.emit(
+                "TESTER_FINISHED",
+                node_id=node.id,
+                role="tester",
+                summary=(
+                    f"质量测试第 {round_num} 轮完成"
+                    f"（{'通过' if gate_report.passed and not tester_audit_violation else '未通过'}）："
+                    f"{node.last_tester_summary[:120]}"
+                ),
+                data={
+                    "worker_id": tester_worker_id or "station_tester",
+                    "model_alias": tester_model_override,
+                    "status": tester_res.status,
+                    "reported_passed": tester_report.passed if tester_report else False,
+                    "output_summary": node.last_tester_summary,
+                    "verified_passed": gate_report.passed and not tester_audit_violation,
+                    "failed_count": gate_report.failed_test_count,
+                    "passed_count": gate_report.passed_test_count,
+                    "failure_output": gate_report.combined_failure_output[:1000],
+                    "verification": gate_report.model_dump(),
+                    "reasoning_preview": tester_reasoning_preview,
+                    "tool_traces": [t.model_dump() for t in tester_res.tool_traces[-10:]],
+                    "locked_test_files": node.locked_test_files,
+                    "debug_test_files": node.debug_test_files,
+                },
+            )
+
             tester_claimed_pass = (
                 tester_res.status == "completed"
                 and tester_report is not None
                 and tester_report.passed is True
             )
 
+            delivery_ok = True
+            delivery_failure = ""
             if tester_claimed_pass and gate_report.passed and not tester_audit_violation:
+                delivery_ok, delivery_failure, repair_role, review_stop = self._review_delivery(
+                    node=node, gate_report=gate_report, admin_exec=admin_exec,
+                    node_base_sha=node_base_sha, event_bus=event_bus,
+                )
+                if review_stop is not None:
+                    return self._abort_or_escalate_node(
+                        state=state, node=node, admin_exec=admin_exec, event_bus=event_bus,
+                        state_path=state_path, events_path=events_path, rollback_sha=node_base_sha,
+                        role="critic", agent_status=review_stop, reason=delivery_failure,
+                    ), None
+                if not delivery_ok:
+                    node.next_role = repair_role
+            if gate_report.passed and manifest_digest(workspace_manifest(self.workspace_root)) != gate_report.output_digest:
+                delivery_ok = False
+                delivery_failure = "Verification inputs changed after execution; verification must run again."
+                node.next_role = "tester"
+            if tester_claimed_pass and gate_report.passed and not tester_audit_violation and delivery_ok:
                 # Squash WIP commits into one atomic verified checkpoint on node_base_sha!
                 ckpt_res = admin_exec.git_squash_checkpoint(
                     base_sha=node_base_sha,
@@ -1638,6 +1696,7 @@ class SerialPipeline:
                 )
                 node.status = "completed"
                 node.commit_sha = ckpt_sha
+                node.verification_evidence["verified_commit_sha"] = ckpt_sha
                 node.last_failure = None
                 self._sync_cost_summary(state)
                 state.save(state_path)
@@ -1660,6 +1719,14 @@ class SerialPipeline:
             # (avoid mixing LLM free-text summary when deterministic gate output already exists)
             failure_chunks: list[str] = []
             failure_source: str = "tester"
+            node.next_role = (
+                "tester" if (not delivery_ok and node.next_role == "tester")
+                or tester_audit_violation or (gate_report.passed and not tester_claimed_pass)
+                or (tester_report is not None and tester_report.failure_origin == "test")
+                or gate_report.failure_origin == "test" else "coder"
+            )
+            if delivery_failure:
+                failure_chunks.append(delivery_failure)
             if tester_audit_violation:
                 failure_source = "security_audit"
                 failure_chunks.append(
@@ -1681,7 +1748,12 @@ class SerialPipeline:
             if not raw_failure:
                 raw_failure = "Verification failed without diagnostic output."
 
-            src_diff_hash = compute_diff_hash(coder_diff_for_tester)
+            if gate_report.failure_origin == "environment" or environment_failure(raw_failure):
+                failure_source = "environment"
+            elif node.next_role == "tester":
+                failure_source = "test_authoring"
+            src_diff_hash = (manifest_digest(workspace_manifest(self.workspace_root))
+                             if node.next_role == "tester" else compute_diff_hash(coder_diff_for_tester))
             failed_cnt = (
                 gate_report.failed_test_count
                 if gate_report.failed_test_count is not None
@@ -1711,6 +1783,125 @@ class SerialPipeline:
             if terminal is not None or replan_fb is not None:
                 return terminal, replan_fb
 
+    def _resolve_contract_amendment(
+        self, request: ContractAmendmentRequest, *, state: ProjectState, node: TaskNode,
+        event_bus: EventBus, state_path: Path, events_path: Path,
+    ) -> PipelineResult | None:
+        """Validate scope before invoking a reviewer; persist pending decisions for resume."""
+        if self.config.enforce_chinese_output:
+            localized = self._chinese_guard().ensure_chinese_fields(
+                {"reason": request.reason, "proposed_change": request.proposed_change}, node_id=node.id,
+            )
+            request.reason = localized.get("reason", request.reason)
+            request.proposed_change = localized.get("proposed_change", request.proposed_change)
+        allowed = set(node.test_files) | set(node.locked_test_files)
+        normalized = [p.replace("\\", "/") for p in request.target_test_files]
+        valid = bool(normalized) and all(
+            p in allowed and p.startswith("tests/") and ".." not in p.split("/")
+            and not is_test_infrastructure(p)
+            and (self.workspace_root / p).resolve().is_relative_to(self.workspace_root)
+            for p in normalized
+        )
+        request.target_test_files = normalized
+        state.amendment_requests.append(request)
+        event_bus.emit("CONTRACT_AMENDMENT_REQUESTED", node_id=node.id, role=request.requested_by,
+                       summary=f"申请修订测试：{request.reason[:160]}", data=request.model_dump())
+        if not valid:
+            decision = ApprovalDecision(decision="rejected", decided_by="scope_guard",
+                                        note="Only declared contract test files may be amended; test infrastructure is protected.")
+        else:
+            decision = (self.amendment_callback(request, state) if self.amendment_callback
+                        else ApprovalDecision(decision="pending", note="Awaiting independent test review."))
+        request.status = "pending" if decision.decision == "pending" else decision.decision
+        request.decision_note = decision.note
+        request.decided_by = decision.decided_by
+        if decision.decision == "pending":
+            node.next_role = "tester"
+            state.status = "waiting_for_approval"
+            self._sync_cost_summary(state)
+            state.save(state_path)
+            event_bus.emit("WAIT_FOR_APPROVAL", node_id=node.id, role=request.requested_by,
+                           summary="等待测试修订审查。", data=request.model_dump())
+            return PipelineResult(status=state.status, state=state, state_path=str(state_path),
+                                  events_path=str(events_path), completed_nodes=state.completed_node_ids(),
+                                  message="等待测试修订审查。")
+        event_bus.emit("CONTRACT_AMENDMENT_RESOLVED", node_id=node.id, role=request.requested_by,
+                       summary=f"测试修订结果：{request.status}。{decision.note}", data=request.model_dump())
+        state.save(state_path)
+        return None
+
+    def _review_delivery(
+        self, *, node: TaskNode, gate_report: IntegrationGateReport, admin_exec: LocalExecutor,
+        node_base_sha: str, event_bus: EventBus,
+    ) -> tuple[bool, str, str, str | None]:
+        """Review actual code/tests after execution, before the verified checkpoint."""
+        if not self.config.review_delivery or not getattr(self.config, "enable_critic_review", True):
+            return True, "", "coder", None
+        diff = admin_exec.git_diff(base_ref=node_base_sha, paths=["src", "tests"])
+        if not diff.ok:
+            return False, "Unable to read final diff for independent review.", "tester", "verification_error"
+        event_bus.emit("DELIVERY_REVIEW_STARTED", node_id=node.id, role="critic",
+                       summary="开始审查最终代码、测试差异与验收证据。")
+        critic = CriticAgent(router=self.router,
+                             max_steps=getattr(self.config, "critic_max_steps", 12),
+                             executor=self._make_role_executor(
+                                 policy=ExecutorPolicy.for_role("critic"), tool_log_dir=admin_exec.log_dir),
+                             global_rules_prompt=self.config.global_rules_prompt)
+        result = critic.review_delivery(
+            node=node, git_diff=diff.output, verification=gate_report.model_dump_json(),
+            steering_callback=self.steering_callback,
+            step_callback=self._make_step_emitter(event_bus, role="critic", node_id=node.id),
+        )
+        review = result.parsed if isinstance(result.parsed, DeliveryReview) else None
+        reasoning_preview = "\n\n".join(result.reasoning_trace[-3:])[:2000]
+        if review is not None and self.config.enforce_chinese_output:
+            loc_rev, reasoning_preview = self._chinese_guard().ensure_chinese_critic_review(
+                review, reasoning_preview=reasoning_preview
+            )
+            review = review.model_copy(
+                update={"summary": loc_rev.summary, "findings": loc_rev.findings}
+            )
+        passed = bool(result.status == "completed" and review and review.approved and not review.has_blockers)
+        detail = review.model_dump() if review else {"status": result.status, "error": result.error}
+        node.verification_evidence["delivery_review"] = detail
+        if review is not None:
+            finding_lines = [
+                f"- [{f.severity}] ({f.location or node.id}) {f.claim}"
+                + (f"（查证依据：{f.verified_evidence}）" if f.verified_evidence else "")
+                + (f" -> 建议：{f.recommendation}" if f.recommendation else "")
+                for f in review.findings
+            ]
+            failure_text = (
+                f"[红队终审驳回 · 交由{localize_role_name(review.repair_role)}返工] {review.summary}"
+                + ("\n" + "\n".join(finding_lines) if finding_lines else "")
+            )
+            ev_summary = (
+                f"最终交付审查通过：{review.summary[:100]}"
+                if passed
+                else f"最终交付审查未通过（交由{localize_role_name(review.repair_role)}返工）：{review.summary[:100]}"
+            )
+        else:
+            failure_text = (
+                result.error
+                or f"最终交付审查异常中止（状态：{localize_status_label(result.status)}）。"
+            )
+            ev_summary = failure_text[:140]
+        event_bus.emit(
+            "DELIVERY_REVIEW_FINISHED",
+            node_id=node.id,
+            role="critic",
+            summary=ev_summary,
+            data={
+                "passed": passed,
+                "worker_id": "station_critic",
+                "reasoning_preview": reasoning_preview,
+                "tool_traces": [t.model_dump() for t in result.tool_traces[-10:]],
+                **detail,
+            },
+        )
+        stop = None if result.status == "completed" and review is not None else result.status
+        return passed, ("" if passed else failure_text), review.repair_role if review else "tester", stop
+
     def _update_node_test_tiers(
         self, node: TaskNode, tester_report: TesterReport | None
     ) -> None:
@@ -1721,19 +1912,18 @@ class SerialPipeline:
         if tester_report is not None:
             for p in tester_report.debug_test_files:
                 norm = p.replace("\\", "/").lstrip("./")
-                if norm.startswith("tests/"):
+                if norm in node.test_files and not is_test_infrastructure(norm):
                     debug_set.add(norm)
             for p in tester_report.locked_test_files:
                 norm = p.replace("\\", "/").lstrip("./")
-                if norm.startswith("tests/") and (self.workspace_root / norm).is_file():
+                if norm in node.test_files and (self.workspace_root / norm).is_file():
                     locked_set.add(norm)
 
-        # Any Architect-declared test_files that exist on disk (and aren't debug-only) become locked
+        # A worker cannot downgrade an Architect-declared contract test to an unlocked debug file.
         for p in node.test_files:
             norm = p.replace("\\", "/").lstrip("./")
             if (
                 norm.startswith("tests/")
-                and norm not in debug_set
                 and (self.workspace_root / norm).is_file()
             ):
                 locked_set.add(norm)

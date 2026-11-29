@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from agentic_swe.agents.base_agent import AgentRunResult, BaseAgent, SteeringSignal
+from agentic_swe.agents.coder import ContractAmendmentDraft
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import TaskNode
 from agentic_swe.knowledge.context_packer import ContextPacket
@@ -17,14 +18,22 @@ TESTER_SYSTEM_PROMPT = """\
 You are the Tester Agent in a multi-agent software engineering system.
 
 Permissions & Hard Rules:
-- You may ONLY create or edit test files under `tests/`. You are STRICTLY FORBIDDEN from modifying `src/`.
+- You may ONLY create or edit the task's explicitly listed test files under `tests/`.
+- Never edit conftest.py, package __init__.py, pytest configuration or test plugins.
+- Never globally replace production classes/methods to make a test pass. Follow the real public API.
+- A test must fail when the behavior it claims to verify is removed. Check observable side effects
+  (e.g. a later fallback was never called), not only the final exception.
 - Distinguish two test tiers:
   1. `locked_test_files`: contract & acceptance tests verifying the interface contracts and acceptance criteria.
      Once locked, NEVER weaken assertions or delete failing checks to make tests pass.
   2. `debug_test_files`: optional implementation-phase diagnostic tests.
+- Labeling a declared task test as debug does NOT unlock it or change its contract status.
 - Always run the real test suite via `run_shell` (e.g. pytest) and report exact real results.
 - Never report `passed: true` unless the tests actually exited with code 0; the orchestrator runs an
   independent deterministic verification gate after your turn.
+- If a locked test is incorrect, return `amendment_request` with evidence and a specific correction.
+  Do not work around it in another file. Set `failure_origin` to `test` for test defects,
+  `environment` for runner/dependency problems, or `implementation` for product bugs.
 - Return ONLY a valid JSON object conforming strictly to `TesterReport`.
 """
 
@@ -42,6 +51,8 @@ class TesterReport(BaseModel):
     failure_output: str = ""
     locked_test_files: list[str] = Field(default_factory=list)
     debug_test_files: list[str] = Field(default_factory=list)
+    failure_origin: Literal["unknown", "implementation", "test", "environment"] = "unknown"
+    amendment_request: ContractAmendmentDraft | None = None
 
 
 def build_tester_task_prompt(
@@ -53,6 +64,7 @@ def build_tester_task_prompt(
     coder_diff: str = "",
     locked_test_files: list[str] | None = None,
     amendment_notes: str = "",
+    failure_feedback: str = "",
 ) -> str:
     """Project clean contract + diff + interface slices from ProjectState to Tester."""
     sections: list[str] = [
@@ -90,6 +102,8 @@ def build_tester_task_prompt(
 
     if amendment_notes:
         sections.append(f"## Approved Contract Amendments\n{amendment_notes.strip()}")
+    if failure_feedback:
+        sections.append(f"## Deterministic Verification Failure\n{failure_feedback}")
 
     if coder_summary:
         sections.append(f"## Coder Handoff Summary\n{coder_summary.strip()}")
@@ -144,6 +158,7 @@ class TesterAgent:
         coder_diff: str = "",
         locked_test_files: list[str] | None = None,
         amendment_notes: str = "",
+        failure_feedback: str = "",
         max_validation_retries: int = 2,
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
         step_callback: Callable[[dict[str, Any]], None] | None = None,
@@ -156,6 +171,7 @@ class TesterAgent:
             coder_diff=coder_diff,
             locked_test_files=locked_test_files,
             amendment_notes=amendment_notes,
+            failure_feedback=failure_feedback,
         )
         if "简体中文" in self._global_rules_prompt:
             prompt += (

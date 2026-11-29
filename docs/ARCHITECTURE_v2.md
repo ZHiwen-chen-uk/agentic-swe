@@ -63,3 +63,15 @@
 - **Phase 2 (v0.2)**：最小多 Agent 串行流水线（`Architect -> Coder ↔ Tester` + `ContextRefs` + Git Checkpoint + 审计门禁 + 报错熔断 + `events.jsonl`）。
 - **Phase 3 (v0.3)**：可视化看板 & 热干预 + `tree-sitter` Repo Map + 热 Wiki / `Librarian` + Critic 只读审查 + `git worktree` 并行 DAG。
 - **Phase 4 (v1.0)**：`DockerExecutor` + 冷经验向量 RAG + Eval Harness + GCE/GCS 上云。
+
+## 4. 验收可靠性约束（2026-11-29）
+
+- Tester 写入范围限定为节点声明的 `test_files` 和已批准修订的测试文件。`conftest.py`、测试包 `__init__.py`、pytest 配置和启动钩子禁止由 Tester 修改；Shell 写入同样接受事后审计。
+- Coder 和 Tester 均可提交 `amendment_request`。批准仅解锁一次测试编辑轮次；等待审批时保留现场，恢复后直接进入 Tester。测试修订失败不会消耗 Architect 重规划次数。
+- 门禁对照 Git 基线检查既有测试/fixture 是否未经审批被修改，并检查新增测试中的持久化生产对象替换。该静态检查是防线之一，不是任意 Python 代码的安全沙箱。
+- pytest 默认生成独立 JUnit XML。门禁记录命令、退出码、日志、结构化结果路径、Git SHA、源码/测试/配置内容摘要；测试执行期间改动这些输入或全部跳过测试均不能验收。看板以 `verified_passed` 显示状态，模型声明另存为 `reported_passed`，不一致时发出事件。
+- 运行前收集基线测试以识别 pytest 配置故障。环境错误保留代码现场并停止，不通过回滚代码或重规划来修复。测试收集时发现的产品错误允许进入正常修复流程。
+- 并行子任务的环境故障同样不会触发重规划；未验收 worktree 的路径与分支保存在节点 `verification_evidence.retained_worktree` 中，供排查和恢复。恢复时复用该工作区和审批状态，不重新初始化现场。合并后的全量回归证据记录在 `merge_verification` 中。
+- `IntegrationGateConfig.use_project_checks=True` 时，项目在 `pyproject.toml` 声明的 Ruff、mypy 检查进入门禁；Ruff 显式禁用自动修复。需要在目标环境安装项目声明的检查工具。
+- `ParallelPipelineConfig.review_delivery=True` 默认启用最终 Critic 审查（同时要求 `enable_critic_review=True`），检查实际代码、测试 diff、验收条件和执行证据。串行 API 可通过 `PipelineConfig(review_delivery=True)` 启用，需配置 Critic 模型。
+- 可通过 `IntegrationGateConfig(acceptance_test_dir=...)` 指定人工维护的独立验收目录。该目录必须在目标工作区之外，测试使用目标源码和解释器运行，不加载目标项目的 pytest 配置/conftest，并记录验收集摘要。系统不会把 agent 自己生成的测试自动标记为独立验收集。

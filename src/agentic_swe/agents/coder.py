@@ -36,10 +36,10 @@ class ContractAmendmentDraft(BaseModel):
     reason: str = Field(..., min_length=1)
     proposed_change: str = Field(..., min_length=1)
 
-    def to_request(self, node_id: str) -> ContractAmendmentRequest:
+    def to_request(self, node_id: str, *, requested_by: str = "coder") -> ContractAmendmentRequest:
         return ContractAmendmentRequest(
             node_id=node_id,
-            requested_by="coder",
+            requested_by=requested_by,
             target_test_files=list(self.target_test_files),
             reason=self.reason,
             proposed_change=self.proposed_change,

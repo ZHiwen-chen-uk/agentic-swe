@@ -10,15 +10,29 @@ Verifies code integrity independent of Tester LLM claims:
 from __future__ import annotations
 
 import ast
+import hashlib
 import os
 import re
+import subprocess
+import tempfile
+import tomllib
+import uuid
+import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from agentic_swe.orchestrator.verification import (
+    environment_failure,
+    manifest_digest,
+    review_test_changes,
+    workspace_manifest,
+)
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy
-from agentic_swe.tools.scrubber import resolve_console_python
+from agentic_swe.tools.scrubber import resolve_console_python, win_subprocess_kwargs
 
 _SKIP_DIRS = {
     ".git",
@@ -46,6 +60,8 @@ class GateCheckResult(BaseModel):
     error: str | None = None
     exit_code: int | None = None
     log_path: str | None = None
+    command: str | None = None
+    report_path: str | None = None
 
 
 class IntegrationGateConfig(BaseModel):
@@ -57,6 +73,9 @@ class IntegrationGateConfig(BaseModel):
     test_command: str | None = None
     require_tests: bool = True
     timeout_sec: float = Field(default=180.0, gt=0.0)
+    preflight_environment: bool = True
+    use_project_checks: bool = True
+    acceptance_test_dir: str | None = None
 
 
 class IntegrationGateReport(BaseModel):
@@ -67,6 +86,13 @@ class IntegrationGateReport(BaseModel):
     passed_test_count: int | None = None
     failed_test_count: int | None = None
     combined_failure_output: str = ""
+    evidence_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
+    timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+    git_commit_sha: str | None = None
+    input_digest: str = ""
+    output_digest: str = ""
+    failure_origin: Literal["unknown", "implementation", "test", "environment"] = "unknown"
+    acceptance_digest: str | None = None
 
 
 class IntegrationGate:
@@ -79,11 +105,14 @@ class IntegrationGate:
         config: IntegrationGateConfig | None = None,
         log_dir: str | Path | None = None,
         venv_path: str | Path | None = None,
+        baseline_sha: str | None = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.config = config or IntegrationGateConfig()
         self.log_dir = Path(log_dir).resolve() if log_dir is not None else None
         self.venv_path = Path(venv_path).resolve() if venv_path is not None else None
+        self.baseline_sha = baseline_sha
+        self.approved_test_files: set[str] = set()
 
     def _collect_python_files(self, roots: list[str] | None = None) -> list[Path]:
         target_roots = roots or ["src", "tests"]
@@ -110,9 +139,7 @@ class IntegrationGate:
                 source = fpath.read_text(encoding="utf-8", errors="replace")
                 ast.parse(source, filename=rel)
             except SyntaxError as exc:
-                syntax_errors.append(
-                    f"SyntaxError in {rel}, line {exc.lineno or 0}: {exc.msg}"
-                )
+                syntax_errors.append(f"SyntaxError in {rel}, line {exc.lineno or 0}: {exc.msg}")
             except OSError as exc:
                 syntax_errors.append(f"OSError reading {rel}: {exc}")
 
@@ -166,6 +193,29 @@ class IntegrationGate:
                     return str(cand)
         return resolve_console_python()
 
+    def _target_has_module(self, python_exe: str, module_name: str) -> bool:
+        """Check whether an optional tool module (e.g. ruff, mypy) is installed in target python."""
+        vpath = self._effective_venv_path()
+        if vpath is not None:
+            bin_dir = vpath / ("Scripts" if os.name == "nt" else "bin")
+            cli_name = f"{module_name}.exe" if os.name == "nt" else module_name
+            if (bin_dir / cli_name).is_file():
+                return True
+        proc = subprocess.run(
+            [
+                python_exe,
+                "-c",
+                f"import importlib.util, sys; sys.exit(0 if importlib.util.find_spec({module_name!r}) else 1)",
+            ],
+            check=False,
+            cwd=self.workspace_root,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            **win_subprocess_kwargs(),
+        )
+        return proc.returncode == 0
+
     def _make_shell_executor(self) -> LocalExecutor:
         py_paths = [str(self.workspace_root)]
         src_dir = self.workspace_root / "src"
@@ -190,13 +240,200 @@ class IntegrationGate:
 
     @staticmethod
     def _parse_pytest_counts(output: str) -> tuple[int | None, int | None]:
-        passed_matches = _PASSED_RE.findall(output)
-        failed_matches = _FAILED_RE.findall(output)
+        # Only the terminal summary: tracebacks can contain previous summaries or assertions.
+        summary = next(
+            (
+                line
+                for line in reversed(output.splitlines())
+                if re.search(r"\b(?:passed|failed|errors?|skipped)\b.*\bin \d", line)
+            ),
+            "",
+        )
+        passed_matches = _PASSED_RE.findall(summary)
+        failed_matches = _FAILED_RE.findall(summary)
         passed_cnt = sum(int(m) for m in passed_matches) if passed_matches else None
         failed_cnt = sum(int(m) for m in failed_matches) if failed_matches else None
         return passed_cnt, failed_cnt
 
+    def preflight(self) -> GateCheckResult:
+        """Exercise pytest configuration before paying for another coding round.
+
+        Existing product/collection failures are allowed: fixing them may be the goal.
+        Runner INTERNALERROR/usage failures are environment failures, not replanning signals.
+        """
+        if not self.config.preflight_environment or not self._has_test_files():
+            return GateCheckResult(
+                name="environment", passed=True, output="No baseline tests to collect."
+            )
+        command = f'"{self._resolve_target_python()}" -m pytest --collect-only -q'
+        result = self._make_shell_executor().run_shell(command, timeout_sec=self.config.timeout_sec)
+        failed = environment_failure(result.output, result.exit_code) or result.exit_code is None
+        return GateCheckResult(
+            name="environment",
+            passed=not failed,
+            command=command,
+            output=result.output,
+            error=result.error if failed else None,
+            exit_code=result.exit_code,
+            log_path=result.log_path,
+        )
+
+    def _independent_acceptance(self) -> tuple[GateCheckResult, str]:
+        """Run an operator-supplied suite outside the agents' writable workspace."""
+        root = Path(self.config.acceptance_test_dir or "").resolve()
+        if not root.is_dir() or root.is_relative_to(self.workspace_root):
+            return GateCheckResult(
+                name="independent_acceptance",
+                passed=False,
+                error="acceptance_test_dir must be an existing directory outside the target workspace.",
+            ), ""
+
+        def digest() -> str:
+            files = {}
+            for directory, dirs, names in os.walk(root, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
+                for name in sorted(names):
+                    path = Path(directory) / name
+                    if not path.resolve().is_relative_to(root):
+                        raise ValueError("Acceptance input escapes the trusted directory.")
+                    # Include support data, not just test code.
+                    files[path.relative_to(root).as_posix()] = hashlib.sha256(
+                        path.read_bytes()
+                    ).hexdigest()
+            return manifest_digest(files)
+
+        before = digest()
+        log_dir = self.log_dir or self.workspace_root / ".agent_logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        # The target project's conftest/config must never configure the independent suite.
+        with tempfile.TemporaryDirectory(prefix="acceptance_", dir=log_dir) as temp_dir:
+            config_path = Path(temp_dir) / "pytest.ini"
+            config_path.write_text("[pytest]\n", encoding="utf-8")
+            junit_path = log_dir / f"acceptance_{uuid.uuid4().hex}.xml"
+            command = (
+                f'"{self._resolve_target_python()}" -m pytest -q -p no:cacheprovider '
+                f'-c "{config_path}" --rootdir="{root}" --confcutdir="{root}" '
+                f'--junitxml="{junit_path}" "{root}"'
+            )
+            executor = LocalExecutor(
+                root,
+                policy=ExecutorPolicy(role="acceptance", write_allowlist=[], allow_shell=True),
+                log_dir=log_dir,
+                venv_path=self._effective_venv_path(),
+                extra_env={
+                    "PYTHONPATH": str(self.workspace_root / "src"),
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                },
+            )
+            result = executor.run_shell(command, timeout_sec=self.config.timeout_sec)
+        unchanged = digest() == before
+        _, _, report_error = self._read_junit(junit_path)
+        error = (
+            (result.error or report_error)
+            if unchanged
+            else "Acceptance suite changed during execution."
+        )
+        return GateCheckResult(
+            name="independent_acceptance",
+            passed=result.ok and unchanged and not report_error,
+            output=result.output,
+            error=error or None,
+            command=command,
+            exit_code=result.exit_code,
+            log_path=result.log_path,
+            report_path=str(junit_path),
+        ), before
+
+    def _read_junit(self, path: Path) -> tuple[int | None, int | None, str]:
+        try:
+            cases = list(ET.parse(path).getroot().iter("testcase"))
+            failed = sum(
+                c.find("failure") is not None or c.find("error") is not None for c in cases
+            )
+            passed = sum(
+                c.find("failure") is None and c.find("error") is None and c.find("skipped") is None
+                for c in cases
+            )
+            error = (
+                "No executed test cases in the pytest report."
+                if passed + failed == 0 and self.config.require_tests
+                else ""
+            )
+            return passed, failed, error
+        except (OSError, ET.ParseError) as exc:
+            return None, None, f"Missing or invalid structured pytest report: {exc}"
+
     def verify(
+        self,
+        *,
+        files_to_check: list[str] | None = None,
+        scoped_test_files: list[str] | None = None,
+    ) -> IntegrationGateReport:
+        """Bind every verdict to the exact inputs and reject execution-time mutations."""
+        before = workspace_manifest(self.workspace_root)
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            check=False,
+            cwd=self.workspace_root,
+            capture_output=True,
+            text=True,
+            **win_subprocess_kwargs(),
+        )
+        integrity = review_test_changes(
+            self.workspace_root, self.baseline_sha, self.approved_test_files
+        )
+        if integrity:
+            report = IntegrationGateReport(
+                passed=False,
+                failure_origin="test",
+                combined_failure_output="\n".join(integrity),
+                checks=[
+                    GateCheckResult(
+                        name="test_integrity", passed=False, output="\n".join(integrity)
+                    )
+                ],
+            )
+        else:
+            report = self._verify(
+                files_to_check=files_to_check, scoped_test_files=scoped_test_files
+            )
+        if report.passed and self.config.acceptance_test_dir:
+            acceptance, digest = self._independent_acceptance()
+            report.checks.append(acceptance)
+            report.acceptance_digest = digest
+            if not acceptance.passed:
+                report.passed = False
+                report.combined_failure_output += "\n[independent_acceptance] " + (
+                    acceptance.error or acceptance.output
+                )
+        after = workspace_manifest(self.workspace_root)
+        report.git_commit_sha = proc.stdout.strip() if proc.returncode == 0 else None
+        report.input_digest = manifest_digest(before)
+        report.output_digest = manifest_digest(after)
+        if before != after:
+            changed = sorted(
+                p for p in before.keys() | after.keys() if before.get(p) != after.get(p)
+            )
+            msg = f"Verification commands changed source/tests/configuration: {changed}"
+            report.checks.append(
+                GateCheckResult(name="verification_integrity", passed=False, output=msg)
+            )
+            report.passed = False
+            report.failure_origin = "test"
+            report.combined_failure_output += "\n" + msg
+        if not report.passed and report.failure_origin == "unknown":
+            report.failure_origin = (
+                "environment"
+                if any(
+                    environment_failure(c.output, c.exit_code)
+                    for c in report.checks
+                    if not c.passed
+                )
+                else "implementation"
+            )
+        return report
+
+    def _verify(
         self,
         *,
         files_to_check: list[str] | None = None,
@@ -221,11 +458,43 @@ class IntegrationGate:
 
         shell_exec = self._make_shell_executor()
 
+        linter = self.config.linter_command
+        typecheck = self.config.typecheck_command
+        project_file = self.workspace_root / "pyproject.toml"
+        if self.config.use_project_checks and project_file.is_file():
+            try:
+                project_tools = tomllib.loads(project_file.read_text(encoding="utf-8")).get(
+                    "tool", {}
+                )
+            except (OSError, tomllib.TOMLDecodeError):
+                project_tools = {}
+            python = self._resolve_target_python()
+            if linter is None and "ruff" in project_tools and self._target_has_module(python, "ruff"):
+                ruff_targets = [
+                    d for d in ("src", "tests") if (self.workspace_root / d).exists()
+                ] or ["."]
+                linter = f'"{python}" -m ruff check --no-fix --no-cache {" ".join(ruff_targets)}'
+            mypy_cfg = project_tools.get("mypy")
+            if (
+                typecheck is None
+                and isinstance(mypy_cfg, dict)
+                and self._target_has_module(python, "mypy")
+            ):
+                has_mypy_targets = bool(
+                    mypy_cfg.get("files")
+                    or mypy_cfg.get("packages")
+                    or mypy_cfg.get("modules")
+                )
+                mypy_target = (
+                    ""
+                    if has_mypy_targets
+                    else (" src" if (self.workspace_root / "src").is_dir() else " .")
+                )
+                typecheck = f'"{python}" -m mypy --no-incremental{mypy_target}'
+
         # 2. Optional Linter
-        if self.config.linter_command:
-            res = shell_exec.run_shell(
-                self.config.linter_command, timeout_sec=self.config.timeout_sec
-            )
+        if linter:
+            res = shell_exec.run_shell(linter, timeout_sec=self.config.timeout_sec)
             checks.append(
                 GateCheckResult(
                     name="linter",
@@ -234,14 +503,13 @@ class IntegrationGate:
                     error=res.error,
                     exit_code=res.exit_code,
                     log_path=res.log_path,
+                    command=linter,
                 )
             )
 
         # 3. Optional Typecheck
-        if self.config.typecheck_command:
-            res = shell_exec.run_shell(
-                self.config.typecheck_command, timeout_sec=self.config.timeout_sec
-            )
+        if typecheck:
+            res = shell_exec.run_shell(typecheck, timeout_sec=self.config.timeout_sec)
             checks.append(
                 GateCheckResult(
                     name="typecheck",
@@ -250,11 +518,13 @@ class IntegrationGate:
                     error=res.error,
                     exit_code=res.exit_code,
                     log_path=res.log_path,
+                    command=typecheck,
                 )
             )
 
         # 4. Regression tests
         test_cmd = self.config.test_command
+        junit_path: Path | None = None
         total_test_files = self._count_test_files()
         has_tests = total_test_files > 0
         if test_cmd is None and has_tests:
@@ -271,20 +541,29 @@ class IntegrationGate:
                 test_cmd = f'"{py_exe}" -m pytest -q {targets}'
             else:
                 test_cmd = f'"{py_exe}" -m pytest -q'
+            report_dir = self.log_dir or self.workspace_root / ".agent_logs"
+            report_dir.mkdir(parents=True, exist_ok=True)
+            junit_path = report_dir / f"pytest_{uuid.uuid4().hex}.xml"
+            test_cmd += f' --junitxml="{junit_path}"'
 
         if test_cmd is not None:
             res = shell_exec.run_shell(test_cmd, timeout_sec=self.config.timeout_sec)
             p_cnt, f_cnt = self._parse_pytest_counts(res.output)
+            report_error = ""
+            if junit_path is not None:
+                p_cnt, f_cnt, report_error = self._read_junit(junit_path)
             passed_count = p_cnt
             failed_count = f_cnt if f_cnt is not None else (0 if res.ok else 1)
             checks.append(
                 GateCheckResult(
                     name="regression_tests",
-                    passed=res.ok,
+                    passed=res.ok and not report_error,
                     output=res.output,
-                    error=res.error,
+                    error=res.error or report_error or None,
                     exit_code=res.exit_code,
                     log_path=res.log_path,
+                    command=test_cmd,
+                    report_path=str(junit_path) if junit_path is not None else None,
                 )
             )
         elif self.config.require_tests:

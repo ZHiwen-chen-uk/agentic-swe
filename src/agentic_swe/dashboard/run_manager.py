@@ -996,7 +996,13 @@ class CockpitRuntime:
                 )
                 if len(hist) > 15:
                     entry["recent_steps"] = hist[-15:]
-            elif et in ("ARCHITECT_STARTED", "CRITIC_REVIEW_STARTED", "CODER_STARTED", "TESTER_STARTED"):
+            elif et in (
+                "ARCHITECT_STARTED",
+                "CRITIC_REVIEW_STARTED",
+                "DELIVERY_REVIEW_STARTED",
+                "CODER_STARTED",
+                "TESTER_STARTED",
+            ):
                 entry["status"] = "working"
                 entry["action_summary"] = ev.summary
             elif et == "ARCHITECT_PLAN_CREATED":
@@ -1030,6 +1036,16 @@ class CockpitRuntime:
                     entry["reasoning"] = str(data["reasoning_preview"])
                 if isinstance(data.get("tool_traces"), list):
                     entry["tool_traces"] = list(data["tool_traces"])
+            elif et == "DELIVERY_REVIEW_FINISHED":
+                passed_rev = data.get("passed") is True
+                entry["status"] = "done" if passed_rev else "alert"
+                entry["action_summary"] = ev.summary
+                if data.get("summary"):
+                    entry["output_summary"] = str(data["summary"])
+                if data.get("reasoning_preview"):
+                    entry["reasoning"] = str(data["reasoning_preview"])
+                if isinstance(data.get("tool_traces"), list):
+                    entry["tool_traces"] = list(data["tool_traces"])
             elif et == "CODER_FINISHED":
                 entry["status"] = "done" if data.get("status") == "completed" else "alert"
                 entry["action_summary"] = ev.summary
@@ -1044,7 +1060,11 @@ class CockpitRuntime:
                 if isinstance(data.get("tool_traces"), list):
                     entry["tool_traces"] = list(data["tool_traces"])
             elif et == "TESTER_FINISHED":
-                passed = bool(data.get("reported_passed"))
+                passed = (
+                    bool(data["verified_passed"])
+                    if "verified_passed" in data
+                    else bool(data.get("reported_passed"))
+                )
                 entry["status"] = "done" if passed else "alert"
                 entry["action_summary"] = ev.summary
                 out_sum = str(data.get("output_summary") or "")

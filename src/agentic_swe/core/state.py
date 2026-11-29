@@ -60,7 +60,7 @@ class InterfaceContract(BaseModel):
 
 
 class ContractAmendmentRequest(BaseModel):
-    """Formal appeal submitted by Coder when a locked contract test or spec has a defect."""
+    """Formal appeal submitted by a worker when a contract test or spec has a defect."""
 
     request_id: str = Field(default_factory=lambda: f"amend_{uuid.uuid4().hex[:10]}")
     node_id: str
@@ -71,6 +71,7 @@ class ContractAmendmentRequest(BaseModel):
     status: Literal["pending", "approved", "rejected"] = "pending"
     decision_note: str = ""
     decided_by: str | None = None
+    applied: bool = False
     created_at: str = Field(default_factory=_utc_now)
 
 
@@ -78,7 +79,8 @@ class NodeFailureRecord(BaseModel):
     """Structured diagnostic captured from a failed Coder/Tester/Gate turn."""
 
     round_num: int = Field(ge=1)
-    source: Literal["coder", "tester", "integration_gate", "security_audit", "circuit_breaker"]
+    source: Literal["coder", "tester", "integration_gate", "security_audit", "circuit_breaker",
+                    "environment", "test_authoring"]
     fingerprint_id: str | None = None
     category: str = "unknown"
     summary: str
@@ -108,6 +110,8 @@ class TaskNode(BaseModel):
     debug_test_files: list[str] = Field(default_factory=list)
     last_coder_summary: str = ""
     last_tester_summary: str = ""
+    next_role: Literal["coder", "tester"] = "coder"
+    verification_evidence: dict[str, Any] = Field(default_factory=dict)
     last_failure: NodeFailureRecord | None = None
     failure_history: list[NodeFailureRecord] = Field(default_factory=list)
     commit_sha: str | None = None
@@ -262,7 +266,7 @@ class ProjectState(BaseModel):
     def approved_amendment_files(self, node_id: str) -> set[str]:
         files: set[str] = set()
         for req in self.amendment_requests:
-            if req.node_id == node_id and req.status == "approved":
+            if req.node_id == node_id and req.status == "approved" and not req.applied:
                 files.update(req.target_test_files)
         return files
 

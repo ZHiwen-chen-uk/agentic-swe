@@ -15,6 +15,16 @@ from agentic_swe.core.llm_router import ToolDefinition
 
 AgentRole = Literal["architect", "critic", "coder", "tester", "librarian"]
 
+# These files control test discovery/imports and must not be authored by a test worker.
+TEST_INFRASTRUCTURE_NAMES = frozenset({
+    "conftest.py", "pytest.ini", ".pytest.ini", "pyproject.toml", "setup.cfg",
+    "tox.ini", "sitecustomize.py", "usercustomize.py", "__init__.py",
+})
+
+
+def is_test_infrastructure(path: str) -> bool:
+    return path.replace("\\", "/").rsplit("/", 1)[-1].lower() in TEST_INFRASTRUCTURE_NAMES
+
 # Shared exclusion policy enforced consistently across executor, RepoMap, and ContextPacker.
 DEFAULT_SKIP_DIRS: frozenset[str] = frozenset(
     {
@@ -288,8 +298,9 @@ class ExecutorPolicy(BaseModel):
         if role == "tester":
             return cls(
                 role="tester",
-                write_allowlist=["tests"],
-                write_denylist=w_deny,
+                write_allowlist=["tests"] if target_files is None or target_files else [],
+                write_denylist=[*w_deny, *(f"tests/**/{n}" for n in TEST_INFRASTRUCTURE_NAMES),
+                                *(f"tests/{n}" for n in TEST_INFRASTRUCTURE_NAMES)],
                 target_files=target_files,
                 read_denylist=deny,
                 allow_shell=True,

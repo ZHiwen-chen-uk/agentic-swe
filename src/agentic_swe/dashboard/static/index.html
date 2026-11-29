@@ -4294,13 +4294,17 @@
           if (data.allocation_text) entry.allocation_text = data.allocation_text;
           if (data.reasoning_preview) entry.reasoning = data.reasoning_preview;
           if (Array.isArray(data.tool_traces)) entry.tool_traces = data.tool_traces;
-        } else if (et === "CRITIC_REVIEW_FINISHED") {
-          const ok = data.approved !== false;
+        } else if (et === "CRITIC_REVIEW_FINISHED" || et === "DELIVERY_REVIEW_FINISHED") {
+          const ok = et === "DELIVERY_REVIEW_FINISHED" ? data.passed === true : data.approved !== false;
           entry.status = ok ? "done" : "alert";
           entry.action_summary = ev.summary || "";
           if (data.summary) entry.output_summary = data.summary;
           if (Array.isArray(data.blocker_details) && data.blocker_details.length) {
             entry.allocation_text = "发现 Blocker 反对意见：\n" + data.blocker_details.map((b) => `- ${b}`).join("\n");
+          } else if (et === "DELIVERY_REVIEW_FINISHED") {
+            entry.allocation_text = ok
+              ? "红队终审通过：代码与测试差异均符合验收标准。"
+              : `红队终审未通过，已退回 ${data.repair_role === "coder" ? "核心开发" : "质量测试"} 返工。`;
           } else if (ok) {
             entry.allocation_text = "红队查证完成：未发现 Blocker 级别漏洞，批准放行。";
           }
@@ -4316,7 +4320,8 @@
           if (data.reasoning_preview) entry.reasoning = data.reasoning_preview;
           if (Array.isArray(data.tool_traces)) entry.tool_traces = data.tool_traces;
         } else if (et === "TESTER_FINISHED") {
-          entry.status = data.reported_passed ? "done" : "alert";
+          const passedFlag = ("verified_passed" in data) ? (data.verified_passed === true) : Boolean(data.reported_passed);
+          entry.status = passedFlag ? "done" : "alert";
           entry.action_summary = ev.summary || "";
           const outSum = data.output_summary || "";
           const failOut = data.failure_output || "";
@@ -4357,8 +4362,19 @@
           const planText = ev.data?.summary || ev.summary || "";
           if (planText) appendChatBubble("方案决策官 (Architect)", planText, "plan");
         }
-      } else if (et === "CRITIC_REVIEW_STARTED") {
-        stationStates.critic = { state: "working", text: "红队查证 · 找漏洞" };
+      } else if (et === "CRITIC_REVIEW_STARTED" || et === "DELIVERY_REVIEW_STARTED") {
+        stationStates.critic = {
+          state: "working",
+          text: et === "DELIVERY_REVIEW_STARTED" ? `红队交付终审${nodeLabel}` : "红队查证 · 找漏洞",
+        };
+      } else if (et === "DELIVERY_REVIEW_FINISHED") {
+        const ok = ev.data?.passed === true;
+        stationStates.critic = {
+          state: ok ? "done" : "alert",
+          text: ok ? `交付终审通过 ✓${nodeLabel}` : `终审打回返工!${nodeLabel}`,
+        };
+        const nextTarget = ev.data?.repair_role === "coder" ? "coder" : "tester";
+        spawnPixelPacket("critic", ok ? "librarian" : nextTarget, ok ? "#22c55e" : "#ef4444", !ok);
       } else if (et === "CRITIC_REVIEW_FINISHED") {
         const ok = ev.data?.approved !== false;
         const isAudit = Boolean(ev.data?.read_only_audit);
@@ -4406,7 +4422,7 @@
       } else if (et === "TESTER_STARTED") {
         stationStates[wid || "tester"] = { state: "working", text: `运行锁定测试${nodeLabel}` };
       } else if (et === "TESTER_FINISHED") {
-        const passed = Boolean(ev.data?.reported_passed);
+        const passed = (ev.data && "verified_passed" in ev.data) ? (ev.data.verified_passed === true) : Boolean(ev.data?.reported_passed);
         stationStates[wid || "tester"] = {
           state: passed ? "done" : "alert",
           text: passed ? `测试通过 ✓${nodeLabel}` : `发现失败${nodeLabel}`,

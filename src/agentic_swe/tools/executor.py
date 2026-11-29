@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import fnmatch
+import json
 import os
 import re
 import shutil
@@ -48,6 +49,7 @@ from agentic_swe.tools.schemas import (
     get_tool_definitions_for_policy,
     is_excluded_dir_name,
     is_path_read_denied,
+    is_test_infrastructure,
     validate_shell_command_policy,
 )
 from agentic_swe.tools.scrubber import (
@@ -397,6 +399,8 @@ class LocalExecutor(BaseExecutor):
     def _is_write_allowed(self, rel_posix: str) -> tuple[bool, str]:
         if not self.policy.write_allowlist:
             return False, f"Role '{self.policy.role}' has read-only permissions."
+        if self.policy.role == "tester" and is_test_infrastructure(rel_posix):
+            return False, f"Protected test infrastructure '{rel_posix}' requires independent maintenance."
 
         if self._is_read_denied(rel_posix):
             return False, f"Path '{rel_posix}' matches protected denylist."
@@ -624,6 +628,8 @@ class LocalExecutor(BaseExecutor):
         if rg_bin:
             cmd = [
                 rg_bin,
+                "--json",
+                "--no-ignore-parent",
                 "-n",
                 "--no-heading",
                 "--color",
@@ -641,7 +647,7 @@ class LocalExecutor(BaseExecutor):
             ]
             if glob:
                 cmd.extend(["-g", glob])
-            cmd.extend([pattern, str(resolved)])
+            cmd.extend(["--", pattern, rel_posix or "."])
             try:
                 proc = subprocess.run(
                     cmd,
@@ -662,12 +668,17 @@ class LocalExecutor(BaseExecutor):
                         error=f"rg failed (code {proc.returncode}): {proc.stderr.strip()}",
                     )
                 for line in proc.stdout.splitlines():
-                    # Format: path:line:text
-                    parts = line.split(":", 2)
-                    if len(parts) < 3:
+                    # Structured output keeps Windows drive letters and content colons intact.
+                    record = json.loads(line)
+                    if record.get("type") != "match":
+                        continue
+                    data = record["data"]
+                    match_path = data["path"].get("text")
+                    content = data["lines"].get("text")
+                    if match_path is None or content is None:
                         continue
                     try:
-                        m_res = Path(parts[0]).resolve(strict=False)
+                        m_res = (self.workspace_root / match_path).resolve(strict=False)
                         if not m_res.is_relative_to(self.workspace_root):
                             continue
                         m_rel = _normalize_rel_posix(m_res.relative_to(self.workspace_root))
@@ -675,7 +686,7 @@ class LocalExecutor(BaseExecutor):
                         continue
                     if self._is_read_denied(m_rel):
                         continue
-                    matches.append(f"{m_rel}:{parts[1]}:{parts[2][:240]}")
+                    matches.append(f"{m_rel}:{data['line_number']}:{content.rstrip()[:240]}")
                     if len(matches) >= max_results:
                         break
             except subprocess.TimeoutExpired:

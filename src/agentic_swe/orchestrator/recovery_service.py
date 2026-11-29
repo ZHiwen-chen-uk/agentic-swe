@@ -20,6 +20,7 @@ from agentic_swe.core.state import (
     ReplanRecord,
     TaskNode,
 )
+from agentic_swe.orchestrator.verification import environment_failure
 from agentic_swe.tools.executor import LocalExecutor
 
 if TYPE_CHECKING:
@@ -51,6 +52,24 @@ class RecoveryService:
         log_path: str | None = None,
     ) -> tuple[PipelineResult | None, str | None]:
         from agentic_swe.orchestrator.pipeline import PipelineResult
+
+        if source == "environment" or environment_failure(raw_error):
+            # Preserve useful code and tests; an environment outage cannot justify a replan/reset.
+            node.status = "blocked"
+            node.last_failure = NodeFailureRecord(round_num=round_num, source="environment",
+                                                  category="environment", summary=raw_error[-600:],
+                                                  raw_excerpt=raw_error[-4000:], log_path=log_path)
+            node.failure_history.append(node.last_failure)
+            state.status = "escalated"
+            state.escalation_summary = "测试环境故障，已保留当前改动；修复环境后可恢复运行。\n" + raw_error[-1200:]
+            self._sync_cost(state)
+            state.save(state_path)
+            event_bus.emit("PIPELINE_ESCALATED", node_id=node.id,
+                           summary=state.escalation_summary, log_path=log_path,
+                           data={"failure_origin": "environment", "replan_count": state.replan_count})
+            return PipelineResult(status=state.status, state=state, state_path=str(state_path),
+                                  events_path=str(events_path), completed_nodes=state.completed_node_ids(),
+                                  message=state.escalation_summary), None
 
         decision = breaker.record_failure(
             raw_error,
@@ -118,7 +137,8 @@ class RecoveryService:
             data={"reason": decision.reason, "evidence": decision.evidence},
         )
 
-        if decision.recommended_action == "replan" and state.replan_count < state.max_replans:
+        if (source != "test_authoring" and decision.recommended_action == "replan"
+                and state.replan_count < state.max_replans):
             state.replan_count += 1
             replan_rec = ReplanRecord(
                 replan_index=state.replan_count,
@@ -191,19 +211,21 @@ class RecoveryService:
     ) -> PipelineResult:
         from agentic_swe.orchestrator.pipeline import PipelineResult
 
-        rb = admin_exec.git_rollback(rollback_sha)
-        event_bus.emit(
-            "ROLLBACK_EXECUTED",
-            node_id=node.id,
-            role=role,
-            summary=f"因{localize_status_label(agent_status)}已原子回滚工作区至 {rollback_sha[:10]}（{'成功' if rb.ok else '失败'}）。",
-            data={"commit_sha": rollback_sha, "ok": rb.ok},
-        )
+        if agent_status != "paused":
+            rb = admin_exec.git_rollback(rollback_sha)
+            event_bus.emit(
+                "ROLLBACK_EXECUTED",
+                node_id=node.id,
+                role=role,
+                summary=f"因{localize_status_label(agent_status)}已原子回滚工作区至 {rollback_sha[:10]}（{'成功' if rb.ok else '失败'}）。",
+                data={"commit_sha": rollback_sha, "ok": rb.ok},
+            )
 
         if agent_status == "paused":
             terminal: PipelineStatus = "paused"
             ev_type = "PIPELINE_PAUSED"
             node.status = "pending"
+            node.next_role = "tester" if role in {"tester", "critic"} else "coder"
         elif agent_status == "aborted":
             terminal = "aborted"
             ev_type = "PIPELINE_ABORTED"

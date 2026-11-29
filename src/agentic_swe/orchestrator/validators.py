@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from agentic_swe.agents.architect import ArchitectPlan, TaskNodeSpec
 from agentic_swe.core.state import TaskNode
-from agentic_swe.tools.schemas import DEFAULT_READ_DENYLIST
+from agentic_swe.tools.schemas import DEFAULT_READ_DENYLIST, is_test_infrastructure
 
 
 class DAGValidationResult(BaseModel):
@@ -183,6 +183,9 @@ def validate_task_dag(
                     f"Node '{nid}' test_file '{norm}' violates Tester write boundary "
                     "(must be inside 'tests/')."
                 )
+                continue
+            if is_test_infrastructure(norm):
+                errors.append(f"Node '{nid}' cannot assign protected test infrastructure '{norm}' to Tester.")
                 continue
             ts_files.append(norm)
         norm_tests[nid] = ts_files
