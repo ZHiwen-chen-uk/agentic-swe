@@ -347,10 +347,7 @@ class SerialPipeline:
             self._run_git(["add", "-A", "--", ".", ":(exclude).agent_logs", ":(exclude).agent_swe"])
             commit_proc = self._run_git(
                 [
-                    "-c",
-                    "user.name=AgenticSWE",
-                    "-c",
-                    "user.email=agent@local",
+                    *admin_exec._git_identity_args(),
                     "commit",
                     "--allow-empty",
                     "-m",

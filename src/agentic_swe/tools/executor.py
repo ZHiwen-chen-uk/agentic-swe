@@ -1207,6 +1207,17 @@ class LocalExecutor(BaseExecutor):
             metadata={"changed": [p for _, p in changed_files]},
         )
 
+    def _git_identity_args(self) -> list[str]:
+        """Inherit the user's configured Git identity; fall back to AgenticSWE only when unset."""
+        args: list[str] = []
+        name_proc = self._run_git(["config", "--get", "user.name"])
+        if name_proc.returncode != 0 or not name_proc.stdout.strip():
+            args.extend(["-c", "user.name=AgenticSWE"])
+        email_proc = self._run_git(["config", "--get", "user.email"])
+        if email_proc.returncode != 0 or not email_proc.stdout.strip():
+            args.extend(["-c", "user.email=agent@local"])
+        return args
+
     def git_snapshot(self, message: str = "agentic-swe checkpoint") -> ToolResult:
         """Create a Git checkpoint commit (or return clean HEAD SHA) for state.json binding."""
         head_before = self._run_git(["rev-parse", "HEAD"])
@@ -1239,10 +1250,7 @@ class LocalExecutor(BaseExecutor):
             if diff_cached.returncode != 0:
                 commit_proc = self._run_git(
                     [
-                        "-c",
-                        "user.name=AgenticSWE",
-                        "-c",
-                        "user.email=agent@local",
+                        *self._git_identity_args(),
                         "commit",
                         "-m",
                         message,
@@ -1324,10 +1332,7 @@ class LocalExecutor(BaseExecutor):
 
         commit_proc = self._run_git(
             [
-                "-c",
-                "user.name=AgenticSWE",
-                "-c",
-                "user.email=agent@local",
+                *self._git_identity_args(),
                 "commit",
                 "-m",
                 message,

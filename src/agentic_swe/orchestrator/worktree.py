@@ -97,6 +97,17 @@ class WorktreeManager:
             base_sha=base_sha,
         )
 
+    def _git_identity_args(self) -> list[str]:
+        """Inherit the user's configured Git identity; fall back to AgenticSWE only when unset."""
+        args: list[str] = []
+        name_proc = self._run_git(["config", "--get", "user.name"])
+        if name_proc.returncode != 0 or not name_proc.stdout.strip():
+            args.extend(["-c", "user.name=AgenticSWE"])
+        email_proc = self._run_git(["config", "--get", "user.email"])
+        if email_proc.returncode != 0 or not email_proc.stdout.strip():
+            args.extend(["-c", "user.email=agent@local"])
+        return args
+
     def merge_branch(
         self,
         branch_name: str,
@@ -106,10 +117,7 @@ class WorktreeManager:
         """Merge a verified node branch into the main repository; abort cleanly on conflict."""
         proc = self._run_git(
             [
-                "-c",
-                "user.name=AgenticSWE",
-                "-c",
-                "user.email=agent@local",
+                *self._git_identity_args(),
                 "merge",
                 "--no-ff",
                 "-m",
