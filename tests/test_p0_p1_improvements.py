@@ -439,3 +439,276 @@ def test_scrubber_preserves_python_secret_key_code_while_redacting_real_secrets(
     assert "supersecretvalue999" not in scrubbed
     assert "MY_API_KEY=[REDACTED]" in scrubbed
 
+
+def test_chinese_output_guard_detection_and_zero_cost_for_chinese() -> None:
+    """needs_chinese_localization must flag English prose while skipping already-Chinese text and tracebacks."""
+    from agentic_swe.agents.architect import ArchitectPlan, TaskNodeSpec
+    from agentic_swe.core.chinese_guard import (
+        ChineseOutputGuard,
+        needs_chinese_localization,
+    )
+
+    assert needs_chinese_localization("Implement max_future_age guard and public exception") is True
+    assert needs_chinese_localization(
+        "The locked test file failed due to a mismatch between expected and actual keys."
+    ) is True
+    assert needs_chinese_localization(
+        "为 `TimedSerializer` 新增 `max_future_age` 参数与 `BadFutureTimeSignature` 异常，修改 `src/itsdangerous/timed.py`"
+    ) is False
+    assert needs_chinese_localization(
+        "Traceback (most recent call last):\n"
+        '  File "src/itsdangerous/timed.py", line 42, in loads\n'
+        "AssertionError: expected BadFutureTimeSignature"
+    ) is False
+
+    class _FailIfCalledRouter:
+        def complete_for_role(self, **_kwargs: object) -> object:
+            raise AssertionError("Router should NOT be called when plan is already Chinese!")
+
+    zh_plan = ArchitectPlan(
+        summary="在 TimedSerializer 中新增未来时间戳校验参数 max_future_age。",
+        nodes=[
+            TaskNodeSpec(
+                id="future_guard",
+                title="实现 max_future_age 参数与异常导出",
+                description="修改 src/itsdangerous/timed.py 并导出 BadFutureTimeSignature。",
+                target_files=["src/itsdangerous/timed.py"],
+                test_files=["tests/test_timed.py"],
+                acceptance_criteria=["超出 max_future_age 时抛出 BadFutureTimeSignature"],
+            )
+        ],
+    )
+    guard = ChineseOutputGuard(_FailIfCalledRouter(), enabled=True)  # type: ignore[arg-type]
+    out_plan, out_reasoning = guard.ensure_chinese_plan(
+        zh_plan, reasoning_preview="已核查 timed.py 源码，确定新增异常类继承关系。"
+    )
+    assert out_plan.summary == zh_plan.summary
+    assert out_reasoning == "已核查 timed.py 源码，确定新增异常类继承关系。"
+
+
+def test_chinese_output_guard_localizes_plan_critic_and_markdown_preserving_symbols() -> None:
+    """ChineseOutputGuard must batch-translate English decision outputs while preserving code paths/IDs."""
+    from types import SimpleNamespace
+
+    from agentic_swe.agents.architect import ArchitectPlan, TaskNodeSpec
+    from agentic_swe.agents.critic import CriticFinding, CriticReview
+    from agentic_swe.core.chinese_guard import ChineseOutputGuard
+    from agentic_swe.core.llm_router import LLMRouterError
+
+    calls: list[dict[str, object]] = []
+
+    class _FakeTranslatorRouter:
+        registry = SimpleNamespace(roles={"librarian": object(), "architect": object()})
+
+        def complete_for_role(self, *, role: str, request: object, node_id: str | None = None) -> object:
+            calls.append({"role": role, "node_id": node_id})
+            user_text = request.messages[-1].content  # type: ignore[attr-defined]
+            if "Markdown" in user_text:
+                return SimpleNamespace(
+                    content="## 架构审查结论\n- `src/itsdangerous/timed.py` 缺少未来时间校验。"
+                )
+            return SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "plan_summary": "在 TimedSerializer 中新增 max_future_age 防护与公开异常。",
+                        "n0_title": "实现 max_future_age 校验与异常类",
+                        "n0_desc": "更新 src/itsdangerous/timed.py 以拦截超前时间戳。",
+                        "n0_ac0": "时间戳超前超过 max_future_age 时抛出 BadFutureTimeSignature",
+                        "reasoning_preview": "已阅读 timed.py，确认签名时间戳解析入口在 loads 方法。",
+                        "review_summary": "方案整体合理，但需确认异常继承自 BadTimeSignature。",
+                        "f0_claim": "BadFutureTimeSignature 必须继承自 BadTimeSignature 以保持向后兼容。",
+                        "f0_rec": "在 src/itsdangerous/exc.py 中将父类设为 BadTimeSignature。",
+                        "f0_ev": "已核查 src/itsdangerous/exc.py 第 40 行异常层级。",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+    guard = ChineseOutputGuard(_FakeTranslatorRouter(), enabled=True)  # type: ignore[arg-type]
+
+    en_plan = ArchitectPlan(
+        summary="Add max_future_age guard and public exception to TimedSerializer.",
+        nodes=[
+            TaskNodeSpec(
+                id="future_timestamp_guard",
+                title="Implement max_future_age guard and public exception",
+                description="Update src/itsdangerous/timed.py to reject future timestamps.",
+                target_files=["src/itsdangerous/timed.py"],
+                test_files=["tests/test_timed.py"],
+                acceptance_criteria=[
+                    "Raise BadFutureTimeSignature when timestamp exceeds max_future_age"
+                ],
+            )
+        ],
+    )
+    zh_plan, zh_reason = guard.ensure_chinese_plan(
+        en_plan,
+        reasoning_preview="Inspected timed.py and verified that timestamp loading happens inside loads.",
+    )
+    assert len(calls) == 1
+    assert calls[0]["role"] == "librarian"
+    assert zh_plan.summary == "在 TimedSerializer 中新增 max_future_age 防护与公开异常。"
+    assert zh_plan.nodes[0].id == "future_timestamp_guard"
+    assert zh_plan.nodes[0].target_files == ["src/itsdangerous/timed.py"]
+    assert zh_plan.nodes[0].title == "实现 max_future_age 校验与异常类"
+    assert "BadFutureTimeSignature" in zh_plan.nodes[0].acceptance_criteria[0]
+    assert "timed.py" in zh_reason and "已阅读" in zh_reason
+
+    en_review = CriticReview(
+        approved=False,
+        summary="The plan looks mostly solid, but exception inheritance needs verification.",
+        findings=[
+            CriticFinding(
+                severity="Blocker",
+                node_id="future_timestamp_guard",
+                location="src/itsdangerous/exc.py",
+                claim="BadFutureTimeSignature must subclass BadTimeSignature for compatibility.",
+                verified_evidence="Checked exception hierarchy in src/itsdangerous/exc.py line 40.",
+                recommendation="Subclass BadTimeSignature inside src/itsdangerous/exc.py.",
+            )
+        ],
+    )
+    zh_review, _ = guard.ensure_chinese_critic_review(en_review)
+    assert "向后兼容" in zh_review.findings[0].claim
+    assert zh_review.findings[0].severity == "Blocker"
+
+    zh_md = guard.ensure_chinese_markdown(
+        "## Audit Report\n- `src/itsdangerous/timed.py` lacks future timestamp validation."
+    )
+    assert "架构审查结论" in zh_md
+
+    # Fail-open check: router failure must never crash the caller
+    class _BrokenRouter:
+        def complete_for_role(self, **_kwargs: object) -> object:
+            raise LLMRouterError("offline")
+
+    broken_guard = ChineseOutputGuard(_BrokenRouter(), enabled=True)  # type: ignore[arg-type]
+    fallback_plan, _ = broken_guard.ensure_chinese_plan(en_plan)
+    assert fallback_plan.summary == en_plan.summary
+
+
+def test_parallel_pipeline_enforces_chinese_before_workbench_emission(tmp_path: Path) -> None:
+    """When enforce_chinese_output=True, English Architect/Critic outputs must be localized before EventBus/State."""
+    from types import SimpleNamespace
+
+    from agentic_swe.core.event_bus import EventBus
+    from agentic_swe.core.llm_router import LLMResponse
+    from agentic_swe.orchestrator.parallel_pipeline import (
+        ParallelDAGPipeline,
+        ParallelPipelineConfig,
+    )
+
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("def greet() -> str:\n    return 'hi'\n", encoding="utf-8")
+    (repo / "tests" / "test_app.py").write_text(
+        "from app import greet\ndef test_greet():\n    assert greet() == 'hi'\n",
+        encoding="utf-8",
+    )
+
+    class _ScriptedRouter:
+        cost_tracker = None
+        registry = SimpleNamespace(
+            roles={"architect": object(), "critic": object(), "librarian": object()}
+        )
+
+        def complete_for_role(self, *, role: str, request: object, node_id: str | None = None, **_kw: object) -> LLMResponse:
+            if role == "architect":
+                return LLMResponse(
+                    content=json.dumps(
+                        {
+                            "summary": "Add greeting helper with uppercase formatting option.",
+                            "nodes": [
+                                {
+                                    "id": "greet_node",
+                                    "title": "Add uppercase flag to greet helper",
+                                    "description": "Update src/app.py to accept an uppercase boolean argument.",
+                                    "depends_on": [],
+                                    "target_files": ["src/app.py"],
+                                    "test_files": ["tests/test_app.py"],
+                                    "acceptance_criteria": [
+                                        "greet(upper=True) returns uppercase HI string"
+                                    ],
+                                }
+                            ],
+                        }
+                    ),
+                    reasoning="Inspected src/app.py and determined a single node is sufficient.",
+                    model_alias="mock-arch",
+                    stop_reason="stop",
+                )
+            if role == "critic":
+                return LLMResponse(
+                    content=json.dumps(
+                        {
+                            "approved": True,
+                            "summary": "Plan is clean and has no blocking architectural defects.",
+                            "findings": [],
+                        }
+                    ),
+                    reasoning="Verified src/app.py exists and target_files are strictly scoped.",
+                    model_alias="mock-critic",
+                    stop_reason="stop",
+                )
+            # role == "librarian" (ChineseOutputGuard batched translation)
+            if node_id == "architect_plan":
+                return LLMResponse(
+                    content=json.dumps(
+                        {
+                            "plan_summary": "为 greet 辅助函数新增大写格式化开关。",
+                            "n0_title": "为 greet 函数新增 upper 参数",
+                            "n0_desc": "更新 src/app.py 以支持大写输出选项。",
+                            "n0_ac0": "调用 greet(upper=True) 返回大写字符串 HI",
+                            "reasoning_preview": "已核查 src/app.py，确认单节点即可完成需求。",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    model_alias="mock-lib",
+                    stop_reason="stop",
+                )
+            return LLMResponse(
+                content=json.dumps(
+                    {
+                        "review_summary": "方案结构清晰，未发现阻塞性架构缺陷。",
+                        "reasoning_preview": "已核实 src/app.py 存在且改动边界合规。",
+                    },
+                    ensure_ascii=False,
+                ),
+                model_alias="mock-lib",
+                stop_reason="stop",
+            )
+
+    run_dir = tmp_path / "run_out"
+    bus = EventBus(run_id="r_zh_guard", events_path=run_dir / "events.jsonl")
+    pipe = ParallelDAGPipeline(
+        workspace_root=repo,
+        router=_ScriptedRouter(),  # type: ignore[arg-type]
+        config=ParallelPipelineConfig(
+            require_plan_approval=True,
+            enable_critic_review=True,
+            enforce_chinese_output=True,
+            enable_repo_map=False,
+        ),
+        run_dir=run_dir,
+        event_bus=bus,
+    )
+    res = pipe.run("为 greet 增加大写开关", run_id="r_zh_guard")
+    assert res.status == "waiting_for_approval"
+
+    # State persisted to workbench must be Simplified Chinese
+    assert "新增大写格式化开关" in (res.state.plan_summary or "")
+    assert res.state.nodes["greet_node"].title == "为 greet 函数新增 upper 参数"
+    assert "方案结构清晰" in res.state.debate_history[0].summary
+
+    # EventBus payloads streamed to Cockpit UI must ALSO be Simplified Chinese
+    plan_ev = next(e for e in bus.events if e.event_type == "ARCHITECT_PLAN_CREATED")
+    assert "新增大写格式化开关" in plan_ev.data["summary"]
+    assert "为 greet 函数新增 upper 参数" in plan_ev.data["allocation_text"]
+    assert "已核查 src/app.py" in plan_ev.data["reasoning_preview"]
+
+    critic_ev = next(e for e in bus.events if e.event_type == "CRITIC_REVIEW_FINISHED")
+    assert "方案结构清晰" in critic_ev.data["summary"]
+    assert "已核实 src/app.py" in critic_ev.data["reasoning_preview"]
+
+

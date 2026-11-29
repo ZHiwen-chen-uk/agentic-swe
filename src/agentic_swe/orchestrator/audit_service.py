@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from agentic_swe.agents.architect import ArchitectAgent
 from agentic_swe.agents.base_agent import SteeringSignal
 from agentic_swe.agents.critic import CriticAgent
+from agentic_swe.core.chinese_guard import ChineseOutputGuard, localize_status_label
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import DebateRoundRecord, PipelineStatus, ProjectState
@@ -36,6 +37,7 @@ class ReadOnlyAuditService:
         critic_max_steps: int = 12,
         shell_timeout_sec: float = 60.0,
         global_rules_prompt: str = "",
+        enforce_chinese_output: bool = False,
         steering_callback: SteeringCallback | None = None,
         sync_cost_fn: Callable[[ProjectState], None] | None = None,
         step_emitter_factory: StepEmitterFactory | None = None,
@@ -47,6 +49,7 @@ class ReadOnlyAuditService:
         self.critic_max_steps = critic_max_steps
         self.shell_timeout_sec = shell_timeout_sec
         self.global_rules_prompt = global_rules_prompt
+        self.enforce_chinese_output = enforce_chinese_output
         self.steering_callback = steering_callback
         self._sync_cost = sync_cost_fn or (lambda _st: None)
         self._step_emitter_factory = step_emitter_factory
@@ -106,7 +109,9 @@ class ReadOnlyAuditService:
                 else ("aborted" if res.status == "aborted" else "escalated")
             )
             state.status = terminal
-            state.escalation_summary = res.error or f"Architect audit stopped with {res.status}."
+            state.escalation_summary = (
+                res.error or f"方案决策官只读分析中止（状态：{localize_status_label(res.status)}）。"
+            )
             self._sync_cost(state)
             state.save(state_path)
             ev_type = (
@@ -126,6 +131,14 @@ class ReadOnlyAuditService:
 
         report_text = res.content.strip() or "只读分析已完成，但模型未返回正文内容。"
         reasoning_preview = "\n\n".join(res.reasoning_trace[-3:])[:2500]
+        if self.enforce_chinese_output:
+            guard = ChineseOutputGuard(self.router, enabled=True)
+            report_text = guard.ensure_chinese_markdown(
+                report_text, context_label="方案决策官只读架构分析报告", node_id="architect_audit"
+            )
+            reasoning_preview = guard.ensure_chinese_text(
+                reasoning_preview, context_label="方案决策官推理摘要", node_id="architect_audit"
+            )
         state.plan_summary = report_text
         state.status = "completed"
         self._sync_cost(state)
@@ -208,7 +221,9 @@ class ReadOnlyAuditService:
                 else ("aborted" if a_res.status == "aborted" else "escalated")
             )
             state.status = terminal
-            state.escalation_summary = a_res.error or f"Architect audit stopped with {a_res.status}."
+            state.escalation_summary = (
+                a_res.error or f"方案决策官双视角自检中止（状态：{localize_status_label(a_res.status)}）。"
+            )
             self._sync_cost(state)
             state.save(state_path)
             ev_type = (
@@ -226,8 +241,16 @@ class ReadOnlyAuditService:
                 message=state.escalation_summary,
             )
 
+        guard = ChineseOutputGuard(self.router, enabled=self.enforce_chinese_output)
         arch_report = a_res.content.strip() or "决策层只读分析已完成，但未返回正文内容。"
         arch_reasoning = "\n\n".join(a_res.reasoning_trace[-3:])[:2500]
+        if self.enforce_chinese_output:
+            arch_report = guard.ensure_chinese_markdown(
+                arch_report, context_label="方案决策官只读自检报告", node_id="architect_audit"
+            )
+            arch_reasoning = guard.ensure_chinese_text(
+                arch_reasoning, context_label="方案决策官推理摘要", node_id="architect_audit"
+            )
         event_bus.emit(
             "ARCHITECT_PLAN_CREATED",
             role="architect",
@@ -278,7 +301,9 @@ class ReadOnlyAuditService:
             )
             state.plan_summary = arch_report
             state.status = c_term
-            state.escalation_summary = c_res.error or f"Critic audit stopped with {c_res.status}."
+            state.escalation_summary = (
+                c_res.error or f"红队反方只读复核中止（状态：{localize_status_label(c_res.status)}）。"
+            )
             self._sync_cost(state)
             state.save(state_path)
             ev_type = (
@@ -298,6 +323,13 @@ class ReadOnlyAuditService:
 
         critic_report = c_res.content.strip() or "红队反方只读复核已完成，未返回补充正文。"
         critic_reasoning = "\n\n".join(c_res.reasoning_trace[-3:])[:2500]
+        if self.enforce_chinese_output:
+            critic_report = guard.ensure_chinese_markdown(
+                critic_report, context_label="红队反方核查与优化意见", node_id="critic_audit"
+            )
+            critic_reasoning = guard.ensure_chinese_text(
+                critic_reasoning, context_label="红队反方推理摘要", node_id="critic_audit"
+            )
         rec = DebateRoundRecord(
             round_num=1,
             approved=True,

@@ -6,6 +6,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from agentic_swe.core.chinese_guard import (
+    localize_breaker_reason,
+    localize_error_category,
+    localize_status_label,
+)
 from agentic_swe.core.circuit_breaker import LoopCircuitBreaker
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.core.state import (
@@ -65,10 +70,11 @@ class RecoveryService:
         node.last_failure = rec
         node.failure_history.append(rec)
 
+        cat_zh = localize_error_category(rec.category)
         event_bus.emit(
             "ERROR_FINGERPRINT",
             node_id=node.id,
-            summary=f"Round {round_num} error [{rec.category}] fp={rec.fingerprint_id}: {rec.summary[:120]}",
+            summary=f"第 {round_num} 轮失败［{cat_zh}］指纹={rec.fingerprint_id}：{rec.summary[:120]}",
             log_path=log_path,
             data={
                 "round_num": round_num,
@@ -84,10 +90,11 @@ class RecoveryService:
             state.save(state_path)
             return None, None
 
+        reason_zh = localize_breaker_reason(decision.reason)
         event_bus.emit(
             "CIRCUIT_BREAKER_TRIPPED",
             node_id=node.id,
-            summary=f"Circuit breaker tripped ({decision.reason}): {decision.evidence}",
+            summary=f"触发防死循环保护熔断（{reason_zh}）：{decision.evidence}",
             data={
                 "reason": decision.reason,
                 "recommended_action": decision.recommended_action,
@@ -99,7 +106,7 @@ class RecoveryService:
         event_bus.emit(
             "ROLLBACK_EXECUTED",
             node_id=node.id,
-            summary=f"已原子回滚工作区至 {node_base_sha[:10]} (ok={rb.ok})。",
+            summary=f"已原子回滚工作区至 {node_base_sha[:10]}（{'成功' if rb.ok else '失败'}）。",
             data={"commit_sha": node_base_sha, "ok": rb.ok, "error": rb.error},
         )
 
@@ -107,7 +114,7 @@ class RecoveryService:
         event_bus.emit(
             "NODE_FAILED",
             node_id=node.id,
-            summary=f"Node '{node.id}' failed after {round_num} round(s): {decision.reason}",
+            summary=f"任务节点「{node.id}」在经历 {round_num} 轮后失败：{reason_zh}",
             data={"reason": decision.reason, "evidence": decision.evidence},
         )
 
@@ -116,7 +123,7 @@ class RecoveryService:
             replan_rec = ReplanRecord(
                 replan_index=state.replan_count,
                 triggered_by_node_id=node.id,
-                reason=f"Circuit breaker tripped ({decision.reason}) on node '{node.id}'.",
+                reason=f"节点「{node.id}」触发熔断（{reason_zh}）。",
                 breaker_reason=decision.reason,
                 fingerprint_id=rec.fingerprint_id,
                 rollback_to_sha=node_base_sha,
@@ -145,8 +152,8 @@ class RecoveryService:
 
         state.status = "escalated"
         state.escalation_summary = (
-            f"Escalated on node '{node.id}' ({decision.reason}; "
-            f"replans used {state.replan_count}/{state.max_replans}): {decision.evidence}"
+            f"节点「{node.id}」触发熔断已停止执行（原因：{reason_zh}；"
+            f"重规划已用 {state.replan_count}/{state.max_replans} 次）：{decision.evidence}"
         )
         self._sync_cost(state)
         state.save(state_path)
@@ -189,7 +196,7 @@ class RecoveryService:
             "ROLLBACK_EXECUTED",
             node_id=node.id,
             role=role,
-            summary=f"因 {agent_status} 已原子回滚工作区至 {rollback_sha[:10]} (ok={rb.ok})。",
+            summary=f"因{localize_status_label(agent_status)}已原子回滚工作区至 {rollback_sha[:10]}（{'成功' if rb.ok else '失败'}）。",
             data={"commit_sha": rollback_sha, "ok": rb.ok},
         )
 

@@ -1134,6 +1134,10 @@ class CLISubscriptionManager:
             parts.append(f"\nCurrent src/ Diff:\n{git_diff[:4000]}")
         if context_text:
             parts.append(f"\nRelevant Context Slices:\n{context_text[:9000]}")
+        if "简体中文" in global_rules_prompt:
+            parts.append(
+                "\n【工作台语言硬约束】完成代码修改后，请使用简洁的简体中文输出你的最终改动摘要（代码符号与文件路径原样保留）。"
+            )
         return "\n".join(parts)
 
     def execute_coding_turn(

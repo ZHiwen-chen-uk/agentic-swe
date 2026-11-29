@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from agentic_swe.agents.architect import ArchitectAgent, ArchitectPlan
 from agentic_swe.agents.base_agent import SteeringSignal
+from agentic_swe.core.chinese_guard import ChineseOutputGuard, localize_status_label
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import PipelineStatus, ProjectState
@@ -61,6 +62,7 @@ class PlanningService:
         architect_max_steps: int,
         max_plan_validation_retries: int,
         global_rules_prompt: str = "",
+        enforce_chinese_output: bool = False,
         steering_callback: SteeringCallback | None = None,
         sync_cost_fn: Callable[[ProjectState], None] | None = None,
         step_emitter_factory: StepEmitterFactory | None = None,
@@ -71,6 +73,7 @@ class PlanningService:
         self.architect_max_steps = architect_max_steps
         self.max_plan_validation_retries = max_plan_validation_retries
         self.global_rules_prompt = global_rules_prompt
+        self.enforce_chinese_output = enforce_chinese_output
         self.steering_callback = steering_callback
         self._sync_cost = sync_cost_fn or (lambda _st: None)
         self._step_emitter_factory = step_emitter_factory
@@ -138,7 +141,9 @@ class PlanningService:
                     else ("aborted" if res.status == "aborted" else "escalated")
                 )
                 state.status = terminal
-                state.escalation_summary = res.error or f"Architect stopped with {res.status}."
+                state.escalation_summary = (
+                    res.error or f"方案决策官异常中止（状态：{localize_status_label(res.status)}）。"
+                )
                 self._sync_cost(state)
                 state.save(state_path)
                 ev_type = (
@@ -159,7 +164,7 @@ class PlanningService:
             if res.status != "completed" or not isinstance(res.parsed, ArchitectPlan):
                 validation_errors = [
                     res.error
-                    or f"Architect failed to produce valid ArchitectPlan (status={res.status})."
+                    or f"方案决策官未能生成合法的 ArchitectPlan（状态：{localize_status_label(res.status)}）。"
                 ]
                 event_bus.emit(
                     "DAG_VALIDATION_FAILED",
@@ -170,6 +175,12 @@ class PlanningService:
                 continue
 
             plan: ArchitectPlan = res.parsed
+            reasoning_preview = "\n\n".join(res.reasoning_trace[-3:])[:2500]
+            if self.enforce_chinese_output:
+                guard = ChineseOutputGuard(self.router, enabled=True)
+                plan, reasoning_preview = guard.ensure_chinese_plan(
+                    plan, reasoning_preview=reasoning_preview
+                )
             alloc_items, alloc_text = build_plan_allocation(plan)
             event_bus.emit(
                 "ARCHITECT_PLAN_CREATED",
@@ -180,7 +191,7 @@ class PlanningService:
                     "summary": plan.summary,
                     "allocation": alloc_items,
                     "allocation_text": alloc_text,
-                    "reasoning_preview": "\n\n".join(res.reasoning_trace[-3:])[:2500],
+                    "reasoning_preview": reasoning_preview,
                     "tool_traces": [t.model_dump() for t in res.tool_traces[-10:]],
                     "worker_id": "station_architect",
                 },
@@ -214,14 +225,14 @@ class PlanningService:
             event_bus.emit(
                 "DAG_VALIDATION_FAILED",
                 role="architect",
-                summary=f"DAG validation rejected plan ({len(dag_res.errors)} error(s)).",
+                summary=f"DAG 确定性校验驳回该方案（发现 {len(dag_res.errors)} 项问题）。",
                 data={"attempt": attempt, "errors": dag_res.errors},
             )
 
         state.status = "escalated"
         state.escalation_summary = (
-            f"Architect failed deterministic DAG validation after {max_attempts} attempts: "
-            + "; ".join(validation_errors or ["unknown validation error"])
+            f"方案决策官连续 {max_attempts} 次未能通过 DAG 确定性校验："
+            + "；".join(validation_errors or ["未知校验错误"])
         )
         self._sync_cost(state)
         state.save(state_path)

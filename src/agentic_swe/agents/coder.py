@@ -121,9 +121,11 @@ class CoderAgent:
         global_rules_prompt: str = "",
         model_override: str | None = None,
     ) -> None:
-        rules = global_rules_prompt.strip()
+        self._global_rules_prompt = global_rules_prompt.strip()
         effective_prompt = (
-            f"{system_prompt.rstrip()}\n\n{rules}" if rules else system_prompt
+            f"{system_prompt.rstrip()}\n\n{self._global_rules_prompt}"
+            if self._global_rules_prompt
+            else system_prompt
         )
         self._agent = BaseAgent(
             role="coder",
@@ -156,6 +158,11 @@ class CoderAgent:
             failure_feedback=failure_feedback,
             amendment_notes=amendment_notes,
         )
+        if "简体中文" in self._global_rules_prompt:
+            prompt += (
+                "\n\n【工作台语言硬约束】请务必使用简体中文填写 `summary`、`notes` 及申诉说明"
+                "（代码标识符与文件路径原样保留）。"
+            )
         return self._agent.run(
             prompt,
             node_id=node.id,

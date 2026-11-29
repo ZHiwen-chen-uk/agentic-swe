@@ -27,6 +27,11 @@ from agentic_swe.agents.base_agent import AgentRunResult, SteeringSignal
 from agentic_swe.agents.coder import CoderAgent, CoderReport
 from agentic_swe.agents.tester import TesterAgent, TesterReport
 from agentic_swe.config import OrchestratorSettings
+from agentic_swe.core.chinese_guard import (
+    ChineseOutputGuard,
+    localize_role_name,
+    localize_status_label,
+)
 from agentic_swe.core.circuit_breaker import (
     CircuitBreakerConfig,
     LoopCircuitBreaker,
@@ -83,6 +88,7 @@ class PipelineConfig(BaseModel):
     read_only_audit: bool = False
     scoped_node_tests: bool = False
     global_rules_prompt: str = ""
+    enforce_chinese_output: bool = False
     gate: IntegrationGateConfig = Field(default_factory=IntegrationGateConfig)
 
     @classmethod
@@ -181,6 +187,12 @@ class SerialPipeline:
         """Synthesize a plain-language task breakdown for UI inspection without altering JSON contracts."""
         return build_plan_allocation(plan)
 
+    def _chinese_guard(self) -> ChineseOutputGuard:
+        return ChineseOutputGuard(
+            self.router,
+            enabled=self.config.enforce_chinese_output,
+        )
+
     @staticmethod
     def _make_step_emitter(
         event_bus: EventBus,
@@ -189,6 +201,8 @@ class SerialPipeline:
         worker_id: str | None = None,
         node_id: str | None = None,
     ) -> Callable[[dict[str, Any]], None]:
+        role_zh = localize_role_name(role)
+
         def _emit(info: dict[str, Any]) -> None:
             step = info.get("step")
             max_steps = info.get("max_steps")
@@ -197,7 +211,7 @@ class SerialPipeline:
                 "AGENT_STEP",
                 node_id=node_id or info.get("node_id"),
                 role=role,
-                summary=f"[{role}] Step {step}/{max_steps}: {action}"[:180],
+                summary=f"[{role_zh}] 第 {step}/{max_steps} 步：{action}"[:180],
                 data={
                     **info,
                     "worker_id": worker_id or f"station_{role}",
@@ -215,6 +229,7 @@ class SerialPipeline:
             critic_max_steps=critic_max_steps,
             shell_timeout_sec=self.config.shell_timeout_sec,
             global_rules_prompt=self.config.global_rules_prompt,
+            enforce_chinese_output=self.config.enforce_chinese_output,
             steering_callback=self.steering_callback,
             sync_cost_fn=self._sync_cost_summary,
             step_emitter_factory=self._make_step_emitter,
@@ -454,7 +469,7 @@ class SerialPipeline:
             if resumed:
                 event_bus.emit(
                     "PIPELINE_RESUMED",
-                    summary=f"Resumed pipeline run '{state.run_id}' from {state.status}.",
+                    summary=f"已恢复流水线「{state.run_id}」（当前状态：{localize_status_label(state.status)}）。",
                     data={"last_good_commit_sha": state.last_good_commit_sha},
                 )
             else:
@@ -515,7 +530,7 @@ class SerialPipeline:
                         state.save(state_path)
                         event_bus.emit(
                             "WAIT_FOR_APPROVAL",
-                            summary="Plan ready and waiting for human approval.",
+                            summary="方案已通过校验，正在等待人工审批确认。",
                             data={
                                 "plan_summary": state.plan_summary,
                                 "execution_order": state.execution_order,
@@ -527,12 +542,12 @@ class SerialPipeline:
                             state_path=str(state_path),
                             events_path=str(events_path),
                             completed_nodes=state.completed_node_ids(),
-                            message=decision.note or "Waiting for plan approval.",
+                            message=decision.note or "等待方案审批。",
                         )
                     if decision.decision == "rejected":
                         event_bus.emit(
                             "APPROVAL_DECISION",
-                            summary=f"Plan rejected by {decision.decided_by}: {decision.note}",
+                            summary=f"方案已被 {decision.decided_by} 驳回：{decision.note}",
                             data=decision.model_dump(),
                         )
                         if state.replan_count < state.max_replans:
@@ -541,7 +556,7 @@ class SerialPipeline:
                             state.replan_history.append(
                                 ReplanRecord(
                                     replan_index=state.replan_count,
-                                    reason="Plan rejected during approval gate.",
+                                    reason="人工审批环节驳回当前方案。",
                                     rollback_to_sha=rollback_sha,
                                     evidence=decision.note,
                                 )
@@ -551,12 +566,12 @@ class SerialPipeline:
                             state.save(state_path)
                             event_bus.emit(
                                 "REPLAN_TRIGGERED",
-                                summary=f"Replan #{state.replan_count} triggered by plan rejection.",
+                                summary=f"方案被驳回，触发第 {state.replan_count} 次重新规划。",
                                 data={"note": decision.note},
                             )
                             continue
                         state.status = "aborted"
-                        state.escalation_summary = f"Plan rejected and max_replans exhausted: {decision.note}"
+                        state.escalation_summary = f"方案被驳回且重规划次数已用尽：{decision.note}"
                         self._sync_cost_summary(state)
                         state.save(state_path)
                         event_bus.emit("PIPELINE_ABORTED", summary=state.escalation_summary)
@@ -572,7 +587,7 @@ class SerialPipeline:
                     state.plan_approved = True
                     event_bus.emit(
                         "APPROVAL_DECISION",
-                        summary=f"Plan approved by {decision.decided_by}.",
+                        summary=f"方案已由 {decision.decided_by} 批准放行。",
                         data=decision.model_dump(),
                     )
                     state.save(state_path)
@@ -614,8 +629,8 @@ class SerialPipeline:
                 event_bus.emit(
                     "PIPELINE_COMPLETED",
                     summary=(
-                        f"All {len(state.completed_node_ids())} DAG nodes completed cleanly "
-                        f"(HEAD={state.last_good_commit_sha})."
+                        f"全部 {len(state.completed_node_ids())} 个 DAG 任务节点已通过验收并落盘检查点"
+                        f"（HEAD={state.last_good_commit_sha}）。"
                     ),
                     data={
                         "completed_nodes": state.completed_node_ids(),
@@ -652,6 +667,7 @@ class SerialPipeline:
             architect_max_steps=self.config.architect_max_steps,
             max_plan_validation_retries=self.config.max_plan_validation_retries,
             global_rules_prompt=self.config.global_rules_prompt,
+            enforce_chinese_output=self.config.enforce_chinese_output,
             steering_callback=self.steering_callback,
             sync_cost_fn=self._sync_cost_summary,
             step_emitter_factory=self._make_step_emitter,
@@ -995,8 +1011,8 @@ class SerialPipeline:
                 node_id=node.id,
                 role="coder",
                 summary=(
-                    f"Packed {len(coder_context.slices)} verbatim slices "
-                    f"({coder_context.total_chars} chars) for Coder."
+                    f"已为核心开发打包 {len(coder_context.slices)} 段精准上下文切片"
+                    f"（共 {coder_context.total_chars} 字符）。"
                 ),
                 data={
                     "slice_refs": [f"{s.kind}:{s.ref_id}" for s in coder_context.slices],
@@ -1161,7 +1177,7 @@ class SerialPipeline:
                     "AUDIT_VIOLATION",
                     node_id=node.id,
                     role="coder",
-                    summary=coder_audit.error or "Coder modified forbidden files.",
+                    summary=coder_audit.error or "核心开发尝试修改越权文件，已自动拦截还原。",
                     data=coder_audit.metadata,
                 )
 
@@ -1239,11 +1255,30 @@ class SerialPipeline:
                 finished_tools = coder_res.tool_calls_count
                 finished_tokens = None
 
+            coder_reasoning_preview = (
+                "\n\n".join(coder_res.reasoning_trace[-3:])[:2000]
+                if coder_res is not None
+                else ""
+            )
+            if self.config.enforce_chinese_output:
+                localized_coder = self._chinese_guard().ensure_chinese_fields(
+                    {
+                        "summary": node.last_coder_summary,
+                        "reasoning": coder_reasoning_preview,
+                    },
+                    node_id=node.id,
+                )
+                node.last_coder_summary = localized_coder.get("summary", node.last_coder_summary)
+                coder_reasoning_preview = localized_coder.get("reasoning", coder_reasoning_preview)
+
             event_bus.emit(
                 "CODER_FINISHED",
                 node_id=node.id,
                 role="coder",
-                summary=f"核心开发第 {round_num} 轮完成（{finished_status}）：{node.last_coder_summary[:120]}",
+                summary=(
+                    f"核心开发第 {round_num} 轮完成（{localize_status_label(finished_status)}）："
+                    f"{node.last_coder_summary[:120]}"
+                ),
                 tokens=finished_tokens,
                 data={
                     "status": finished_status,
@@ -1258,11 +1293,7 @@ class SerialPipeline:
                         if coder_report is not None
                         else list(coder_audit.metadata.get("changed") or [])
                     ),
-                    "reasoning_preview": (
-                        "\n\n".join(coder_res.reasoning_trace[-3:])[:2000]
-                        if coder_res is not None
-                        else ""
-                    ),
+                    "reasoning_preview": coder_reasoning_preview,
                     "tool_traces": (
                         [t.model_dump() for t in coder_res.tool_traces[-10:]]
                         if coder_res is not None
@@ -1274,12 +1305,21 @@ class SerialPipeline:
             # Handle ContractAmendmentRequest protocol if Coder submitted an appeal
             if coder_report is not None and coder_report.amendment_request is not None:
                 amend_req = coder_report.amendment_request.to_request(node.id)
+                if self.config.enforce_chinese_output:
+                    loc_amend = self._chinese_guard().ensure_chinese_fields(
+                        {"reason": amend_req.reason, "proposed_change": amend_req.proposed_change},
+                        node_id=node.id,
+                    )
+                    amend_req.reason = loc_amend.get("reason", amend_req.reason)
+                    amend_req.proposed_change = loc_amend.get(
+                        "proposed_change", amend_req.proposed_change
+                    )
                 state.amendment_requests.append(amend_req)
                 event_bus.emit(
                     "CONTRACT_AMENDMENT_REQUESTED",
                     node_id=node.id,
                     role="coder",
-                    summary=f"Coder requested amendment for {amend_req.target_test_files}: {amend_req.reason[:120]}",
+                    summary=f"核心开发申请修订契约测试 {amend_req.target_test_files}：{amend_req.reason[:120]}",
                     data=amend_req.model_dump(),
                 )
                 amend_decision = (
@@ -1287,7 +1327,7 @@ class SerialPipeline:
                     if self.amendment_callback is not None
                     else ApprovalDecision(
                         decision="pending",
-                        note="Contract amendment requires Critic/human approval.",
+                        note="契约修订申请需由红队反方或人工审批。",
                     )
                 )
                 if amend_decision.decision == "pending":
@@ -1297,7 +1337,7 @@ class SerialPipeline:
                     event_bus.emit(
                         "WAIT_FOR_APPROVAL",
                         node_id=node.id,
-                        summary=f"Paused for ContractAmendmentRequest '{amend_req.request_id}'.",
+                        summary=f"等待契约修订申请「{amend_req.request_id}」审批确认。",
                         data=amend_req.model_dump(),
                     )
                     return (
@@ -1307,7 +1347,7 @@ class SerialPipeline:
                             state_path=str(state_path),
                             events_path=str(events_path),
                             completed_nodes=state.completed_node_ids(),
-                            message=f"Waiting for approval on amendment '{amend_req.request_id}'.",
+                            message=f"等待审批契约修订申请「{amend_req.request_id}」。",
                         ),
                         None,
                     )
@@ -1318,7 +1358,10 @@ class SerialPipeline:
                 event_bus.emit(
                     "CONTRACT_AMENDMENT_RESOLVED",
                     node_id=node.id,
-                    summary=f"Amendment '{amend_req.request_id}' {amend_req.status} by {amend_req.decided_by}.",
+                    summary=(
+                        f"契约修订申请「{amend_req.request_id}」已由 {amend_req.decided_by} "
+                        f"裁决为：{localize_status_label(amend_req.status)}。"
+                    ),
                     data=amend_req.model_dump(),
                 )
                 if amend_req.status == "approved":
@@ -1374,8 +1417,8 @@ class SerialPipeline:
                 node_id=node.id,
                 role="tester",
                 summary=(
-                    f"Packed {len(tester_context.slices)} interface-scoped verbatim slices "
-                    f"({tester_context.total_chars} chars) for Tester."
+                    f"已为质量测试打包 {len(tester_context.slices)} 段接口级上下文切片"
+                    f"（共 {tester_context.total_chars} 字符）。"
                 ),
                 data={
                     "slice_refs": [f"{s.kind}:{s.ref_id}" for s in tester_context.slices],
@@ -1440,7 +1483,7 @@ class SerialPipeline:
                     "AUDIT_VIOLATION",
                     node_id=node.id,
                     role="tester",
-                    summary=tester_audit.error or "Tester modified forbidden or locked files.",
+                    summary=tester_audit.error or "质量测试尝试修改越权或已锁定文件，已自动拦截还原。",
                     data=tester_audit.metadata,
                 )
 
@@ -1490,6 +1533,20 @@ class SerialPipeline:
                     None,
                 )
 
+            tester_reasoning_preview = "\n\n".join(tester_res.reasoning_trace[-3:])[:2000]
+            if self.config.enforce_chinese_output:
+                localized_tester = self._chinese_guard().ensure_chinese_fields(
+                    {
+                        "summary": node.last_tester_summary,
+                        "reasoning": tester_reasoning_preview,
+                    },
+                    node_id=node.id,
+                )
+                node.last_tester_summary = localized_tester.get("summary", node.last_tester_summary)
+                tester_reasoning_preview = localized_tester.get(
+                    "reasoning", tester_reasoning_preview
+                )
+
             event_bus.emit(
                 "TESTER_FINISHED",
                 node_id=node.id,
@@ -1507,7 +1564,7 @@ class SerialPipeline:
                     "output_summary": node.last_tester_summary,
                     "failed_count": tester_report.failed_count if tester_report else 0,
                     "failure_output": (tester_report.failure_output[:1000] if tester_report else ""),
-                    "reasoning_preview": "\n\n".join(tester_res.reasoning_trace[-3:])[:2000],
+                    "reasoning_preview": tester_reasoning_preview,
                     "tool_traces": [t.model_dump() for t in tester_res.tool_traces[-10:]],
                     "locked_test_files": node.locked_test_files,
                     "debug_test_files": node.debug_test_files,

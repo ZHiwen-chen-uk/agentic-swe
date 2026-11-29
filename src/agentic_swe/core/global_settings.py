@@ -41,14 +41,14 @@ class GlobalSettings(BaseModel):
 
         if self.enforce_chinese_ui_descriptions:
             rules.append(
-                "- User-Facing Workstation & UI Descriptions (MANDATORY Simplified Chinese / 简体中文): "
-                "All human-visible descriptions, summaries, task titles/descriptions, acceptance criteria, "
-                "review findings/recommendations, allocation briefings, and audit reports shown in the "
-                "Cockpit UI (`ArchitectPlan.summary`, `TaskNodeSpec.title`, `TaskNodeSpec.description`, "
-                "`TaskNodeSpec.acceptance_criteria`, `CriticReview.summary`, `CriticFinding.claim`, "
-                "`CriticFinding.recommendation`, `CoderReport.summary`, `CoderReport.notes`, "
-                "`TesterReport.summary`, `LibrarianDigest.summary`, and read-only Markdown audit reports) "
-                "MUST be written in clear, concise Simplified Chinese (简体中文)."
+                "- User-Facing Workstation & UI Descriptions (MANDATORY Simplified Chinese / 必须使用简体中文): "
+                "所有面向工作台展示的说明、决策解释、摘要、任务标题/描述、验收标准、评审意见/建议、分配简报与审计报告"
+                "（包括 `ArchitectPlan.summary`、`TaskNodeSpec.title`、`TaskNodeSpec.description`、"
+                "`TaskNodeSpec.acceptance_criteria`、`InterfaceContract.description`、`CriticReview.summary`、"
+                "`CriticFinding.claim`、`CriticFinding.recommendation`、`CriticFinding.verified_evidence`、"
+                "`CriticAmendmentVerdict.reason`、`CoderReport.summary`、`CoderReport.notes`、"
+                "`TesterReport.summary`、`LibrarianDigest.summary` 及只读 Markdown 架构分析报告）"
+                "MUST be written in clear, concise Simplified Chinese (简体中文) — NEVER output English prose for these fields."
             )
 
         if self.allow_english_llm_reasoning:

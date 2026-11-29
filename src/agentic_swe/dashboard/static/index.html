@@ -3749,8 +3749,9 @@
             const targets = (n.target_files || []).join(", ") || "无改动";
             const tests = (n.test_files || []).join(", ") || "自动测试";
             const deps = (n.depends_on || []).length ? n.depends_on.join(", ") : "无（可并行）";
+            const nodeStatusZh = { pending: "待执行", in_progress: "执行中", completed: "已完成", failed: "失败" }[n.status] || n.status;
             lines.push(
-              `${idx + 1}. [${n.id}] ${n.title}（状态：${n.status}）\n` +
+              `${idx + 1}. [${n.id}] ${n.title}（状态：${nodeStatusZh}）\n` +
               `   · 分配核心开发（Coder）：${targets}\n` +
               `   · 分配质量测试（Tester）：${tests}\n` +
               `   · 前置依赖：${deps}`
@@ -3769,7 +3770,8 @@
         if (nodes.length) {
           return nodes.map((n) => {
             const detail = roleKey === "coder" ? (n.last_coder_summary || "待执行") : (n.last_tester_summary || (n.last_failure?.summary || "待验证"));
-            return `· [${n.id}] ${n.title}（${n.status} · 第 ${n.fix_rounds || 0} 轮）\n  ${detail}`;
+            const nodeStatusZh = { pending: "待执行", in_progress: "执行中", completed: "已完成", failed: "失败" }[n.status] || n.status;
+            return `· [${n.id}] ${n.title}（${nodeStatusZh} · 第 ${n.fix_rounds || 0} 轮）\n  ${detail}`;
           }).join("\n");
         }
       }
@@ -4278,7 +4280,12 @@
           if (data.max_steps) entry.max_steps = data.max_steps;
           entry.action_summary = data.action_summary || ev.summary || "";
           if (data.reasoning_snippet) entry.reasoning = data.reasoning_snippet;
-          if (data.content_preview) entry.output_summary = data.content_preview;
+          if (data.content_preview) {
+            const trimmedPreview = String(data.content_preview).trim();
+            if (trimmedPreview && !trimmedPreview.startsWith("{") && !trimmedPreview.startsWith("```json")) {
+              entry.output_summary = trimmedPreview;
+            }
+          }
           entry.recent_steps = [...(entry.recent_steps || []), { step: entry.step, action: entry.action_summary }].slice(-12);
         } else if (et === "ARCHITECT_PLAN_CREATED") {
           entry.status = "done";

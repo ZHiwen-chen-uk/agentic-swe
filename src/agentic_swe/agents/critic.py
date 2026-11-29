@@ -88,7 +88,7 @@ You have STRICT READ-ONLY access to the repository (no writes, no shell executio
 Your job:
 1. Fact-check the Architect's self-audit report against real source files using `read_file`, `list_dir`, and `ripgrep_search`.
 2. Challenge blind spots, optimistic claims, missing failure modes, concurrency/harness gaps, or cost/latency inefficiencies.
-3. Produce a clear, concise, well-structured Markdown report (in the same language as the user's goal) covering:
+3. Produce a clear, concise, well-structured Simplified Chinese Markdown report (unless global rules specify otherwise) covering:
    - **对决策层结论的核查与反驳** (fact-checked corrections with exact file paths & line evidence)
    - **具体修改意见（Blocker / Major / Minor）** (actionable fixes ordered by severity)
    - **架构与工程优化建议** (concrete high-ROI improvements for reliability, cost, and developer UX)
@@ -225,6 +225,11 @@ class CriticAgent:
             debate_round=debate_round,
             prior_findings=prior_findings,
         )
+        if "简体中文" in self._global_rules_prompt:
+            prompt += (
+                "\n\n【工作台语言硬约束】请务必使用简体中文填写 `summary` 以及每条 finding 的 "
+                "`claim`、`recommendation` 和 `verified_evidence` 说明（文件路径与代码符号原样保留）。"
+            )
         return self._agent.run(
             prompt,
             node_id=f"critic_review_r{debate_round}",
@@ -249,6 +254,11 @@ class CriticAgent:
             node=node,
             git_diff=git_diff,
         )
+        if "简体中文" in self._global_rules_prompt:
+            prompt += (
+                "\n\n【工作台语言硬约束】请务必使用简体中文填写 `reason`、`verified_evidence` "
+                "与 `note` 说明（代码符号与路径原样保留）。"
+            )
         return self._agent.run(
             prompt,
             node_id=f"critic_arbitrate_{node.id}",
@@ -275,6 +285,11 @@ class CriticAgent:
             repo_overview=repo_overview,
             repo_map=repo_map,
         )
+        if "简体中文" in self._global_rules_prompt:
+            prompt += (
+                "\n\n【工作台语言硬约束】红队复核报告的全部正文、反驳结论与修改建议必须使用简体中文编写"
+                "（代码符号、文件路径与行号原样保留）。"
+            )
         audit_prompt = (
             f"{CRITIC_AUDIT_SYSTEM_PROMPT.rstrip()}\n\n{self._global_rules_prompt}"
             if self._global_rules_prompt

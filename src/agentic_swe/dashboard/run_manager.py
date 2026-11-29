@@ -983,7 +983,9 @@ class CockpitRuntime:
                 if data.get("reasoning_snippet"):
                     entry["reasoning"] = str(data["reasoning_snippet"])
                 if data.get("content_preview"):
-                    entry["output_summary"] = str(data["content_preview"])
+                    preview_txt = str(data["content_preview"]).strip()
+                    if preview_txt and not preview_txt.startswith("{") and not preview_txt.startswith("```json"):
+                        entry["output_summary"] = preview_txt
                 hist = entry["recent_steps"]
                 hist.append(
                     {
@@ -1315,6 +1317,7 @@ class CockpitRuntime:
         gate_timeout = max(180.0, self.app_config.safety.shell_timeout_sec * 3.0)
         detected_venv = ws_path / ".venv"
         venv_path = detected_venv if detected_venv.is_dir() else None
+        gs = self.global_settings.get()
         cfg = ParallelPipelineConfig(
             max_fix_rounds=self.app_config.orchestrator.max_fix_rounds,
             max_replans=self.app_config.orchestrator.max_replans,
@@ -1325,7 +1328,8 @@ class CockpitRuntime:
             max_parallel_workers=min(8, max(2, coder_pool_len)),
             enable_librarian=enable_librarian,
             read_only_audit=read_only_audit,
-            global_rules_prompt=self.global_settings.build_prompt_addendum(),
+            global_rules_prompt=gs.build_prompt_addendum(),
+            enforce_chinese_output=gs.enforce_chinese_ui_descriptions,
             shell_timeout_sec=self.app_config.safety.shell_timeout_sec,
             shell_allowlist_mode=self.app_config.safety.shell_allowlist_mode,
             executor_backend=self.app_config.safety.executor_backend,
@@ -1368,14 +1372,14 @@ class CockpitRuntime:
                         st = ProjectState.load(st_path)
                         if st.status in ("planning", "running", "replanning"):
                             st.status = "escalated"
-                            st.escalation_summary = f"Unhandled pipeline error: {err_msg}"
+                            st.escalation_summary = f"流水线运行发生未捕获异常：{err_msg}"
                             for node in st.nodes.values():
                                 if node.status == "in_progress":
                                     node.status = "failed"
                             st.save(st_path)
                     except (OSError, ValueError):
                         logger.debug("Failed to persist escalated fallback state to %s", st_path)
-                event_bus.emit("PIPELINE_ESCALATED", summary=f"Unhandled error: {err_msg}")
+                event_bus.emit("PIPELINE_ESCALATED", summary=f"流水线异常中断：{err_msg}")
             finally:
                 with self._lock:
                     self._running = False

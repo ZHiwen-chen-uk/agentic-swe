@@ -27,6 +27,7 @@ from agentic_swe.agents.critic import (
     CriticReview,
 )
 from agentic_swe.agents.librarian import LibrarianAgent, LibrarianRunOutcome
+from agentic_swe.core.chinese_guard import localize_status_label
 from agentic_swe.core.cli_workers import CLISubscriptionManager
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.core.llm_router import LLMRouter
@@ -280,7 +281,10 @@ class ParallelDAGPipeline(SerialPipeline):
                     else ("aborted" if c_res.status == "aborted" else "escalated")
                 )
                 state.status = term_status
-                state.escalation_summary = c_res.error or f"Critic stopped with {c_res.status}."
+                state.escalation_summary = (
+                    c_res.error
+                    or f"红队反方异常中止（状态：{localize_status_label(c_res.status)}）。"
+                )
                 self._sync_cost_summary(state)
                 state.save(state_path)
                 ev_type = (
@@ -303,11 +307,16 @@ class ParallelDAGPipeline(SerialPipeline):
                 event_bus.emit(
                     "CRITIC_REVIEW_FINISHED",
                     role="critic",
-                    summary=f"Critic review inconclusive ({c_res.status}); proceeding with validated DAG.",
+                    summary=f"红队反方未返回标准评审结论（{localize_status_label(c_res.status)}），继续沿用已通过校验的 DAG 方案。",
                 )
                 break
 
             review: CriticReview = c_res.parsed
+            critic_reasoning = "\n\n".join(c_res.reasoning_trace[-3:])[:2000]
+            if self.config.enforce_chinese_output:
+                review, critic_reasoning = self._chinese_guard().ensure_chinese_critic_review(
+                    review, reasoning_preview=critic_reasoning
+                )
             blockers = review.blockers
             majors = [f for f in review.findings if f.severity == "Major"]
             minors = [f for f in review.findings if f.severity == "Minor"]
@@ -322,7 +331,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 minor_count=len(minors),
                 summary=review.summary,
                 blocker_details=[
-                    f"[{f.node_id or 'global'}] {f.claim} (evidence: {f.verified_evidence})"
+                    f"[{f.node_id or '全局'}] {f.claim}（查证依据：{f.verified_evidence}）"
                     for f in blockers
                 ],
             )
@@ -337,7 +346,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 data={
                     **rec.model_dump(),
                     "worker_id": "station_critic",
-                    "reasoning_preview": "\n\n".join(c_res.reasoning_trace[-3:])[:2000],
+                    "reasoning_preview": critic_reasoning,
                     "findings": [f.model_dump() for f in review.findings[:8]],
                     "tool_traces": [t.model_dump() for t in c_res.tool_traces[-10:]],
                 },
@@ -348,9 +357,9 @@ class ParallelDAGPipeline(SerialPipeline):
 
             prior_findings = list(review.findings)
             critic_feedback = "\n".join(
-                f"- [Blocker] node={f.node_id or 'global'} ({f.location}): {f.claim}\n"
-                f"  Verified Evidence: {f.verified_evidence}\n"
-                f"  Recommendation: {f.recommendation}"
+                f"- [Blocker] 节点={f.node_id or '全局'} ({f.location}): {f.claim}\n"
+                f"  查证依据: {f.verified_evidence}\n"
+                f"  修改建议: {f.recommendation}"
                 for f in blockers
             )
 
@@ -365,14 +374,14 @@ class ParallelDAGPipeline(SerialPipeline):
                 )
                 state.plan_approved = False
                 divergence_msg = (
-                    f"Architect vs Critic debate reached max_debate_rounds ({max_debate}) "
-                    f"with {len(blockers)} unresolved Blocker(s):\n{critic_feedback}"
+                    f"方案决策官与红队反方经过 {max_debate} 轮辩论后仍有 {len(blockers)} 项未解决的阻塞项（Blocker）：\n"
+                    f"{critic_feedback}"
                 )
                 state.escalation_summary = divergence_msg
                 event_bus.emit(
                     "DEBATE_ESCALATED",
                     role="critic",
-                    summary=f"Debate unresolved after {max_debate} rounds; routing divergence to human.",
+                    summary=f"经 {max_debate} 轮红蓝辩论仍存在分歧，已转交人工裁决。",
                     data={"blockers": rec.blocker_details},
                 )
 
@@ -384,7 +393,7 @@ class ParallelDAGPipeline(SerialPipeline):
                         state.save(state_path)
                         event_bus.emit(
                             "APPROVAL_DECISION",
-                            summary=f"Human overrode debate divergence and approved plan: {dec.note}",
+                            summary=f"人工已裁决并批准当前方案：{dec.note}",
                             data=dec.model_dump(),
                         )
                         return None
@@ -406,7 +415,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 state.save(state_path)
                 event_bus.emit(
                     "WAIT_FOR_APPROVAL",
-                    summary="Awaiting human resolution for Architect vs Critic debate divergence.",
+                    summary="等待人工裁决方案决策官与红队反方的分歧。",
                     data={"divergence": divergence_msg},
                 )
                 return PipelineResult(
@@ -483,7 +492,10 @@ class ParallelDAGPipeline(SerialPipeline):
                     else ("aborted" if res.status == "aborted" else "escalated")
                 )
                 state.status = terminal
-                state.escalation_summary = res.error or f"Architect stopped with {res.status}."
+                state.escalation_summary = (
+                    res.error
+                    or f"方案决策官异常中止（状态：{localize_status_label(res.status)}）。"
+                )
                 self._sync_cost_summary(state)
                 state.save(state_path)
                 ev_type = (
@@ -506,7 +518,10 @@ class ParallelDAGPipeline(SerialPipeline):
                 )
 
             if res.status != "completed" or not isinstance(res.parsed, ArchitectPlan):
-                validation_errors = [res.error or f"Invalid ArchitectPlan (status={res.status})."]
+                validation_errors = [
+                    res.error
+                    or f"方案决策官未输出合法的 ArchitectPlan（状态：{localize_status_label(res.status)}）。"
+                ]
                 event_bus.emit(
                     "DAG_VALIDATION_FAILED",
                     role="architect",
@@ -516,6 +531,11 @@ class ParallelDAGPipeline(SerialPipeline):
                 continue
 
             plan: ArchitectPlan = res.parsed
+            reasoning_preview = "\n\n".join(res.reasoning_trace[-3:])[:2500]
+            if self.config.enforce_chinese_output:
+                plan, reasoning_preview = self._chinese_guard().ensure_chinese_plan(
+                    plan, reasoning_preview=reasoning_preview
+                )
             alloc_items, alloc_text = self._build_plan_allocation(plan)
             event_bus.emit(
                 "ARCHITECT_PLAN_CREATED",
@@ -526,7 +546,7 @@ class ParallelDAGPipeline(SerialPipeline):
                     "summary": plan.summary,
                     "allocation": alloc_items,
                     "allocation_text": alloc_text,
-                    "reasoning_preview": "\n\n".join(res.reasoning_trace[-3:])[:2500],
+                    "reasoning_preview": reasoning_preview,
                     "tool_traces": [t.model_dump() for t in res.tool_traces[-10:]],
                     "worker_id": "station_architect",
                 },
@@ -549,14 +569,14 @@ class ParallelDAGPipeline(SerialPipeline):
             event_bus.emit(
                 "DAG_VALIDATION_FAILED",
                 role="architect",
-                summary=f"DAG validation rejected plan ({len(dag_res.errors)} error(s)).",
+                summary=f"DAG 确定性校验驳回该方案（发现 {len(dag_res.errors)} 项问题）。",
                 data={"attempt": attempt, "errors": dag_res.errors},
             )
 
         state.status = "escalated"
         state.escalation_summary = (
-            f"Architect failed DAG validation after {max_attempts} attempts: "
-            + "; ".join(validation_errors or [])
+            f"方案决策官连续 {max_attempts} 次未能通过 DAG 确定性校验："
+            + "；".join(validation_errors or [])
         )
         self._sync_cost_summary(state)
         state.save(state_path)
@@ -606,17 +626,19 @@ class ParallelDAGPipeline(SerialPipeline):
             )
             if res.status == "completed" and isinstance(res.parsed, CriticAmendmentVerdict):
                 verdict = res.parsed
+                if self.config.enforce_chinese_output:
+                    verdict = self._chinese_guard().ensure_chinese_amendment_verdict(verdict)
                 if verdict.decision in ("approved", "rejected"):
                     return ApprovalDecision(
                         decision=verdict.decision,
-                        note=f"{verdict.reason} (evidence: {verdict.verified_evidence})",
+                        note=f"{verdict.reason}（查证依据：{verdict.verified_evidence}）",
                         decided_by="critic",
                     )
             if self.amendment_callback is not None:
                 return self.amendment_callback(request, state)
             return ApprovalDecision(
                 decision="pending",
-                note="Critic escalated amendment request for human approval.",
+                note="红队反方将契约修订申请转交人工审批。",
                 decided_by="critic",
             )
 
@@ -649,7 +671,7 @@ class ParallelDAGPipeline(SerialPipeline):
             if resumed:
                 event_bus.emit(
                     "PIPELINE_RESUMED",
-                    summary=f"Resumed Phase 3 pipeline '{state.run_id}' from {state.status}.",
+                    summary=f"已恢复并行协作流水线「{state.run_id}」（当前状态：{localize_status_label(state.status)}）。",
                 )
             else:
                 event_bus.emit(
@@ -707,7 +729,7 @@ class ParallelDAGPipeline(SerialPipeline):
                         state.save(state_path)
                         event_bus.emit(
                             "WAIT_FOR_APPROVAL",
-                            summary="Plan validated and waiting for human approval.",
+                            summary="方案已通过校验，正在等待人工审批确认。",
                             data={"execution_order": state.execution_order},
                         )
                         return PipelineResult(
@@ -716,11 +738,11 @@ class ParallelDAGPipeline(SerialPipeline):
                             state_path=str(state_path),
                             events_path=str(events_path),
                             completed_nodes=state.completed_node_ids(),
-                            message=decision.note or "Waiting for plan approval.",
+                            message=decision.note or "等待人工审批方案。",
                         )
                     if decision.decision == "rejected":
                         state.status = "aborted"
-                        state.escalation_summary = f"Plan rejected: {decision.note}"
+                        state.escalation_summary = f"方案已驳回：{decision.note}"
                         state.save(state_path)
                         event_bus.emit("PIPELINE_ABORTED", summary=state.escalation_summary)
                         return PipelineResult(
@@ -734,7 +756,7 @@ class ParallelDAGPipeline(SerialPipeline):
                     state.plan_approved = True
                     event_bus.emit(
                         "APPROVAL_DECISION",
-                        summary=f"Plan approved by {decision.decided_by}.",
+                        summary=f"方案已由 {decision.decided_by} 批准放行。",
                         data=decision.model_dump(),
                     )
                     state.save(state_path)
@@ -879,8 +901,8 @@ class ParallelDAGPipeline(SerialPipeline):
                 "WORKTREE_CREATED",
                 node_id=nid,
                 summary=(
-                    f"Created isolated git worktree for '{nid}' on branch '{handle.branch_name}' "
-                    f"(coder={c_wid}/{c_model or 'default'})."
+                    f"已为节点「{nid}」创建隔离 Git Worktree（分支：{handle.branch_name}，"
+                    f"开发工位={c_wid}/{c_model or '默认'}）。"
                 ),
                 data={
                     **handle.model_dump(),
@@ -1012,13 +1034,13 @@ class ParallelDAGPipeline(SerialPipeline):
                         event_bus.emit(
                             "WORKTREE_CONFLICT",
                             node_id=nid,
-                            summary=f"Merge conflict merging '{nid}': {merge_res.error}",
+                            summary=f"合并节点「{nid}」分支时发生冲突：{merge_res.error}",
                             data=merge_res.model_dump(),
                         )
                         return self._handle_wave_failure(
                             state=state,
                             failed_node_id=nid,
-                            reason=f"Merge conflict on '{nid}': {merge_res.conflict_files} ({merge_res.error})",
+                            reason=f"合并节点「{nid}」发生代码冲突：{merge_res.conflict_files}（{merge_res.error}）",
                             admin_exec=admin_exec,
                             event_bus=event_bus,
                             state_path=state_path,
@@ -1031,20 +1053,20 @@ class ParallelDAGPipeline(SerialPipeline):
                         event_bus.emit(
                             "INTEGRATION_GATE_FAILED",
                             node_id=nid,
-                            summary=f"Post-merge regression gate failed for '{nid}'; rolling back.",
+                            summary=f"节点「{nid}」合并后全量回归门禁未通过，正在原子回滚。",
                             data={"failure": gate_report.combined_failure_output[:1000]},
                         )
                         admin_exec.git_rollback(pre_merge_sha)
                         event_bus.emit(
                             "ROLLBACK_EXECUTED",
                             node_id=nid,
-                            summary=f"Rolled back main repo to {pre_merge_sha[:10]} after merge regression.",
+                            summary=f"因合并回归未通过，已回滚主工作区至 {pre_merge_sha[:10]}。",
                         )
                         return self._handle_wave_failure(
                             state=state,
                             failed_node_id=nid,
                             reason=(
-                                f"Post-merge integration regression on '{nid}': "
+                                f"节点「{nid}」合并后集成回归失败："
                                 f"{gate_report.combined_failure_output[:1200]}"
                             ),
                             admin_exec=admin_exec,
@@ -1066,7 +1088,7 @@ class ParallelDAGPipeline(SerialPipeline):
                     event_bus.emit(
                         "WORKTREE_MERGED",
                         node_id=nid,
-                        summary=f"Merged worktree '{nid}' and passed full regression ({merged_sha[:10]}).",
+                        summary=f"节点「{nid}」分支已合并并通过全量回归验证（{merged_sha[:10]}）。",
                         data={"merged_sha": merged_sha, "branch": handle.branch_name},
                     )
             return None, None
@@ -1094,7 +1116,7 @@ class ParallelDAGPipeline(SerialPipeline):
             rec = ReplanRecord(
                 replan_index=state.replan_count,
                 triggered_by_node_id=failed_node_id,
-                reason=f"Parallel wave failure on '{failed_node_id}'",
+                reason=f"并行波次节点「{failed_node_id}」执行失败",
                 rollback_to_sha=rollback_sha,
                 evidence=reason[:1200],
             )
@@ -1106,14 +1128,14 @@ class ParallelDAGPipeline(SerialPipeline):
             event_bus.emit(
                 "REPLAN_TRIGGERED",
                 node_id=failed_node_id,
-                summary=f"Parallel wave failure triggered REPLAN #{state.replan_count}.",
+                summary=f"并行波次执行失败，触发第 {state.replan_count} 次重新规划。",
                 data=rec.model_dump(),
             )
             return None, reason
 
         state.status = "escalated"
         state.escalation_summary = (
-            f"Escalated after parallel wave failure on '{failed_node_id}': {reason}"
+            f"并行波次节点「{failed_node_id}」失败且已耗尽重规划次数：{reason}"
         )
         self._sync_cost_summary(state)
         state.save(state_path)
@@ -1171,10 +1193,18 @@ class ParallelDAGPipeline(SerialPipeline):
         if self.p3_config.wait_for_librarian:
             outcome = fut.result(timeout=120)
             librarian.shutdown(wait=False)
-            state.librarian_summary = outcome.summary or outcome.error
+            lib_summary = outcome.summary or outcome.error or ""
+            if self.config.enforce_chinese_output and lib_summary:
+                lib_summary = self._chinese_guard().ensure_chinese_text(
+                    lib_summary, context_label="记忆蒸馏摘要", node_id="librarian"
+                )
+            state.librarian_summary = lib_summary
             event_bus.emit(
                 "LIBRARIAN_DISTILLED",
                 role="librarian",
-                summary=f"Librarian updated {outcome.updated_wiki_files}, RAG={outcome.added_rag_ids}, proposals={len(outcome.queued_proposal_ids)}.",
-                data=outcome.model_dump(),
+                summary=(
+                    f"记忆蒸馏完成：更新 Wiki {outcome.updated_wiki_files}，"
+                    f"新增 RAG={outcome.added_rag_ids}，待确认偏好提案={len(outcome.queued_proposal_ids)}。"
+                ),
+                data={**outcome.model_dump(), "summary": lib_summary},
             )

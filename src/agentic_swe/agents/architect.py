@@ -197,6 +197,12 @@ class ArchitectAgent:
             critic_feedback=critic_feedback,
             validation_errors=validation_errors,
         )
+        if "简体中文" in self._global_rules_prompt:
+            prompt += (
+                "\n\n【工作台语言硬约束】请务必使用简体中文填写 `summary`、各节点的 `title`、"
+                "`description`、`acceptance_criteria` 与 `interface_contracts[].description`"
+                "（代码标识符、文件路径、函数签名原样保留）。"
+            )
         return self._agent.run(
             prompt,
             node_id="architect_plan",
@@ -229,6 +235,12 @@ class ArchitectAgent:
         sections.append(
             "## Output Requirement\n"
             "Inspect key files using read tools, then return a clear, structured Markdown report directly."
+            + (
+                "\n【工作台语言硬约束】整篇报告的所有解释、结论与建议必须使用简体中文编写"
+                "（代码符号、文件路径、行号与原始报错保留原文）。"
+                if "简体中文" in self._global_rules_prompt
+                else ""
+            )
         )
         audit_prompt = (
             f"{ARCHITECT_AUDIT_SYSTEM_PROMPT.rstrip()}\n\n{self._global_rules_prompt}"

@@ -118,9 +118,11 @@ class TesterAgent:
         global_rules_prompt: str = "",
         model_override: str | None = None,
     ) -> None:
-        rules = global_rules_prompt.strip()
+        self._global_rules_prompt = global_rules_prompt.strip()
         effective_prompt = (
-            f"{system_prompt.rstrip()}\n\n{rules}" if rules else system_prompt
+            f"{system_prompt.rstrip()}\n\n{self._global_rules_prompt}"
+            if self._global_rules_prompt
+            else system_prompt
         )
         self._agent = BaseAgent(
             role="tester",
@@ -155,6 +157,11 @@ class TesterAgent:
             locked_test_files=locked_test_files,
             amendment_notes=amendment_notes,
         )
+        if "简体中文" in self._global_rules_prompt:
+            prompt += (
+                "\n\n【工作台语言硬约束】请务必使用简体中文填写 `summary` 校验结论"
+                "（`failure_output` 中的原始 pytest 报错与代码标识符可保留原文）。"
+            )
         return self._agent.run(
             prompt,
             node_id=node.id,
