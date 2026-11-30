@@ -30,7 +30,7 @@ from agentic_swe.agents.critic import (
 from agentic_swe.agents.librarian import LibrarianAgent, LibrarianRunOutcome
 from agentic_swe.core.chinese_guard import localize_status_label
 from agentic_swe.core.cli_workers import CLISubscriptionManager
-from agentic_swe.core.event_bus import EventBus
+from agentic_swe.core.event_bus import EventBus, terminal_event_type
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import (
     ApprovalDecision,
@@ -290,11 +290,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 )
                 self._sync_cost_summary(state)
                 state.save(state_path)
-                ev_type = (
-                    "PIPELINE_PAUSED"
-                    if term_status == "paused"
-                    else ("PIPELINE_ABORTED" if term_status == "aborted" else "PIPELINE_ESCALATED")
-                )
+                ev_type = terminal_event_type(term_status)
                 event_bus.emit(ev_type, role="critic", summary=state.escalation_summary)
                 return PipelineResult(
                     status=term_status,
@@ -502,11 +498,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 )
                 self._sync_cost_summary(state)
                 state.save(state_path)
-                ev_type = (
-                    "PIPELINE_PAUSED"
-                    if terminal == "paused"
-                    else ("PIPELINE_ABORTED" if terminal == "aborted" else "PIPELINE_ESCALATED")
-                )
+                ev_type = terminal_event_type(terminal)
                 event_bus.emit(ev_type, role="architect", summary=state.escalation_summary)
                 return (
                     None,

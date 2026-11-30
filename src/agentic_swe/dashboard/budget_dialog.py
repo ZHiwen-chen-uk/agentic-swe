@@ -16,6 +16,15 @@ from pathlib import Path
 from typing import Any
 
 
+def _preset_setter(var: Any, amount: float) -> Any:
+    """Bind one preset amount to a Tk button command (avoids late-binding lambdas)."""
+
+    def _set() -> None:
+        var.set(f"{amount:.2f}")
+
+    return _set
+
+
 def _run_tk_budget_dialog(
     request_info: dict[str, Any], *, auto_close_ms: int | None = None
 ) -> dict[str, Any] | None:
@@ -138,7 +147,7 @@ def _run_tk_budget_dialog(
             padx=6,
             pady=2,
             font=("Consolas", 9),
-            command=lambda p=preset: add_var.set(f"{p:.2f}"),
+            command=_preset_setter(add_var, preset),
         ).pack(side="left", padx=2)
 
     err_var = tk.StringVar(value="")

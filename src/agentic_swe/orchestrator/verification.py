@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tomllib
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from agentic_swe.tools.schemas import DEFAULT_SKIP_DIRS, is_test_infrastructure
@@ -122,7 +123,17 @@ def repair_long_test_assertions(root: Path, output: str, allowed_files: set[str]
 _SAFE_FORMAT_FIX_CODES = frozenset({"I001", "W291", "W292", "W293", "W391"})
 
 
-def _scope_signature(source: str) -> dict[str, object] | None:
+@dataclass
+class _ScopeSignature:
+    functions: dict[str, str]
+    imports: set[tuple[str, str, str, int]] = field(default_factory=set)
+    statements: list[str] = field(default_factory=list)
+    autouse: set[str] = field(default_factory=set)
+    names: set[str] = field(default_factory=set)
+    bound: set[str] = field(default_factory=set)
+
+
+def _scope_signature(source: str) -> _ScopeSignature | None:
     """Everything a test file's behavior depends on, ignoring layout and import ordering."""
     try:
         tree = ast.parse(source)
@@ -170,14 +181,7 @@ def _scope_signature(source: str) -> dict[str, object] | None:
                     bound.update(prefix + t.id for t in targets if isinstance(t, ast.Name))
 
     walk(tree.body, "")
-    return {
-        "functions": _test_functions(source),
-        "imports": imports,
-        "statements": statements,
-        "autouse": autouse,
-        "names": names,
-        "bound": bound,
-    }
+    return _ScopeSignature(_test_functions(source), imports, statements, autouse, names, bound)
 
 
 def locked_test_preservation_issues(previous: str, current: str) -> list[str]:
@@ -195,25 +199,21 @@ def locked_test_preservation_issues(previous: str, current: str) -> list[str]:
     if new is None:
         return ["Locked test file no longer parses; it was restored to the locked version."]
     issues: list[str] = []
-    old_functions: dict[str, str] = old["functions"]  # type: ignore[assignment]
-    new_functions: dict[str, str] = new["functions"]  # type: ignore[assignment]
-    for name, body in old_functions.items():
-        if new_functions.get(name) != body:
+    for name, body in old.functions.items():
+        if new.functions.get(name) != body:
             issues.append(f"Locked test/fixture changed or removed: {name}")
-    missing_imports = old["imports"] - new["imports"]  # type: ignore[operator]
-    for module, name, asname, _level in sorted(missing_imports):
+    for module, name, asname, _level in sorted(old.imports - new.imports):
         issues.append(f"Locked import removed: {module + '.' if module else ''}{name}"
                       f"{' as ' + asname if asname else ''}")
-    remaining = list(new["statements"])  # type: ignore[call-overload]
-    for stmt in old["statements"]:  # type: ignore[attr-defined]
+    remaining = list(new.statements)
+    for stmt in old.statements:
         if stmt in remaining:
             remaining.remove(stmt)
         else:
             issues.append(f"Locked module/class statement changed or removed: {stmt[:160]}")
-    for name in sorted(new["autouse"] - old["autouse"]):  # type: ignore[operator]
+    for name in sorted(new.autouse - old.autouse):
         issues.append(f"New autouse fixture would affect locked tests: {name}")
-    new_bindings = new["bound"] - old["bound"]  # type: ignore[operator]
-    for name in sorted(new_bindings & old["names"]):  # type: ignore[operator]
+    for name in sorted((new.bound - old.bound) & old.names):
         issues.append(f"Name used by locked tests is rebound: {name}")
     return issues
 
@@ -310,7 +310,7 @@ def _production_mutations(source: str, roots: set[str]) -> set[str]:
 
     mutations: set[str] = set()
     for node in ast.walk(tree):
-        targets: list[ast.AST] = []
+        targets: list[ast.expr] = []
         if isinstance(node, ast.Assign):
             targets = node.targets
         elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):

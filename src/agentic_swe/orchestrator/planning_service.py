@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from agentic_swe.agents.architect import ArchitectAgent, ArchitectPlan
 from agentic_swe.agents.base_agent import SteeringSignal
 from agentic_swe.core.chinese_guard import ChineseOutputGuard, localize_status_label
-from agentic_swe.core.event_bus import EventBus
+from agentic_swe.core.event_bus import EventBus, terminal_event_type
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import PipelineStatus, ProjectState
 from agentic_swe.knowledge.context_packer import ContextPacker
@@ -149,11 +149,7 @@ class PlanningService:
                 )
                 self._sync_cost(state)
                 state.save(state_path)
-                ev_type = (
-                    "PIPELINE_PAUSED"
-                    if terminal == "paused"
-                    else ("PIPELINE_ABORTED" if terminal == "aborted" else "PIPELINE_ESCALATED")
-                )
+                ev_type = terminal_event_type(terminal)
                 event_bus.emit(ev_type, role="architect", summary=state.escalation_summary)
                 return PipelineResult(
                     status=terminal,

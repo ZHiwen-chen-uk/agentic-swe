@@ -23,6 +23,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import textwrap
 import uuid
@@ -322,7 +323,7 @@ def _kill_process_tree(
     if proc.poll() is not None:
         return
 
-    if os.name == "nt":
+    if sys.platform == "win32":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             subprocess.run(

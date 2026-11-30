@@ -15,7 +15,7 @@ import hashlib
 import re
 import time
 from collections.abc import Callable
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field
 
@@ -87,6 +87,11 @@ _SALIENT_LINE_PATTERNS = (
 )
 
 
+# Type checker lines look like "file.py:12: error: msg  [error-code]"; Ruff rules like "I001 [*] ...".
+_MYPY_ERROR_RE = re.compile(r":\d+: error: .*\[[a-z][a-z-]+\]\s*$", re.MULTILINE)
+_RULE_CODE_LINE_RE = re.compile(r"^[A-Z]{1,4}\d{3,4}\s", re.MULTILINE)
+
+
 def classify_error_category(text: str) -> ErrorCategory:
     """Heuristically classify raw or normalized error text into a coarse category."""
     low = text.lower()
@@ -100,9 +105,15 @@ def classify_error_category(text: str) -> ErrorCategory:
         return "import"
     if "assertionerror" in low or "\ne       assert " in low or "assert " in low and "failed" in low:
         return "assertion"
-    if "typeerror" in low or "mypy" in low or "incompatible type" in low:
+    if (
+        "typeerror" in low or "mypy" in low or "incompatible" in low or "[typecheck]" in low
+        or _MYPY_ERROR_RE.search(text)
+    ):
         return "type"
-    if "ruff" in low or re.search(r"\b[EFW]\d{3}\b", text):
+    if (
+        "ruff" in low or "[linter]" in low or _RULE_CODE_LINE_RE.search(text)
+        or re.search(r"\b[EFW]\d{3}\b", text)
+    ):
         return "lint"
     if re.search(r"\b[A-Za-z]+(?:Error|Exception)\b", text):
         return "runtime"
@@ -248,12 +259,14 @@ class LoopCircuitBreaker:
         The restarted node still gets a fresh attempt, but repeating the identical failure
         trips the repeated-error fuse sooner instead of spending a full set of rounds.
         """
-        valid = category in ErrorCategory.__args__  # type: ignore[attr-defined]
+        known: ErrorCategory = next(
+            (c for c in get_args(ErrorCategory) if c == category), "unknown"
+        )
         self._history.append(
             AttemptRecord(
                 round_num=0,
                 fingerprint_id=fingerprint_id,
-                category=category if valid else "unknown",  # type: ignore[arg-type]
+                category=known,
                 normalized_text="(carried over from the previous attempt)",
                 carried_over=True,
             )

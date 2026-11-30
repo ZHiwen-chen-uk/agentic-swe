@@ -10,7 +10,7 @@ from agentic_swe.agents.architect import ArchitectAgent
 from agentic_swe.agents.base_agent import SteeringSignal
 from agentic_swe.agents.critic import CriticAgent
 from agentic_swe.core.chinese_guard import ChineseOutputGuard, localize_status_label
-from agentic_swe.core.event_bus import EventBus
+from agentic_swe.core.event_bus import EventBus, terminal_event_type
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import DebateRoundRecord, PipelineStatus, ProjectState
 from agentic_swe.knowledge.context_packer import ContextPacker
@@ -117,11 +117,7 @@ class ReadOnlyAuditService:
             )
             self._sync_cost(state)
             state.save(state_path)
-            ev_type = (
-                "PIPELINE_PAUSED"
-                if terminal == "paused"
-                else ("PIPELINE_ABORTED" if terminal == "aborted" else "PIPELINE_ESCALATED")
-            )
+            ev_type = terminal_event_type(terminal)
             event_bus.emit(ev_type, role="architect", summary=state.escalation_summary)
             return PipelineResult(
                 status=terminal,
@@ -230,11 +226,7 @@ class ReadOnlyAuditService:
             )
             self._sync_cost(state)
             state.save(state_path)
-            ev_type = (
-                "PIPELINE_PAUSED"
-                if terminal == "paused"
-                else ("PIPELINE_ABORTED" if terminal == "aborted" else "PIPELINE_ESCALATED")
-            )
+            ev_type = terminal_event_type(terminal)
             event_bus.emit(ev_type, role="architect", summary=state.escalation_summary)
             return PipelineResult(
                 status=terminal,
@@ -310,11 +302,7 @@ class ReadOnlyAuditService:
             )
             self._sync_cost(state)
             state.save(state_path)
-            ev_type = (
-                "PIPELINE_PAUSED"
-                if c_term == "paused"
-                else ("PIPELINE_ABORTED" if c_term == "aborted" else "PIPELINE_ESCALATED")
-            )
+            ev_type = terminal_event_type(c_term)
             event_bus.emit(ev_type, role="critic", summary=state.escalation_summary)
             return PipelineResult(
                 status=c_term,

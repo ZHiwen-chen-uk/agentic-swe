@@ -13,7 +13,7 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from agentic_swe.config import (
     AppConfig,
@@ -1377,7 +1377,7 @@ class CockpitRuntime:
         force_workspace: bool = False,
         _resume_state_path: Path | None = None,
         _retry_node_id: str | None = None,
-        _retry_mode: str = "repair",
+        _retry_mode: Literal["repair", "verify"] = "repair",
     ) -> dict[str, Any]:
         ws_path = Path(workspace_root).expanduser().resolve()
         if not ws_path.is_dir():
@@ -1736,10 +1736,14 @@ class CockpitRuntime:
         state = ProjectState.load(path)
         if state.run_id != run_id or Path(state.workspace_root).resolve() != Path(workspace).resolve():
             raise ValueError("运行记录与所选工作区不一致。")
+        if mode not in {"repair", "verify"}:
+            raise ValueError("无效的继续执行方式。")
+        retry_mode: Literal["repair", "verify"] = "verify" if mode == "verify" else "repair"
         # Continue sequentially so uncommitted manual fixes are present in the
         # selected node's workspace, rather than lost in a fresh parallel worktree.
         return self.start_run(goal=state.goal, workspace_root=workspace, enable_parallel=False,
-                              _resume_state_path=path, _retry_node_id=node_id, _retry_mode=mode)
+                              _resume_state_path=path, _retry_node_id=node_id,
+                              _retry_mode=retry_mode)
 
     # === Status, Events & Knowledge Snapshots ===
 

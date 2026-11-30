@@ -1192,7 +1192,7 @@ class CLISubscriptionManager:
                 )
         except OSError as exc:
             err_msg = f"Failed to launch {spec.title}: {exc}"
-            cd_until = self.mark_cooldown(seat_id, duration_sec=300, reason=err_msg)
+            launch_cd_until = self.mark_cooldown(seat_id, duration_sec=300, reason=err_msg)
             self.record_usage(
                 seat_id=seat_id,
                 node_id=node_id,
@@ -1209,7 +1209,7 @@ class CLISubscriptionManager:
                 failure_kind="execution_error",
                 error=err_msg,
                 cooldown_applied_sec=300,
-                cooldown_until=cd_until,
+                cooldown_until=launch_cd_until,
             )
 
         summary, in_tok, out_tok, cache_tok = parse_cli_output(seat_id, raw.stdout)

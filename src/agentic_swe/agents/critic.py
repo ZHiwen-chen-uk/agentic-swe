@@ -34,6 +34,9 @@ Your job when reviewing an Architect plan:
    - `Major`: Important edge case or design smell worth noting for Coder/Tester, but NOT blocking execution.
    - `Minor`: Style or optimization suggestion.
 3. Set `approved: false` ONLY if there is at least one verified `Blocker` finding.
+   Do not demand contracts for private helpers or a specific internal structure; review the
+   public behavior, signatures and acceptance criteria. In delivery review, a missing private
+   helper that a plan named is not a Blocker when the public contract is fully met.
 4. Every finding MUST include `verified_evidence` citing what you actually checked in the repo or plan.
 5. Return ONLY a valid JSON object matching `CriticReview`.
 

@@ -76,6 +76,15 @@ EventType = Literal[
 ]
 
 
+def terminal_event_type(status: str) -> EventType:
+    """Pipeline event that announces a terminal paused/aborted/escalated status."""
+    if status == "paused":
+        return "PIPELINE_PAUSED"
+    if status == "aborted":
+        return "PIPELINE_ABORTED"
+    return "PIPELINE_ESCALATED"
+
+
 def _scrub_nested(value: Any, extra_secrets: list[str] | None = None) -> Any:
     if isinstance(value, str):
         return scrub_secrets(value, extra_secrets=extra_secrets)

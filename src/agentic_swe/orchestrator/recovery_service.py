@@ -12,7 +12,7 @@ from agentic_swe.core.chinese_guard import (
     localize_status_label,
 )
 from agentic_swe.core.circuit_breaker import LoopCircuitBreaker
-from agentic_swe.core.event_bus import EventBus
+from agentic_swe.core.event_bus import EventBus, EventType
 from agentic_swe.core.state import (
     NodeFailureRecord,
     PipelineStatus,
@@ -250,7 +250,7 @@ class RecoveryService:
 
         if agent_status == "paused":
             terminal: PipelineStatus = "paused"
-            ev_type = "PIPELINE_PAUSED"
+            ev_type: EventType = "PIPELINE_PAUSED"
             node.status = "pending"
             node.next_role = "tester" if role in {"tester", "critic"} else "coder"
         elif agent_status == "aborted":

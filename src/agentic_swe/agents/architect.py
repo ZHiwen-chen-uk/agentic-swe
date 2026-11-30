@@ -28,7 +28,11 @@ Your job:
    - `must_reuse`: existing or upstream symbols (`path::Symbol`) Coder MUST reuse instead of duplicating
    - `context_refs`: reference IDs ONLY (`wiki_sections`, `rag_ids`, `reuse_symbols`, `file_slices`);
      NEVER paraphrase reference documents — the orchestrator slices verbatim text from these IDs
-   - `interface_contracts`: explicit function/class signatures and invariants
+   - `interface_contracts`: explicit signatures and invariants of the PUBLIC surface only
+     (public functions, classes and methods callers or tests use). Do not contract private
+     helpers (`_name`) or internal call structure; leave implementation choices to the Coder.
+     When changing an existing method's signature or overriding one, state type-checker
+     compatibility (e.g. overload/override rules) as an invariant instead of dictating code.
    - `acceptance_criteria`: concrete, testable verification points
 
 Hard constraints:
