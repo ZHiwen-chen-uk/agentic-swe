@@ -18,7 +18,7 @@ import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -63,6 +63,7 @@ from agentic_swe.orchestrator.run_context import ExecutorBackend, RunContext, bu
 from agentic_swe.orchestrator.verification import (
     environment_failure,
     manifest_digest,
+    repair_long_test_assertions,
     workspace_manifest,
 )
 from agentic_swe.tools.executor import LocalExecutor
@@ -419,11 +420,17 @@ class SerialPipeline:
         *,
         plan_approval: ApprovalDecision | None = None,
         amendment_decisions: dict[str, ApprovalDecision] | None = None,
+        retry_node_id: str | None = None,
+        retry_mode: Literal["repair", "verify"] = "repair",
     ) -> PipelineResult:
         """Resume a paused or waiting_for_approval pipeline from state.json."""
         spath = Path(state_path).resolve()
         state = ProjectState.load(spath)
         run_dir = self._explicit_run_dir if self._explicit_run_dir is not None else spath.parent
+
+        if retry_node_id is not None:
+            self._prepare_node_retry(state, retry_node_id, retry_mode)
+            state.save(spath)
 
         if plan_approval is not None and not state.plan_approved:
             if plan_approval.decision == "approved":
@@ -472,6 +479,50 @@ class SerialPipeline:
         if preflight is not None:
             return preflight
         return self._execute(state=state, run_dir=run_dir, resumed=True)
+
+    def _prepare_node_retry(self, state: ProjectState, node_id: str, mode: str) -> None:
+        """Restart an existing plan from one ready node without invalidating completed nodes."""
+        if Path(state.workspace_root).resolve() != self.workspace_root:
+            raise ValueError("运行记录与当前工作区不一致。")
+        if state.status not in {"escalated", "aborted", "paused"}:
+            raise ValueError("只有已中断、失败或暂停的任务可以从节点继续。")
+        if state.pending_amendments():
+            raise ValueError("存在待审批的测试修订，请先处理审批。")
+        node = state.nodes.get(node_id)
+        if node is None or node_id not in state.execution_order:
+            raise ValueError("未找到所选任务节点。")
+        if node.status == "completed":
+            raise ValueError("该节点已完成，请选择未完成的节点。")
+        missing = [dep for dep in node.depends_on
+                   if dep not in state.nodes or state.nodes[dep].status != "completed"]
+        if missing:
+            raise ValueError(f"请先完成前置任务：{', '.join(missing)}")
+        if mode not in {"repair", "verify"}:
+            raise ValueError("无效的继续执行方式。")
+        if not state.last_good_commit_sha:
+            raise ValueError("运行记录缺少已验证的 Git 检查点，无法安全续跑。")
+        if node.verification_evidence.get("retained_worktree"):
+            dirty = self._run_git(["status", "--porcelain"])
+            if dirty.returncode or dirty.stdout.strip():
+                raise ValueError("该节点使用保留的并行工作区；请在该工作区修复，并先处理主工作区未提交的改动。")
+        ancestor = self._run_git(["merge-base", "--is-ancestor", state.last_good_commit_sha, "HEAD"])
+        history = self._run_git(["log", "--format=%s", f"{state.last_good_commit_sha}..HEAD"])
+        if ancestor.returncode or history.returncode or any(
+            not (line.startswith("[wip]") or line == "agentic-swe pipeline baseline")
+            for line in history.stdout.splitlines() if line.strip()
+        ):
+            raise ValueError("当前 Git 分支已偏离原运行检查点，请先处理其他提交再继续。")
+        for item in state.nodes.values():
+            if item.status != "completed":
+                item.status = "pending"
+        node.fix_rounds = 0
+        node.next_role = "coder" if mode == "repair" else "tester"
+        state.execution_order.remove(node_id)
+        state.execution_order.insert(0, node_id)
+        state.status = "running"
+        state.current_node_id = node_id
+        state.escalation_summary = ""
+        state.plan_approved = True
 
     def _preflight_environment(self, state: ProjectState, run_dir: Path) -> PipelineResult | None:
         """Validate the runner before the first planning/model call, preserving the workspace."""
@@ -1587,6 +1638,19 @@ class SerialPipeline:
                 for p in request.target_test_files
             }
             gate_report = gate.verify(scoped_test_files=scoped_tests)
+            failed_checks = [c for c in gate_report.checks if not c.passed]
+            if (len(failed_checks) == 1 and failed_checks[0].name == "linter"
+                    and self.config.gate.linter_command is None
+                    and failed_checks[0].command and " -m ruff check " in failed_checks[0].command):
+                repaired = repair_long_test_assertions(
+                    self.workspace_root, failed_checks[0].output,
+                    {p.replace("\\", "/") for p in node.test_files},
+                )
+                if repaired:
+                    event_bus.emit("TEST_FORMAT_REPAIRED", node_id=node.id,
+                                   summary="已安全调整测试断言换行，正在重新执行全部门禁。",
+                                   data={"files": repaired, "original_evidence_id": gate_report.evidence_id})
+                    gate_report = gate.verify(scoped_test_files=scoped_tests)
             if gate_report.passed:
                 event_bus.emit(
                     "INTEGRATION_GATE_PASSED",

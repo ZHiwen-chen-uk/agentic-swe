@@ -210,7 +210,7 @@ def test_runner_configuration_error_stops_before_any_model_call(tmp_path: Path) 
     assert all(not requests for requests in adapter.seen_requests.values())
 
 
-@pytest.mark.parametrize("origin", ["environment", "test_authoring"])
+@pytest.mark.parametrize("origin", ["environment", "test_authoring", "timeout"])
 def test_parallel_worker_failure_retains_worktrees_without_replanning(
     tmp_path: Path, monkeypatch, origin: str
 ) -> None:
@@ -239,7 +239,13 @@ def test_parallel_worker_failure_retains_worktrees_without_replanning(
         node, worker_state = kwargs["node"], kwargs["state"]
         # An uncommitted file must survive too, not merely the last Git checkpoint.
         (self.workspace_root / "src" / f"progress_{node.id}.py").write_text("progress = 1\n")
-        node.last_failure = NodeFailureRecord(round_num=1, source=origin, summary="runner failed")
+        node.last_failure = NodeFailureRecord(
+            round_num=1,
+            source="integration_gate" if origin == "timeout" else origin,
+            summary="runner failed",
+        )
+        if origin == "timeout":
+            node.verification_evidence["recovery_preserved"] = "timeout"
         node.status = "blocked"
         return PipelineResult(
             status="escalated",
@@ -552,7 +558,9 @@ def test_gate_skips_uninstalled_pyproject_tool_without_false_env_failure(
     root, _sha = _repo(tmp_path)
     (root / "pyproject.toml").write_text("[tool.mypy]\nstrict = true\n", encoding="utf-8")
     subprocess.run(["git", "add", "pyproject.toml"], cwd=root, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "add mypy cfg"], cwd=root, capture_output=True, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "add mypy cfg"], cwd=root, capture_output=True, check=True
+    )
     new_sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True
     ).stdout.strip()
@@ -710,4 +718,3 @@ def test_delivery_review_enforces_chinese_and_formats_readable_failure(
     raw_fail = result.state.nodes["n"].last_failure.raw_excerpt  # type: ignore[union-attr]
     assert "[红队终审驳回 · 交由质量测试返工]" in raw_fail
     assert "{'approved':" not in raw_fail
-

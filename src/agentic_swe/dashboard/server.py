@@ -70,6 +70,12 @@ class StartRunRequest(BaseModel):
     force_workspace: bool = False
 
 
+class RetryNodeRequest(BaseModel):
+    run_id: str = Field(..., min_length=1)
+    node_id: str = Field(..., min_length=1)
+    mode: Literal["repair", "verify"] = "repair"
+
+
 class SteeringActionRequest(BaseModel):
     action: Literal["pause", "resume", "inject_hint", "abort"]
     hint: str = ""
@@ -408,6 +414,7 @@ class DashboardApp:
 
             if self.runtime is None and path in (
                 "/api/runs/start",
+                "/api/runs/retry-node",
                 "/api/runs/reset",
                 "/api/runs/budget",
                 "/api/steering",
@@ -599,6 +606,18 @@ class DashboardApp:
                             "workspace_inspection": exc.inspection.model_dump(),
                         },
                     )
+                except PermissionError as exc:
+                    return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                except RuntimeError as exc:
+                    return self._json_resp(HTTPStatus.CONFLICT, {"error": str(exc)})
+
+            if path == "/api/runs/retry-node" and self.runtime is not None:
+                try:
+                    req = RetryNodeRequest.model_validate(raw_data)
+                    return self._json_resp(HTTPStatus.OK, self.runtime.retry_node(
+                        run_id=req.run_id, node_id=req.node_id, mode=req.mode))
                 except PermissionError as exc:
                     return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                 except (ValidationError, ValueError) as exc:

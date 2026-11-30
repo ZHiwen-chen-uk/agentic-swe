@@ -1375,6 +1375,9 @@ class CockpitRuntime:
         read_only_audit: bool = False,
         budget_usd: float | None = None,
         force_workspace: bool = False,
+        _resume_state_path: Path | None = None,
+        _retry_node_id: str | None = None,
+        _retry_mode: str = "repair",
     ) -> dict[str, Any]:
         ws_path = Path(workspace_root).expanduser().resolve()
         if not ws_path.is_dir():
@@ -1385,7 +1388,7 @@ class CockpitRuntime:
             raise ValueError("Goal cannot be empty.")
 
         inspection = inspect_workspace_directory(ws_path)
-        if inspection.needs_confirmation and not force_workspace:
+        if inspection.needs_confirmation and not force_workspace and _resume_state_path is None:
             self._record_control_audit(
                 "start_run_blocked_suspect_workspace",
                 {
@@ -1412,8 +1415,13 @@ class CockpitRuntime:
                     f"Pipeline run '{self._active_run_id}' is already in progress. "
                     "Abort or wait for it to finish before starting a new run."
                 )
-            run_id = f"run_{uuid.uuid4().hex[:10]}"
-            run_dir = (self.app_config.paths.workspace_root / "runs" / run_id).resolve()
+            if _resume_state_path is not None:
+                resume_state = ProjectState.load(_resume_state_path)
+                run_id = resume_state.run_id
+                run_dir = _resume_state_path.parent
+            else:
+                run_id = f"run_{uuid.uuid4().hex[:10]}"
+                run_dir = (self.app_config.paths.workspace_root / "runs" / run_id).resolve()
             run_dir.mkdir(parents=True, exist_ok=True)
             self._running = True
             self._active_run_id = run_id
@@ -1434,13 +1442,11 @@ class CockpitRuntime:
             last_error=None,
             agent_traces={},
         )
-        self.workspace_memory.append_chat_bubble(
-            ws_path,
-            role_label="你 (研发目标)",
-            text=cleaned_goal,
-            cls="user",
-            event_key=f"{run_id}:goal",
-        )
+        if _resume_state_path is None:
+            self.workspace_memory.append_chat_bubble(
+                ws_path, role_label="你 (研发目标)", text=cleaned_goal, cls="user",
+                event_key=f"{run_id}:goal",
+            )
 
         if run_dir not in self.billing_service.scan_roots:
             self.billing_service.scan_roots.append(run_dir)
@@ -1620,10 +1626,21 @@ class CockpitRuntime:
             cli_worker_manager=self.cli_workers,
         )
 
+        if _resume_state_path is not None:
+            try:
+                pipeline._prepare_node_retry(resume_state.model_copy(deep=True), _retry_node_id or "", _retry_mode)
+            except (ValueError, OSError):
+                with self._lock:
+                    self._running = False
+                raise
+
         def _worker() -> None:
             final_state: ProjectState | None = None
             try:
-                result = pipeline.run(cleaned_goal, run_id=run_id)
+                result = (pipeline.resume(_resume_state_path, retry_node_id=_retry_node_id,
+                                          retry_mode=_retry_mode)
+                          if _resume_state_path is not None
+                          else pipeline.run(cleaned_goal, run_id=run_id))
                 final_state = result.state
                 with self._lock:
                     self._last_result = result
@@ -1696,6 +1713,28 @@ class CockpitRuntime:
             "workspace_root": str(ws_path),
             "run_dir": str(run_dir),
         }
+
+    def retry_node(self, *, run_id: str, node_id: str, mode: str) -> dict[str, Any]:
+        """Continue the selected workspace's interrupted run with its saved plan."""
+        with self._lock:
+            if self._running:
+                raise RuntimeError("当前已有任务正在运行。")
+            path = self._active_state_path
+            workspace = self._active_workspace
+            active_id = self._active_run_id
+        if path is None or run_id != active_id:
+            raise ValueError("所选运行不是当前工作区的运行记录。")
+        path = Path(path).resolve()
+        runs_root = (self.app_config.paths.workspace_root / "runs").resolve()
+        if not path.is_relative_to(runs_root) or path.name != "state.json" or not path.is_file():
+            raise ValueError("运行记录路径无效。")
+        state = ProjectState.load(path)
+        if state.run_id != run_id or Path(state.workspace_root).resolve() != Path(workspace).resolve():
+            raise ValueError("运行记录与所选工作区不一致。")
+        # Continue sequentially so uncommitted manual fixes are present in the
+        # selected node's workspace, rather than lost in a fresh parallel worktree.
+        return self.start_run(goal=state.goal, workspace_root=workspace, enable_parallel=False,
+                              _resume_state_path=path, _retry_node_id=node_id, _retry_mode=mode)
 
     # === Status, Events & Knowledge Snapshots ===
 

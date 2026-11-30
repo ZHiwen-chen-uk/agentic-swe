@@ -5766,6 +5766,7 @@
       // Inline DAG Card inside Codex thread
       const dagSlot = document.getElementById("inlineDagSlot");
       if (st && st.execution_order && st.execution_order.length) {
+        const openNodes = new Set(Array.from(dagSlot.querySelectorAll("details[data-node-id][open]"), (el) => el.dataset.nodeId));
         document.getElementById("welcomeHero").style.display = "none";
         const debateHtml = (st.debate_history || []).map((d) => `
           <div style="font-size:11px;padding:5px 8px;border-radius:7px;background:#0c1220;border:1px solid var(--border);margin-bottom:7px;">
@@ -5775,8 +5776,11 @@
         const nodesHtml = st.execution_order.map((nid) => {
           const n = st.nodes[nid];
           if (!n) return "";
+          const canRetry = !data.running && ["escalated", "aborted", "paused"].includes(st.status) && n.status !== "completed";
+          const missingDeps = (n.depends_on || []).filter((dep) => st.nodes[dep]?.status !== "completed");
           return `
-            <div class="dag-node-row ${escapeHtml(n.status)}">
+            <details class="dag-node-row ${escapeHtml(n.status)}" data-node-id="${escapeHtml(n.id)}" ${openNodes.has(n.id) ? "open" : ""} style="display:block;">
+              <summary style="cursor:pointer;display:flex;justify-content:space-between;gap:12px;align-items:center;">
               <div style="min-width:0;">
                 <div><strong class="mono" style="font-size:12px;">${escapeHtml(n.id)}</strong> · ${escapeHtml(n.title)}</div>
                 <div style="font-size:11px;color:var(--muted);margin-top:2px;">
@@ -5785,7 +5789,15 @@
                 </div>
               </div>
               <span class="pill ${escapeHtml(n.status)}">${escapeHtml(fmtPipelineStatus(n.status))}</span>
-            </div>
+              </summary>
+              <div style="font-size:12px;color:var(--muted);padding:8px 0;white-space:pre-wrap;">${escapeHtml(n.description || "")}${n.last_failure?.summary ? `\n最近问题：${escapeHtml(n.last_failure.summary)}` : ""}</div>
+              ${n.verification_evidence?.retained_worktree?.worktree_path ? `<div style="font-size:12px;color:var(--muted);">手动修复位置：<code>${escapeHtml(n.verification_evidence.retained_worktree.worktree_path)}</code></div>` : ""}
+              ${canRetry ? (missingDeps.length ? `<div style="font-size:12px;color:var(--muted);">请先完成前置任务：${escapeHtml(missingDeps.join(", "))}</div>` : `
+                <div style="display:flex;gap:8px;flex-wrap:wrap;padding:4px 0;">
+                  <button type="button" class="success" data-retry-node="${escapeHtml(n.id)}" data-retry-mode="repair">↻ 软重启：AI 修复并继续</button>
+                  <button type="button" data-retry-node="${escapeHtml(n.id)}" data-retry-mode="verify">✓ 已手动修复，验证并继续</button>
+                </div>`) : ""}
+            </details>
           `;
         }).join("");
         dagSlot.innerHTML = `
@@ -5802,6 +5814,25 @@
         dagSlot.innerHTML = "";
       }
     }
+
+    document.getElementById("inlineDagSlot").addEventListener("click", async (event) => {
+      const button = event.target.closest("button[data-retry-node]");
+      if (!button || button.disabled) return;
+      button.disabled = true;
+      try {
+        const response = await fetch("/api/runs/retry-node", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ run_id: currentStatus?.state?.run_id,
+            node_id: button.dataset.retryNode, mode: button.dataset.retryMode }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "无法继续任务");
+        await fetchCockpitStatus();
+      } catch (error) {
+        alert("继续任务失败：" + String(error.message || error));
+        button.disabled = false;
+      }
+    });
 
     // === Live SSE Event Feed ===
     function appendEventRow(ev) {

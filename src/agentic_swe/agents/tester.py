@@ -34,6 +34,8 @@ Permissions & Hard Rules:
 - If a locked test is incorrect, return `amendment_request` with evidence and a specific correction.
   Do not work around it in another file. Set `failure_origin` to `test` for test defects,
   `environment` for runner/dependency problems, or `implementation` for product bugs.
+- For lint failures in a locked test that cannot be fixed directly, request an amendment;
+  report the verification as failed until every required check passes.
 - Return ONLY a valid JSON object conforming strictly to `TesterReport`.
 """
 

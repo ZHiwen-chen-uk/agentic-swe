@@ -970,6 +970,9 @@ class ParallelDAGPipeline(SerialPipeline):
                 cli_worker_manager=self.cli_worker_manager,
             )
             wt_admin = worker_pipeline._make_admin_executor(tool_log_dir)
+            if worker_node.verification_evidence.get("retained_worktree"):
+                # Snapshot manual edits before role-scoped audits compare against HEAD.
+                worker_pipeline._ensure_git_baseline(worker_state, wt_admin)
             outcome, fb = worker_pipeline._execute_node(
                 state=worker_state,
                 node=worker_node,
@@ -1013,7 +1016,9 @@ class ParallelDAGPipeline(SerialPipeline):
                 worker_node = worker_state.nodes[nid]
                 if outcome is not None:
                     failure_origin = worker_node.last_failure.source if worker_node.last_failure else "unknown"
-                    if outcome.status == "escalated" and failure_origin in {"environment", "test_authoring"}:
+                    if worker_node.verification_evidence.get("recovery_preserved") == "timeout":
+                        failure_origin = "timeout"
+                    if outcome.status == "escalated" and failure_origin in {"environment", "test_authoring", "timeout"}:
                         preserve_worktrees = True
                         return self._handle_wave_failure(
                             state=state, failed_node_id=nid, reason=outcome.message,
@@ -1178,10 +1183,10 @@ class ParallelDAGPipeline(SerialPipeline):
         events_path: Path,
         failure_origin: str = "unknown",
     ) -> tuple[PipelineResult | None, str | None]:
-        if failure_origin in {"environment", "test_authoring"} or environment_failure(reason):
+        if failure_origin in {"environment", "test_authoring", "timeout"} or environment_failure(reason):
             state.nodes[failed_node_id].status = "blocked"
             state.status = "escalated"
-            state.escalation_summary = f"并行节点「{failed_node_id}」因环境或测试编写故障停止；未触发重规划。\n{reason[:1200]}"
+            state.escalation_summary = f"并行节点「{failed_node_id}」因环境、测试编写故障或超时停止；未触发重规划。\n{reason[:1200]}"
             self._sync_cost_summary(state)
             state.save(state_path)
             event_bus.emit("PIPELINE_ESCALATED", node_id=failed_node_id,

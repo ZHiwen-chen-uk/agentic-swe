@@ -121,6 +121,18 @@ class RecoveryService:
                 "evidence": decision.evidence,
             },
         )
+        if decision.reason == "timeout":
+            node.status = "blocked"
+            node.verification_evidence["recovery_preserved"] = "timeout"
+            state.status = "escalated"
+            state.escalation_summary = f"节点「{node.id}」执行超时，已保留当前工作区供检查或恢复：{decision.evidence}"
+            self._sync_cost(state)
+            state.save(state_path)
+            event_bus.emit("PIPELINE_ESCALATED", node_id=node.id, summary=state.escalation_summary,
+                           data={"reason": "timeout", "workspace_preserved": True})
+            return PipelineResult(status=state.status, state=state, state_path=str(state_path),
+                                  events_path=str(events_path), completed_nodes=state.completed_node_ids(),
+                                  message=state.escalation_summary), None
         rb = admin_exec.git_rollback(node_base_sha)
         event_bus.emit(
             "ROLLBACK_EXECUTED",

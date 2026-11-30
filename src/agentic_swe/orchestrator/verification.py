@@ -6,6 +6,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -49,6 +50,72 @@ def environment_failure(output: str, exit_code: int | None = None) -> bool:
         or (exit_code == 4 and ("usage:" in lowered or "error:" in lowered))
         or "modulenotfounderror: no module named 'pytest_" in lowered
     )
+
+
+def ruff_diagnostics(output: str) -> list[tuple[str, str, int]]:
+    """Read Ruff's default diagnostics; fail closed on incomplete or mixed output."""
+    lines = output.splitlines()
+    headers = [
+        (i, m.group(1)) for i, line in enumerate(lines) if (m := re.match(r"^([A-Z]+\d+)\s", line))
+    ]
+    results: list[tuple[str, str, int]] = []
+    for pos, (index, code) in enumerate(headers):
+        end = headers[pos + 1][0] if pos + 1 < len(headers) else len(lines)
+        locations = [
+            re.match(r"\s*-->\s+(.+?):(\d+):(\d+)\s*$", line) for line in lines[index + 1 : end]
+        ]
+        found = [m for m in locations if m]
+        if len(found) != 1:
+            return []
+        results.append((code, found[0].group(1).replace("\\", "/"), int(found[0].group(2))))
+    count = re.search(r"^Found (\d+) errors?\.", output, re.MULTILINE)
+    if not count or int(count.group(1)) != len(results):
+        return []
+    return results
+
+
+def repair_long_test_assertions(root: Path, output: str, allowed_files: set[str]) -> list[str]:
+    """Wrap simple E501 assertions only when the full Python AST is unchanged."""
+    diagnostics = ruff_diagnostics(output)
+    if not diagnostics or any(
+        code != "E501" or path not in allowed_files for code, path, _ in diagnostics
+    ):
+        return []
+    changes: dict[Path, bytes] = {}
+    for rel in sorted({path for _, path, _ in diagnostics}):
+        path = (root / rel).resolve()
+        if (
+            not path.is_relative_to(root)
+            or not rel.startswith("tests/")
+            or is_test_infrastructure(rel)
+        ):
+            return []
+        try:
+            original = path.read_bytes()
+            source = original.decode("utf-8")
+            before = ast.dump(ast.parse(source, type_comments=True), include_attributes=False)
+            lines = source.splitlines(keepends=True)
+            for line_no in sorted({n for _, p, n in diagnostics if p == rel}, reverse=True):
+                if not 1 <= line_no <= len(lines):
+                    return []
+                line = lines[line_no - 1]
+                match = re.fullmatch(r"([ \t]*)assert ([^\r\n#]+)(\r?\n)?", line)
+                if not match:
+                    return []
+                indent, expression, newline = match.groups()
+                eol = newline or "\n"
+                lines[line_no - 1] = (
+                    f"{indent}assert ({eol}{indent}    {expression}{eol}{indent}){newline or ''}"
+                )
+            updated = "".join(lines)
+            if ast.dump(ast.parse(updated, type_comments=True), include_attributes=False) != before:
+                return []
+            changes[path] = updated.encode("utf-8")
+        except (OSError, UnicodeError, SyntaxError, ValueError):
+            return []
+    for path, content in changes.items():
+        path.write_bytes(content)
+    return sorted({p for _, p, _ in diagnostics})
 
 
 def _production_mutations(source: str, roots: set[str]) -> set[str]:

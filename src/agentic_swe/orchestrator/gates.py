@@ -28,6 +28,7 @@ from agentic_swe.orchestrator.verification import (
     environment_failure,
     manifest_digest,
     review_test_changes,
+    ruff_diagnostics,
     workspace_manifest,
 )
 from agentic_swe.tools.executor import LocalExecutor
@@ -422,6 +423,12 @@ class IntegrationGate:
             report.failure_origin = "test"
             report.combined_failure_output += "\n" + msg
         if not report.passed and report.failure_origin == "unknown":
+            failed = [c for c in report.checks if not c.passed]
+            diagnostics = (
+                ruff_diagnostics(failed[0].output)
+                if len(failed) == 1 and failed[0].name == "linter"
+                else []
+            )
             report.failure_origin = (
                 "environment"
                 if any(
@@ -429,6 +436,8 @@ class IntegrationGate:
                     for c in report.checks
                     if not c.passed
                 )
+                else "test"
+                if diagnostics and all(path.startswith("tests/") for _, path, _ in diagnostics)
                 else "implementation"
             )
         return report
@@ -469,7 +478,11 @@ class IntegrationGate:
             except (OSError, tomllib.TOMLDecodeError):
                 project_tools = {}
             python = self._resolve_target_python()
-            if linter is None and "ruff" in project_tools and self._target_has_module(python, "ruff"):
+            if (
+                linter is None
+                and "ruff" in project_tools
+                and self._target_has_module(python, "ruff")
+            ):
                 ruff_targets = [
                     d for d in ("src", "tests") if (self.workspace_root / d).exists()
                 ] or ["."]
@@ -481,9 +494,7 @@ class IntegrationGate:
                 and self._target_has_module(python, "mypy")
             ):
                 has_mypy_targets = bool(
-                    mypy_cfg.get("files")
-                    or mypy_cfg.get("packages")
-                    or mypy_cfg.get("modules")
+                    mypy_cfg.get("files") or mypy_cfg.get("packages") or mypy_cfg.get("modules")
                 )
                 mypy_target = (
                     ""
