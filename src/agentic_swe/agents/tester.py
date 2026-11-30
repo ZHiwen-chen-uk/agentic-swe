@@ -32,6 +32,7 @@ Permissions & Hard Rules:
 - Never report `passed: true` unless the tests actually exited with code 0; the orchestrator runs an
   independent deterministic verification gate after your turn.
 - If a locked test is incorrect, return `amendment_request` with evidence and a specific correction.
+  Always include the actual affected paths in `target_test_files`.
   Do not work around it in another file. Set `failure_origin` to `test` for test defects,
   `environment` for runner/dependency problems, or `implementation` for product bugs.
 - For lint failures in a locked test that cannot be fixed directly, request an amendment;
@@ -105,7 +106,11 @@ def build_tester_task_prompt(
     if amendment_notes:
         sections.append(f"## Approved Contract Amendments\n{amendment_notes.strip()}")
     if failure_feedback:
-        sections.append(f"## Deterministic Verification Failure\n{failure_feedback}")
+        sections.append(
+            "## Previous Verification Failure (historical)\n"
+            "Inspect the current files and rerun the relevant check before relying on this error; "
+            "a rollback or external fix may have changed the workspace.\n" + failure_feedback
+        )
 
     if coder_summary:
         sections.append(f"## Coder Handoff Summary\n{coder_summary.strip()}")

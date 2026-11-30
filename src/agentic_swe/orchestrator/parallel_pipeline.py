@@ -972,6 +972,11 @@ class ParallelDAGPipeline(SerialPipeline):
             wt_admin = worker_pipeline._make_admin_executor(tool_log_dir)
             if worker_node.verification_evidence.get("retained_worktree"):
                 # Snapshot manual edits before role-scoped audits compare against HEAD.
+                if worker_node.retry_active:
+                    head = worker_pipeline._run_git(["rev-parse", "--verify", "HEAD"])
+                    if head.returncode:
+                        raise RuntimeError(f"无法读取保留工作区的 Git 版本：{nid}")
+                    worker_node.retry_checkpoint_base_sha = head.stdout.strip()
                 worker_pipeline._ensure_git_baseline(worker_state, wt_admin)
             outcome, fb = worker_pipeline._execute_node(
                 state=worker_state,
@@ -1016,9 +1021,10 @@ class ParallelDAGPipeline(SerialPipeline):
                 worker_node = worker_state.nodes[nid]
                 if outcome is not None:
                     failure_origin = worker_node.last_failure.source if worker_node.last_failure else "unknown"
-                    if worker_node.verification_evidence.get("recovery_preserved") == "timeout":
-                        failure_origin = "timeout"
-                    if outcome.status == "escalated" and failure_origin in {"environment", "test_authoring", "timeout"}:
+                    preserved = worker_node.verification_evidence.get("recovery_preserved")
+                    if preserved in {"timeout", "retry_failure", "external_validation"}:
+                        failure_origin = preserved
+                    if outcome.status == "escalated" and failure_origin in {"environment", "test_authoring", "timeout", "retry_failure", "external_validation"}:
                         preserve_worktrees = True
                         return self._handle_wave_failure(
                             state=state, failed_node_id=nid, reason=outcome.message,
@@ -1027,7 +1033,7 @@ class ParallelDAGPipeline(SerialPipeline):
                         )
                     # Worker paused/aborted/escalated
                     if outcome.status in ("paused", "aborted", "waiting_for_approval"):
-                        preserve_worktrees = outcome.status in {"paused", "waiting_for_approval"}
+                        preserve_worktrees = outcome.status in {"paused", "waiting_for_approval"} or bool(preserved)
                         state.status = outcome.status
                         state.escalation_summary = outcome.message
                         self._sync_cost_summary(state)
@@ -1183,10 +1189,10 @@ class ParallelDAGPipeline(SerialPipeline):
         events_path: Path,
         failure_origin: str = "unknown",
     ) -> tuple[PipelineResult | None, str | None]:
-        if failure_origin in {"environment", "test_authoring", "timeout"} or environment_failure(reason):
+        if failure_origin in {"environment", "test_authoring", "timeout", "retry_failure", "external_validation"} or environment_failure(reason):
             state.nodes[failed_node_id].status = "blocked"
             state.status = "escalated"
-            state.escalation_summary = f"并行节点「{failed_node_id}」因环境、测试编写故障或超时停止；未触发重规划。\n{reason[:1200]}"
+            state.escalation_summary = f"并行节点「{failed_node_id}」停止，已保留工作现场；未触发重规划。\n{reason[:1200]}"
             self._sync_cost_summary(state)
             state.save(state_path)
             event_bus.emit("PIPELINE_ESCALATED", node_id=failed_node_id,

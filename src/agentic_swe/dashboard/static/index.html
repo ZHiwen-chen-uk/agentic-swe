@@ -1891,6 +1891,7 @@
     let currentCliWorkers = null;
     let currentGlobalSettings = null;
     let currentStatus = null;
+    let externalRepairChoice = "";
     let routingMode = "cli_first"; // "cli_first" | "api_first"
     let activeWorkspace = "";
     let stationStates = {}; // role/station_id/seat_id -> { state: idle|working|done|alert|cooldown, text: string }
@@ -5778,6 +5779,8 @@
           if (!n) return "";
           const canRetry = !data.running && ["escalated", "aborted", "paused"].includes(st.status) && n.status !== "completed";
           const missingDeps = (n.depends_on || []).filter((dep) => st.nodes[dep]?.status !== "completed");
+          const manualSelected = externalRepairChoice === `${st.run_id}:${n.id}`;
+          const repairWorkspace = n.verification_evidence?.retained_worktree?.worktree_path || st.workspace_root;
           return `
             <details class="dag-node-row ${escapeHtml(n.status)}" data-node-id="${escapeHtml(n.id)}" ${openNodes.has(n.id) ? "open" : ""} style="display:block;">
               <summary style="cursor:pointer;display:flex;justify-content:space-between;gap:12px;align-items:center;">
@@ -5794,9 +5797,15 @@
               ${n.verification_evidence?.retained_worktree?.worktree_path ? `<div style="font-size:12px;color:var(--muted);">手动修复位置：<code>${escapeHtml(n.verification_evidence.retained_worktree.worktree_path)}</code></div>` : ""}
               ${canRetry ? (missingDeps.length ? `<div style="font-size:12px;color:var(--muted);">请先完成前置任务：${escapeHtml(missingDeps.join(", "))}</div>` : `
                 <div style="display:flex;gap:8px;flex-wrap:wrap;padding:4px 0;">
-                  <button type="button" class="success" data-retry-node="${escapeHtml(n.id)}" data-retry-mode="repair">↻ 软重启：AI 修复并继续</button>
-                  <button type="button" data-retry-node="${escapeHtml(n.id)}" data-retry-mode="verify">✓ 已手动修复，验证并继续</button>
-                </div>`) : ""}
+                  <button type="button" class="success" data-retry-node="${escapeHtml(n.id)}" data-retry-mode="repair">↻ 软重启：由 SWE 自行修复</button>
+                  <button type="button" data-manual-node="${escapeHtml(n.id)}">🛠 手动或外援修复</button>
+                </div>
+                ${manualSelected ? `<div style="padding:8px 0;font-size:12px;color:var(--muted);">
+                  请在 <code>${escapeHtml(repairWorkspace || "")}</code> 中自行修改，或使用 Codex 等外部工具修复。SWE 会在此等待。<br>
+                  验证时将按你已审阅处理当前任务列出的测试文件，验证期间这些文件会锁定。<br>
+                  修复完成后点击下方按钮；验证未通过时会保留现场，供你继续修复或选择软重启。
+                  <div style="margin-top:8px;"><button type="button" data-retry-node="${escapeHtml(n.id)}" data-retry-mode="verify">✓ 修复完成，验证并继续</button></div>
+                </div>` : ""}`) : ""}
             </details>
           `;
         }).join("");
@@ -5816,6 +5825,12 @@
     }
 
     document.getElementById("inlineDagSlot").addEventListener("click", async (event) => {
+      const manualButton = event.target.closest("button[data-manual-node]");
+      if (manualButton) {
+        externalRepairChoice = `${currentStatus?.state?.run_id}:${manualButton.dataset.manualNode}`;
+        await fetchCockpitStatus();
+        return;
+      }
       const button = event.target.closest("button[data-retry-node]");
       if (!button || button.disabled) return;
       button.disabled = true;

@@ -10,11 +10,16 @@ import pytest
 
 from agentic_swe.config import AppConfig
 from agentic_swe.core.billing import BillingCalibrationStore, BillingService
+from agentic_swe.core.circuit_breaker import LoopCircuitBreaker
+from agentic_swe.core.event_bus import EventBus
+from agentic_swe.core.llm_router import LLMResponse, ToolCall
 from agentic_swe.core.state import ProjectState, TaskNode
 from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.dashboard.server import DashboardApp
 from agentic_swe.orchestrator.gates import IntegrationGateConfig
 from agentic_swe.orchestrator.pipeline import PipelineConfig, SerialPipeline
+from agentic_swe.orchestrator.recovery_service import RecoveryService
+from agentic_swe.tools.executor import LocalExecutor
 from tests.test_serial_pipeline import _make_multi_role_router
 from tests.test_verification_integrity import _repo
 
@@ -98,9 +103,174 @@ def test_retry_refuses_unmet_dependency_completed_node_and_unrelated_commit(tmp_
     subprocess.run(
         ["git", "commit", "-m", "unrelated user commit"], cwd=root, check=True, capture_output=True
     )
-    with pytest.raises(ValueError, match="偏离"):
-        pipe._prepare_node_retry(state, "two", "repair")
-    assert state.nodes["two"].status == "failed"
+    pipe._prepare_node_retry(state, "two", "verify")
+    assert state.nodes["two"].retry_checkpoint_base_sha != sha
+
+
+def _real_retry_setup(tmp_path: Path, *, coder_responses, tester_responses):
+    root, sha = _repo(tmp_path)
+    state = _state(root, sha)
+    state.nodes.pop("three")
+    state.execution_order.remove("three")
+    state.nodes["two"].target_files = ["src/calc.py"]
+    state.nodes["two"].test_files = ["tests/test_calc.py"]
+    state.nodes["two"].locked_test_files = ["tests/test_calc.py"]
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    state_path = run_dir / "state.json"
+    state.save(state_path)
+    router, adapter, _ = _make_multi_role_router(
+        architect_responses=[], coder_responses=coder_responses, tester_responses=tester_responses
+    )
+    pipe = SerialPipeline(
+        workspace_root=root,
+        router=router,
+        run_dir=run_dir,
+        config=PipelineConfig(gate=IntegrationGateConfig(preflight_environment=False)),
+    )
+    return root, sha, state_path, pipe, adapter
+
+
+def test_soft_restart_routes_tester_implementation_failure_back_to_coder(tmp_path: Path) -> None:
+    root, _, state_path, pipe, adapter = _real_retry_setup(
+        tmp_path,
+        coder_responses=[
+            LLMResponse(content='{"summary":"checked"}'),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c",
+                        name="search_and_replace",
+                        arguments={
+                            "path": "src/calc.py",
+                            "old_text": "def answer():",
+                            "new_text": "new_feature = True\n\ndef answer():",
+                        },
+                    )
+                ]
+            ),
+            LLMResponse(content='{"summary":"implemented"}'),
+        ],
+        tester_responses=[
+            LLMResponse(
+                content=json.dumps(
+                    {
+                        "passed": False,
+                        "summary": "feature missing",
+                        "failure_origin": "implementation",
+                    }
+                )
+            ),
+            LLMResponse(content=json.dumps({"passed": True, "summary": "verified"})),
+        ],
+    )
+    result = pipe.resume(state_path, retry_node_id="two", retry_mode="repair")
+    assert result.status == "completed", result.message
+    assert len(adapter.seen_requests["m-coder"]) == 3
+    assert "new_feature = True" in (root / "src/calc.py").read_text()
+    finished = [
+        e for e in EventBus.read_events(result.events_path) if e.event_type == "TESTER_FINISHED"
+    ]
+    assert [e.data["verified_passed"] for e in finished] == [False, True]
+
+
+def test_external_fix_failure_waits_without_coder_or_rollback_and_preserves_commits(
+    tmp_path: Path,
+) -> None:
+    root, _, state_path, pipe, adapter = _real_retry_setup(
+        tmp_path,
+        coder_responses=[],
+        tester_responses=[
+            LLMResponse(
+                content=json.dumps(
+                    {
+                        "passed": False,
+                        "summary": "feature missing",
+                        "failure_origin": "implementation",
+                    }
+                )
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="tamper",
+                        name="search_and_replace",
+                        arguments={
+                            "path": "tests/test_calc.py",
+                            "old_text": ">= 42",
+                            "new_text": ">= 0",
+                        },
+                    )
+                ]
+            ),
+            LLMResponse(content=json.dumps({"passed": True, "summary": "verified"})),
+        ],
+    )
+    path = root / "src/calc.py"
+    path.write_text(path.read_text() + "\nexternal_fix = 1\n")
+    test_path = root / "tests/test_calc.py"
+    test_path.write_text(test_path.read_text().replace("== 42", ">= 42"))
+    subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "manual external fix"], cwd=root, check=True, capture_output=True
+    )
+    user_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    failed = pipe.resume(state_path, retry_node_id="two", retry_mode="verify")
+    assert failed.status == "escalated"
+    assert "external_fix = 1" in path.read_text()
+    assert ">= 42" in test_path.read_text()
+    assert not adapter.seen_requests["m-coder"]
+    assert not any(
+        e.event_type == "ROLLBACK_EXECUTED" for e in EventBus.read_events(failed.events_path)
+    )
+    path.write_text(path.read_text() + "\nexternal_fix_2 = 2\n")
+    passed = pipe.resume(state_path, retry_node_id="two", retry_mode="verify")
+    assert passed.status == "completed", passed.message
+    assert "external_fix_2 = 2" in path.read_text()
+    assert ">= 42" in test_path.read_text()
+    assert (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", user_sha, "HEAD"],
+            cwd=root,
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
+    )
+    assert not adapter.seen_requests["m-coder"]
+
+
+def test_soft_retry_stops_without_discarding_work_when_no_progress(tmp_path: Path) -> None:
+    root, sha = _repo(tmp_path)
+    state = _state(root, sha)
+    node = state.nodes["two"]
+    node.retry_active = True
+    path = root / "src/calc.py"
+    path.write_text(path.read_text() + "\npartial_fix = True\n")
+    breaker = LoopCircuitBreaker()
+    service = RecoveryService()
+    bus = EventBus()
+    kwargs = {
+        "state": state,
+        "node": node,
+        "breaker": breaker,
+        "admin_exec": LocalExecutor(root),
+        "event_bus": bus,
+        "state_path": tmp_path / "state.json",
+        "events_path": tmp_path / "events.jsonl",
+        "node_base_sha": sha,
+        "source": "test_authoring",
+        "raw_error": "unchanged problem",
+        "diff_hash": "same",
+        "failed_count": 1,
+    }
+    assert service.handle_round_failure(round_num=1, **kwargs) == (None, None)
+    result, feedback = service.handle_round_failure(round_num=2, **kwargs)
+    assert result and result.status == "escalated" and feedback is None
+    assert "partial_fix = True" in path.read_text()
+    assert all(e.event_type != "ROLLBACK_EXECUTED" for e in bus.events)
 
 
 def test_dashboard_retry_api_reuses_selected_run_and_executes_remaining_nodes(

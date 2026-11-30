@@ -121,15 +121,17 @@ class RecoveryService:
                 "evidence": decision.evidence,
             },
         )
-        if decision.reason == "timeout":
+        if decision.reason == "timeout" or node.retry_active:
             node.status = "blocked"
-            node.verification_evidence["recovery_preserved"] = "timeout"
+            node.verification_evidence["recovery_preserved"] = (
+                "timeout" if decision.reason == "timeout" else "retry_failure"
+            )
             state.status = "escalated"
-            state.escalation_summary = f"节点「{node.id}」执行超时，已保留当前工作区供检查或恢复：{decision.evidence}"
+            state.escalation_summary = f"节点「{node.id}」停止执行，已保留当前工作区供检查或恢复：{decision.evidence}"
             self._sync_cost(state)
             state.save(state_path)
             event_bus.emit("PIPELINE_ESCALATED", node_id=node.id, summary=state.escalation_summary,
-                           data={"reason": "timeout", "workspace_preserved": True})
+                           data={"reason": decision.reason, "workspace_preserved": True})
             return PipelineResult(status=state.status, state=state, state_path=str(state_path),
                                   events_path=str(events_path), completed_nodes=state.completed_node_ids(),
                                   message=state.escalation_summary), None
@@ -223,7 +225,7 @@ class RecoveryService:
     ) -> PipelineResult:
         from agentic_swe.orchestrator.pipeline import PipelineResult
 
-        if agent_status != "paused":
+        if agent_status != "paused" and not node.retry_active:
             rb = admin_exec.git_rollback(rollback_sha)
             event_bus.emit(
                 "ROLLBACK_EXECUTED",
@@ -232,6 +234,8 @@ class RecoveryService:
                 summary=f"因{localize_status_label(agent_status)}已原子回滚工作区至 {rollback_sha[:10]}（{'成功' if rb.ok else '失败'}）。",
                 data={"commit_sha": rollback_sha, "ok": rb.ok},
             )
+        if node.retry_active and agent_status != "paused":
+            node.verification_evidence["recovery_preserved"] = "retry_failure"
 
         if agent_status == "paused":
             terminal: PipelineStatus = "paused"

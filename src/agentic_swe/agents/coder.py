@@ -32,7 +32,7 @@ Permissions & Hard Rules:
 class ContractAmendmentDraft(BaseModel):
     """Structured appeal embedded in CoderReport when locked tests/contracts need amendment."""
 
-    target_test_files: list[str] = Field(default_factory=list)
+    target_test_files: list[str] = Field(..., min_length=1)
     reason: str = Field(..., min_length=1)
     proposed_change: str = Field(..., min_length=1)
 

@@ -14,6 +14,7 @@ Orchestrates:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 from collections.abc import Callable
@@ -45,6 +46,7 @@ from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import (
     ApprovalDecision,
     ContractAmendmentRequest,
+    NodeFailureRecord,
     PipelineStatus,
     ProjectState,
     ReplanRecord,
@@ -507,16 +509,41 @@ class SerialPipeline:
                 raise ValueError("该节点使用保留的并行工作区；请在该工作区修复，并先处理主工作区未提交的改动。")
         ancestor = self._run_git(["merge-base", "--is-ancestor", state.last_good_commit_sha, "HEAD"])
         history = self._run_git(["log", "--format=%s", f"{state.last_good_commit_sha}..HEAD"])
-        if ancestor.returncode or history.returncode or any(
+        has_external_commits = any(
             not (line.startswith("[wip]") or line == "agentic-swe pipeline baseline")
             for line in history.stdout.splitlines() if line.strip()
+        )
+        if ancestor.returncode or history.returncode or (
+            has_external_commits and node.verification_evidence.get("retained_worktree")
         ):
             raise ValueError("当前 Git 分支已偏离原运行检查点，请先处理其他提交再继续。")
+        head = self._run_git(["rev-parse", "--verify", "HEAD"])
+        if head.returncode:
+            raise ValueError("无法确定当前 Git 版本，无法安全续跑。")
         for item in state.nodes.values():
             if item.status != "completed":
                 item.status = "pending"
         node.fix_rounds = 0
         node.next_role = "coder" if mode == "repair" else "tester"
+        node.external_repair_validation = mode == "verify"
+        node.retry_active = True
+        node.external_test_digests = {}
+        if mode == "verify":
+            retained = node.verification_evidence.get("retained_worktree") or {}
+            test_root = Path(retained["worktree_path"]).resolve() if retained else self.workspace_root
+            if retained and (self._explicit_run_dir is None or not test_root.is_relative_to(
+                (self._explicit_run_dir / "worktrees").resolve()
+            )):
+                raise ValueError("保留的并行工作区路径无效。")
+            for raw in node.test_files:
+                rel = raw.replace("\\", "/")
+                path = (test_root / rel).resolve()
+                if (rel.startswith("tests/") and path.is_relative_to(test_root)
+                        and not is_test_infrastructure(rel) and path.is_file()):
+                    node.external_test_digests[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+        node.retry_checkpoint_base_sha = (
+            None if node.verification_evidence.get("retained_worktree") else head.stdout.strip()
+        )
         state.execution_order.remove(node_id)
         state.execution_order.insert(0, node_id)
         state.status = "running"
@@ -1451,7 +1478,8 @@ class SerialPipeline:
             # ------------------------------------------------------------------
             approved_unlocked = state.approved_amendment_files(node.id)
             effective_locked_tests = [
-                p for p in node.locked_test_files if p not in approved_unlocked
+                p for p in sorted(set(node.locked_test_files) | set(node.external_test_digests))
+                if p not in approved_unlocked
             ]
 
             tester_context = self.context_packer.pack_for_node(
@@ -1508,11 +1536,13 @@ class SerialPipeline:
                 node=node,
                 context_packet=tester_context,
                 round_num=round_num,
-                coder_summary=node.last_coder_summary,
+                coder_summary=("" if node.external_repair_validation and round_num == 1
+                               else node.last_coder_summary),
                 coder_diff=coder_diff_for_tester,
                 locked_test_files=effective_locked_tests,
                 amendment_notes=amendment_notes_for_tester,
-                failure_feedback=node.last_failure.raw_excerpt if node.last_failure else "",
+                failure_feedback=(node.last_failure.raw_excerpt if node.last_failure
+                                  and not (node.external_repair_validation and round_num == 1) else ""),
                 steering_callback=self.steering_callback,
                 step_callback=self._make_step_emitter(
                     event_bus,
@@ -1537,6 +1567,11 @@ class SerialPipeline:
                 )
 
             if tester_res.status in ("budget_exceeded", "paused", "aborted", "llm_error"):
+                if node.external_repair_validation and tester_res.status != "paused":
+                    return self._stop_external_validation(
+                        state, node, state_path, events_path, event_bus, round_num,
+                        tester_res.error or f"Tester exited with {tester_res.status}.",
+                    ), None
                 return (
                     self._abort_or_escalate_node(
                         state=state,
@@ -1587,6 +1622,12 @@ class SerialPipeline:
                 )
 
             if tester_report is not None and tester_report.amendment_request is not None:
+                if node.external_repair_validation:
+                    draft = tester_report.amendment_request
+                    return self._stop_external_validation(
+                        state, node, state_path, events_path, event_bus, round_num,
+                        f"测试需要进一步修订：{draft.reason}\n{draft.proposed_change}",
+                    ), None
                 request = tester_report.amendment_request.to_request(node.id, requested_by="tester")
                 node.next_role = "tester"
                 pending = self._resolve_contract_amendment(
@@ -1637,6 +1678,11 @@ class SerialPipeline:
                 if request.node_id == node.id and request.status == "approved"
                 for p in request.target_test_files
             }
+            for rel, digest in node.external_test_digests.items():
+                path = (self.workspace_root / rel).resolve()
+                if (path.is_relative_to(self.workspace_root) and path.is_file()
+                        and hashlib.sha256(path.read_bytes()).hexdigest() == digest):
+                    gate.approved_test_files.add(rel)
             gate_report = gate.verify(scoped_test_files=scoped_tests)
             failed_checks = [c for c in gate_report.checks if not c.passed]
             if (len(failed_checks) == 1 and failed_checks[0].name == "linter"
@@ -1673,9 +1719,13 @@ class SerialPipeline:
                 )
 
             node.verification_evidence = gate_report.model_dump()
+            tester_claimed_pass = (
+                tester_res.status == "completed" and tester_report is not None
+                and tester_report.passed is True
+            )
             if tester_report is not None and tester_report.passed != gate_report.passed:
                 event_bus.emit("VERIFICATION_MISMATCH", node_id=node.id, role="tester",
-                               summary="测试报告与真实门禁结果不一致，以执行证据为准。",
+                               summary="测试报告与门禁结果不一致，请同时检查验收判断和执行证据。",
                                data={"reported_passed": tester_report.passed,
                                      "verified_passed": gate_report.passed,
                                      "evidence_id": gate_report.evidence_id})
@@ -1688,7 +1738,7 @@ class SerialPipeline:
                 role="tester",
                 summary=(
                     f"质量测试第 {round_num} 轮完成"
-                    f"（{'通过' if gate_report.passed and not tester_audit_violation else '未通过'}）："
+                    f"（{'通过' if gate_report.passed and tester_claimed_pass and not tester_audit_violation else '未通过'}）："
                     f"{node.last_tester_summary[:120]}"
                 ),
                 data={
@@ -1697,7 +1747,7 @@ class SerialPipeline:
                     "status": tester_res.status,
                     "reported_passed": tester_report.passed if tester_report else False,
                     "output_summary": node.last_tester_summary,
-                    "verified_passed": gate_report.passed and not tester_audit_violation,
+                    "verified_passed": gate_report.passed and tester_claimed_pass and not tester_audit_violation,
                     "failed_count": gate_report.failed_test_count,
                     "passed_count": gate_report.passed_test_count,
                     "failure_output": gate_report.combined_failure_output[:1000],
@@ -1709,12 +1759,6 @@ class SerialPipeline:
                 },
             )
 
-            tester_claimed_pass = (
-                tester_res.status == "completed"
-                and tester_report is not None
-                and tester_report.passed is True
-            )
-
             delivery_ok = True
             delivery_failure = ""
             if tester_claimed_pass and gate_report.passed and not tester_audit_violation:
@@ -1723,6 +1767,10 @@ class SerialPipeline:
                     node_base_sha=node_base_sha, event_bus=event_bus,
                 )
                 if review_stop is not None:
+                    if node.external_repair_validation:
+                        return self._stop_external_validation(
+                            state, node, state_path, events_path, event_bus, round_num, delivery_failure,
+                        ), None
                     return self._abort_or_escalate_node(
                         state=state, node=node, admin_exec=admin_exec, event_bus=event_bus,
                         state_path=state_path, events_path=events_path, rollback_sha=node_base_sha,
@@ -1737,7 +1785,7 @@ class SerialPipeline:
             if tester_claimed_pass and gate_report.passed and not tester_audit_violation and delivery_ok:
                 # Squash WIP commits into one atomic verified checkpoint on node_base_sha!
                 ckpt_res = admin_exec.git_squash_checkpoint(
-                    base_sha=node_base_sha,
+                    base_sha=node.retry_checkpoint_base_sha or node_base_sha,
                     message=f"checkpoint({node.id}): {node.title}",
                 )
                 if not ckpt_res.ok:
@@ -1764,6 +1812,10 @@ class SerialPipeline:
                     node_id=node.id,
                 )
                 node.status = "completed"
+                node.external_repair_validation = False
+                node.retry_active = False
+                node.retry_checkpoint_base_sha = None
+                node.external_test_digests = {}
                 node.commit_sha = ckpt_sha
                 node.verification_evidence["verified_commit_sha"] = ckpt_sha
                 node.last_failure = None
@@ -1790,9 +1842,12 @@ class SerialPipeline:
             failure_source: str = "tester"
             node.next_role = (
                 "tester" if (not delivery_ok and node.next_role == "tester")
-                or tester_audit_violation or (gate_report.passed and not tester_claimed_pass)
+                or tester_audit_violation
                 or (tester_report is not None and tester_report.failure_origin == "test")
-                or gate_report.failure_origin == "test" else "coder"
+                or gate_report.failure_origin == "test"
+                or (gate_report.passed and not tester_claimed_pass
+                    and (tester_report is None or tester_report.failure_origin == "unknown"))
+                else "coder"
             )
             if delivery_failure:
                 failure_chunks.append(delivery_failure)
@@ -1816,6 +1871,11 @@ class SerialPipeline:
             raw_failure = "\n\n".join(chunk for chunk in failure_chunks if chunk.strip())
             if not raw_failure:
                 raw_failure = "Verification failed without diagnostic output."
+
+            if node.external_repair_validation:
+                return self._stop_external_validation(
+                    state, node, state_path, events_path, event_bus, round_num, raw_failure,
+                ), None
 
             if gate_report.failure_origin == "environment" or environment_failure(raw_failure):
                 failure_source = "environment"
@@ -1851,6 +1911,27 @@ class SerialPipeline:
             )
             if terminal is not None or replan_fb is not None:
                 return terminal, replan_fb
+
+    def _stop_external_validation(
+        self, state: ProjectState, node: TaskNode, state_path: Path, events_path: Path,
+        event_bus: EventBus, round_num: int, reason: str,
+    ) -> PipelineResult:
+        """Return control to the user without reverting externally repaired work."""
+        failure = NodeFailureRecord(round_num=round_num, source="tester", category="unknown",
+                                    summary=reason[:180], raw_excerpt=reason[:4000])
+        node.last_failure = failure
+        node.failure_history.append(failure)
+        node.status = "blocked"
+        node.verification_evidence["recovery_preserved"] = "external_validation"
+        state.status = "escalated"
+        state.escalation_summary = "手动修复后的验证未通过，现场已保留；请继续修复或选择软重启。\n" + reason[:1200]
+        self._sync_cost_summary(state)
+        state.save(state_path)
+        event_bus.emit("PIPELINE_ESCALATED", node_id=node.id, role="tester",
+                       summary=state.escalation_summary, data={"workspace_preserved": True})
+        return PipelineResult(status=state.status, state=state, state_path=str(state_path),
+                              events_path=str(events_path), completed_nodes=state.completed_node_ids(),
+                              message=state.escalation_summary)
 
     def _resolve_contract_amendment(
         self, request: ContractAmendmentRequest, *, state: ProjectState, node: TaskNode,

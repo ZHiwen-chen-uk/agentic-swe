@@ -111,6 +111,10 @@ class TaskNode(BaseModel):
     last_coder_summary: str = ""
     last_tester_summary: str = ""
     next_role: Literal["coder", "tester"] = "coder"
+    external_repair_validation: bool = False
+    retry_active: bool = False
+    retry_checkpoint_base_sha: str | None = None
+    external_test_digests: dict[str, str] = Field(default_factory=dict)
     verification_evidence: dict[str, Any] = Field(default_factory=dict)
     last_failure: NodeFailureRecord | None = None
     failure_history: list[NodeFailureRecord] = Field(default_factory=list)
