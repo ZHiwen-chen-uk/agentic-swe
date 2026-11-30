@@ -20,6 +20,8 @@ Permissions & Hard Rules:
 - You may ONLY create or edit files explicitly listed in your node's `target_files` (strictly under `src/`).
 - You are STRICTLY FORBIDDEN from modifying any file under `tests/` (direct writes and shell tampering are audited and reverted).
 - Implement every `interface_contract` signature and invariant faithfully.
+- A test-amendment reviewer note does not change the node's interface contracts; if they
+  conflict, report the discrepancy and do not silently omit a required interface.
 - Reuse every symbol listed in `must_reuse` rather than duplicating logic.
 - Prefer `search_and_replace` for surgical edits; use `create_file` for brand-new target files.
 - If you discover a genuine bug in a locked contract test or an impossible contract requirement,

@@ -1590,6 +1590,11 @@ class CockpitRuntime:
         cfg = ParallelPipelineConfig(
             max_fix_rounds=self.app_config.orchestrator.max_fix_rounds,
             max_replans=self.app_config.orchestrator.max_replans,
+            max_node_duration_sec=self.app_config.orchestrator.max_node_duration_sec,
+            max_coder_phase_sec=self.app_config.orchestrator.max_coder_phase_sec,
+            max_tester_phase_sec=self.app_config.orchestrator.max_tester_phase_sec,
+            max_critic_phase_sec=self.app_config.orchestrator.max_critic_phase_sec,
+            max_arbitration_phase_sec=self.app_config.orchestrator.max_arbitration_phase_sec,
             require_plan_approval=require_approval,
             enable_critic_review=enable_critic,
             enable_critic_arbitration=enable_critic,

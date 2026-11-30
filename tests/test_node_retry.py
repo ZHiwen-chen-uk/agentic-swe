@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from agentic_swe.agents.base_agent import AgentRunResult
+from agentic_swe.agents.critic import CriticAgent, DeliveryReview
 from agentic_swe.config import AppConfig
 from agentic_swe.core.billing import BillingCalibrationStore, BillingService
 from agentic_swe.core.circuit_breaker import LoopCircuitBreaker
@@ -271,6 +273,47 @@ def test_soft_retry_stops_without_discarding_work_when_no_progress(tmp_path: Pat
     assert result and result.status == "escalated" and feedback is None
     assert "partial_fix = True" in path.read_text()
     assert all(e.event_type != "ROLLBACK_EXECUTED" for e in bus.events)
+
+
+@pytest.mark.parametrize("change_after_pause", [False, True])
+def test_soft_restart_resumes_critic_only_for_unchanged_verified_inputs(
+    tmp_path: Path,
+    monkeypatch,
+    change_after_pause: bool,
+) -> None:
+    root, _, state_path, pipe, adapter = _real_retry_setup(
+        tmp_path,
+        coder_responses=[LLMResponse(content='{"summary":"done"}')],
+        tester_responses=[
+            LLMResponse(content='{"passed":true,"summary":"verified"}'),
+            LLMResponse(content='{"passed":true,"summary":"verified again"}'),
+        ],
+    )
+    pipe.config.review_delivery = True
+    calls = []
+
+    def review(self, **kwargs):
+        calls.append("review")
+        if len(calls) == 1:
+            return AgentRunResult(status="paused", role="critic", error="paused")
+        return AgentRunResult(
+            status="completed",
+            role="critic",
+            parsed=DeliveryReview(approved=True, summary="approved"),
+        )
+
+    monkeypatch.setattr(CriticAgent, "review_delivery", review)
+    paused = pipe.resume(state_path, retry_node_id="two", retry_mode="repair")
+    assert paused.status == "paused"
+    assert paused.state.nodes["two"].resume_stage == "critic"
+    if change_after_pause:
+        path = root / "src/calc.py"
+        path.write_text(path.read_text() + "\nmanual_change = True\n")
+    result = pipe.resume(state_path, retry_node_id="two", retry_mode="repair")
+    assert result.status == "completed", result.message
+    assert calls == ["review", "review"]
+    assert len(adapter.seen_requests["m-coder"]) == 1
+    assert len(adapter.seen_requests["m-tester"]) == (2 if change_after_pause else 1)
 
 
 def test_dashboard_retry_api_reuses_selected_run_and_executes_remaining_nodes(

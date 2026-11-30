@@ -4,12 +4,29 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+_STATE_IO_LOCK = threading.RLock()
+_REPLACE_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.5, 0.5)
+
+
+def _replace_state_atomically(source: str, target: Path) -> None:
+    """Retry brief Windows sharing/access conflicts without weakening atomic writes."""
+    for attempt in range(len(_REPLACE_RETRY_DELAYS) + 1):
+        try:
+            os.replace(source, target)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == len(_REPLACE_RETRY_DELAYS):
+                raise
+            time.sleep(_REPLACE_RETRY_DELAYS[attempt])
 
 NodeStatus = Literal["pending", "in_progress", "completed", "failed", "blocked", "skipped"]
 
@@ -72,6 +89,9 @@ class ContractAmendmentRequest(BaseModel):
     decision_note: str = ""
     decided_by: str | None = None
     applied: bool = False
+    approved_initial_digests: dict[str, str] = Field(default_factory=dict)
+    applied_file_digests: dict[str, str] = Field(default_factory=dict)
+    restored_from_empty_turn: bool = False
     created_at: str = Field(default_factory=_utc_now)
 
 
@@ -98,6 +118,7 @@ class TaskNode(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
     target_files: list[str] = Field(default_factory=list)
     test_files: list[str] = Field(default_factory=list)
+    supplemental_test_files: list[str] = Field(default_factory=list)
     must_reuse: list[str] = Field(default_factory=list)
     context_refs: ContextRefs = Field(default_factory=ContextRefs)
     interface_contracts: list[InterfaceContract] = Field(default_factory=list)
@@ -111,6 +132,7 @@ class TaskNode(BaseModel):
     last_coder_summary: str = ""
     last_tester_summary: str = ""
     next_role: Literal["coder", "tester"] = "coder"
+    resume_stage: Literal["coder", "tester", "critic"] = "coder"
     external_repair_validation: bool = False
     retry_active: bool = False
     retry_checkpoint_base_sha: str | None = None
@@ -276,26 +298,37 @@ class ProjectState(BaseModel):
 
     def save(self, path: str | Path) -> Path:
         """Atomically persist ProjectState to state.json."""
-        self.touch()
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        payload = self.model_dump_json(indent=2)
-        fd, tmp_name = tempfile.mkstemp(prefix=".state_", suffix=".tmp", dir=str(target.parent))
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(payload.encode("utf-8"))
-            os.replace(tmp_name, target)
-        except Exception:
+        with _STATE_IO_LOCK:
+            self.touch()
+            target = Path(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            payload = self.model_dump_json(indent=2)
+            fd, tmp_name = tempfile.mkstemp(prefix=".state_", suffix=".tmp", dir=str(target.parent))
             try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(payload.encode("utf-8"))
+                _replace_state_atomically(tmp_name, target)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
         return target
 
     @classmethod
     def load(cls, path: str | Path) -> ProjectState:
         """Restore ProjectState from a persisted state.json file."""
         target = Path(path)
-        raw = target.read_text(encoding="utf-8")
+        with _STATE_IO_LOCK:
+            for attempt in range(len(_REPLACE_RETRY_DELAYS) + 1):
+                try:
+                    raw = target.read_text(encoding="utf-8")
+                    break
+                except OSError as exc:
+                    # Another process (e.g. the dashboard) may be replacing the file right now.
+                    if (getattr(exc, "winerror", None) not in {5, 32, 33}
+                            or attempt == len(_REPLACE_RETRY_DELAYS)):
+                        raise
+                    time.sleep(_REPLACE_RETRY_DELAYS[attempt])
         return cls.model_validate_json(raw)

@@ -1022,9 +1022,9 @@ class ParallelDAGPipeline(SerialPipeline):
                 if outcome is not None:
                     failure_origin = worker_node.last_failure.source if worker_node.last_failure else "unknown"
                     preserved = worker_node.verification_evidence.get("recovery_preserved")
-                    if preserved in {"timeout", "retry_failure", "external_validation"}:
+                    if preserved in {"timeout", "retry_failure", "external_validation", "static_checks"}:
                         failure_origin = preserved
-                    if outcome.status == "escalated" and failure_origin in {"environment", "test_authoring", "timeout", "retry_failure", "external_validation"}:
+                    if outcome.status == "escalated" and failure_origin in {"environment", "test_authoring", "timeout", "retry_failure", "external_validation", "static_checks"}:
                         preserve_worktrees = True
                         return self._handle_wave_failure(
                             state=state, failed_node_id=nid, reason=outcome.message,
@@ -1189,7 +1189,7 @@ class ParallelDAGPipeline(SerialPipeline):
         events_path: Path,
         failure_origin: str = "unknown",
     ) -> tuple[PipelineResult | None, str | None]:
-        if failure_origin in {"environment", "test_authoring", "timeout", "retry_failure", "external_validation"} or environment_failure(reason):
+        if failure_origin in {"environment", "test_authoring", "timeout", "retry_failure", "external_validation", "static_checks"} or environment_failure(reason):
             state.nodes[failed_node_id].status = "blocked"
             state.status = "escalated"
             state.escalation_summary = f"并行节点「{failed_node_id}」停止，已保留工作现场；未触发重规划。\n{reason[:1200]}"

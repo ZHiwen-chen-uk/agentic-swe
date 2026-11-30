@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -64,8 +65,9 @@ from agentic_swe.orchestrator.recovery_service import RecoveryService
 from agentic_swe.orchestrator.run_context import ExecutorBackend, RunContext, build_role_executor
 from agentic_swe.orchestrator.verification import (
     environment_failure,
+    locked_test_preservation_issues,
     manifest_digest,
-    repair_long_test_assertions,
+    repair_test_formatting,
     workspace_manifest,
 )
 from agentic_swe.tools.executor import LocalExecutor
@@ -86,7 +88,11 @@ class PipelineConfig(BaseModel):
     max_consecutive_same_error: int = Field(default=3, ge=2)
     oscillation_window: int = Field(default=6, ge=3)
     max_no_progress_rounds: int = Field(default=2, ge=2)
-    max_node_duration_sec: float = Field(default=600.0, gt=0.0)
+    max_node_duration_sec: float = Field(default=1800.0, gt=0.0)
+    max_coder_phase_sec: float = Field(default=600.0, gt=0.0)
+    max_tester_phase_sec: float = Field(default=600.0, gt=0.0)
+    max_critic_phase_sec: float = Field(default=600.0, gt=0.0)
+    max_arbitration_phase_sec: float = Field(default=600.0, gt=0.0)
     architect_max_steps: int = Field(default=15, ge=1)
     coder_max_steps: int = Field(default=20, ge=1)
     tester_max_steps: int = Field(default=15, ge=1)
@@ -122,6 +128,10 @@ class PipelineConfig(BaseModel):
             oscillation_window=settings.oscillation_window,
             max_no_progress_rounds=settings.max_no_progress_rounds,
             max_node_duration_sec=settings.max_node_duration_sec,
+            max_coder_phase_sec=settings.max_coder_phase_sec,
+            max_tester_phase_sec=settings.max_tester_phase_sec,
+            max_critic_phase_sec=settings.max_critic_phase_sec,
+            max_arbitration_phase_sec=settings.max_arbitration_phase_sec,
             require_plan_approval=settings.require_plan_approval,
             coder_context_budget_chars=settings.coder_context_budget_chars,
             tester_context_budget_chars=settings.tester_context_budget_chars,
@@ -520,11 +530,18 @@ class SerialPipeline:
         head = self._run_git(["rev-parse", "--verify", "HEAD"])
         if head.returncode:
             raise ValueError("无法确定当前 Git 版本，无法安全续跑。")
+        if mode == "repair":
+            self._restore_empty_legacy_approvals(state, node)
         for item in state.nodes.values():
             if item.status != "completed":
                 item.status = "pending"
         node.fix_rounds = 0
-        node.next_role = "coder" if mode == "repair" else "tester"
+        # Preserve the recorded handoff; an unused approval always goes to Tester.
+        if mode == "verify" or state.approved_amendment_files(node_id):
+            node.next_role = "tester"
+            node.resume_stage = "tester"
+        elif node.resume_stage != "critic":
+            node.resume_stage = node.next_role
         node.external_repair_validation = mode == "verify"
         node.retry_active = True
         node.external_test_digests = {}
@@ -550,6 +567,53 @@ class SerialPipeline:
         state.current_node_id = node_id
         state.escalation_summary = ""
         state.plan_approved = True
+
+    def _restore_empty_legacy_approvals(self, state: ProjectState, node: TaskNode) -> None:
+        """Recover old consumed grants only when logs prove the granted turn used no tools."""
+        if self._explicit_run_dir is None or node.verification_evidence.get("retained_worktree"):
+            return
+        try:
+            events = EventBus.read_events(self._explicit_run_dir / "events.jsonl")
+        except (OSError, ValueError):
+            return
+        for req in state.amendment_requests:
+            if (req.node_id != node.id or req.status != "approved" or not req.applied
+                    or req.applied_file_digests or req.restored_from_empty_turn
+                    or not req.target_test_files):
+                continue
+            files = [p.replace("\\", "/") for p in req.target_test_files]
+            if any(p not in node.test_files or not p.startswith("tests/")
+                   or is_test_infrastructure(p)
+                   or not (self.workspace_root / p).resolve().is_relative_to(self.workspace_root)
+                   for p in files):
+                continue
+            resolved = next((i for i, e in enumerate(events)
+                             if e.event_type == "CONTRACT_AMENDMENT_RESOLVED"
+                             and e.data.get("request_id") == req.request_id
+                             and e.data.get("status") == "approved"), None)
+            if resolved is None:
+                continue
+            started = next((i for i in range(resolved + 1, len(events))
+                            if events[i].event_type == "TESTER_STARTED" and events[i].node_id == node.id), None)
+            if started is None:
+                continue
+            ended = next((i for i in range(started + 1, len(events))
+                          if events[i].node_id == node.id and events[i].event_type in
+                          {"TESTER_FINISHED", "TESTER_STARTED", "NODE_FAILED"}), None)
+            if ended is None or events[ended].event_type != "TESTER_FINISHED":
+                continue
+            steps = [e for e in events[started + 1:ended]
+                     if e.event_type == "AGENT_STEP" and e.node_id == node.id and e.role == "tester"]
+            if (not steps or any(e.data.get("tools_called") != [] for e in steps)
+                    or events[ended].data.get("tool_traces") != []):
+                continue
+            baseline = state.last_good_commit_sha or ""
+            if any(self._run_git(["cat-file", "-e", f"{baseline}:{p}"]).returncode != 0
+                   or self._run_git(["diff", "--quiet", baseline, "--", p]).returncode != 0
+                   for p in files):
+                continue
+            req.applied = False
+            req.restored_from_empty_turn = True
 
     def _preflight_environment(self, state: ProjectState, run_dir: Path) -> PipelineResult | None:
         """Validate the runner before the first planning/model call, preserving the workspace."""
@@ -837,6 +901,7 @@ class SerialPipeline:
                 "cli_mode": False,
             },
         )
+
         coder = CoderAgent(
             router=self.router,
             executor=coder_executor,
@@ -1090,6 +1155,12 @@ class SerialPipeline:
             },
         )
 
+        for req in state.amendment_requests:
+            if req.node_id == node.id and req.restored_from_empty_turn and not req.applied:
+                event_bus.emit("AMENDMENT_RESTORED", node_id=node.id, role="tester",
+                               summary="已根据历史记录恢复未实际执行的测试修订批准。",
+                               data={"request_id": req.request_id, "target_test_files": req.target_test_files})
+
         breaker = LoopCircuitBreaker(
             CircuitBreakerConfig(
                 max_fix_rounds=self.config.max_fix_rounds,
@@ -1099,6 +1170,10 @@ class SerialPipeline:
                 max_node_duration_sec=self.config.max_node_duration_sec,
             )
         )
+        if (node.retry_active and not node.external_repair_validation
+                and node.last_failure is not None and node.last_failure.fingerprint_id):
+            # A soft restart that hits the very same failure again should stop early.
+            breaker.carry_over_failure(node.last_failure.fingerprint_id, node.last_failure.category)
         gate = IntegrationGate(
             self.workspace_root,
             config=self.config.gate,
@@ -1117,7 +1192,8 @@ class SerialPipeline:
                     f"- Approved amendment `{req.request_id}` for {req.target_test_files}: "
                     f"{req.proposed_change} (note: {req.decision_note})\n"
                 )
-                amendment_notes_for_tester += note_line
+                if not req.applied:
+                    amendment_notes_for_tester += note_line
                 amendment_notes_for_coder += note_line
             elif req.node_id == node.id and req.status == "rejected":
                 amendment_notes_for_coder += (
@@ -1125,11 +1201,30 @@ class SerialPipeline:
                 )
 
         round_num = node.fix_rounds
+        amendment_attempts = 0
+        deferred_arbitration_sec: float | None = None
+        if node.resume_stage == "critic" and not node.external_repair_validation:
+            terminal, feedback, done = self._resume_delivery_review(
+                state=state, node=node, breaker=breaker, admin_exec=admin_exec,
+                event_bus=event_bus, state_path=state_path, events_path=events_path,
+                node_base_sha=node_base_sha,
+            )
+            if terminal is not None or feedback is not None or done:
+                return terminal, feedback
         while True:
             round_num += 1
             node.fix_rounds = round_num
 
             if node.next_role != "tester":
+                node.next_role = "coder"
+                node.resume_stage = "coder"
+                state.save(state_path)
+                timing_stop = self._check_node_timing(
+                    state, node, state_path, events_path, event_bus, breaker,
+                    phase="coder", elapsed_sec=0.0, phase_limit=self.config.max_coder_phase_sec,
+                )
+                if timing_stop is not None:
+                    return timing_stop, None
                 # ------------------------------------------------------------------
                 # 1. CODER TURN (write-locked to src/ + node.target_files)
                 # ------------------------------------------------------------------
@@ -1196,6 +1291,7 @@ class SerialPipeline:
                     if self.cli_worker_manager is not None
                     else "api_first"
                 )
+                coder_started = time.monotonic()
 
                 # 5-Layer Zero-Stall Dispatch respecting user-selected routing priority:
                 # - cli_first: VIP CLIs -> backup VIP CLIs -> API CoderAgent
@@ -1356,6 +1452,18 @@ class SerialPipeline:
                         None,
                     )
 
+                if cli_outcome is not None or (coder_res is not None and coder_res.status == "completed"):
+                    node.next_role = "tester"
+                    node.resume_stage = "tester"
+                    state.save(state_path)
+                timing_stop = self._check_node_timing(
+                    state, node, state_path, events_path, event_bus, breaker,
+                    phase="coder", elapsed_sec=time.monotonic() - coder_started,
+                    phase_limit=self.config.max_coder_phase_sec,
+                )
+                if timing_stop is not None:
+                    return timing_stop, None
+
                 coder_report = (
                     coder_res.parsed
                     if (coder_res is not None and isinstance(coder_res.parsed, CoderReport))
@@ -1439,12 +1547,24 @@ class SerialPipeline:
                 # Both coding and testing workers use the same reviewed amendment protocol.
                 if coder_report is not None and coder_report.amendment_request is not None:
                     amend_req = coder_report.amendment_request.to_request(node.id)
+                    arbitration_started = time.monotonic()
                     pending = self._resolve_contract_amendment(
                         amend_req, state=state, node=node, event_bus=event_bus,
                         state_path=state_path, events_path=events_path,
                     )
                     if pending is not None:
                         return pending, None
+                    arbitration_elapsed = time.monotonic() - arbitration_started
+                    if amend_req.status == "approved" and arbitration_elapsed > self.config.max_arbitration_phase_sec:
+                        deferred_arbitration_sec = arbitration_elapsed
+                    elif amend_req.status != "approved":
+                        timing_stop = self._check_node_timing(
+                            state, node, state_path, events_path, event_bus, breaker,
+                            phase="arbitration", elapsed_sec=arbitration_elapsed,
+                            phase_limit=self.config.max_arbitration_phase_sec,
+                        )
+                        if timing_stop is not None:
+                            return timing_stop, None
                     note = f"- {amend_req.status}: {amend_req.proposed_change} ({amend_req.decision_note})\n"
                     amendment_notes_for_tester += note
                     amendment_notes_for_coder += note
@@ -1477,10 +1597,44 @@ class SerialPipeline:
             # 2. TESTER TURN (write-locked to tests/ + locked contract denylist)
             # ------------------------------------------------------------------
             approved_unlocked = state.approved_amendment_files(node.id)
+            if (not node.external_repair_validation and not approved_unlocked
+                    and node.last_failure and node.last_failure.source == "test_authoring"):
+                supplemental = self._assign_supplemental_test_file(node)
+                if supplemental:
+                    event_bus.emit(
+                        "SUPPLEMENTAL_TEST_ASSIGNED", node_id=node.id, role="tester",
+                        summary=f"已分配补充测试文件：{supplemental}；原有锁定测试保持不变。",
+                        data={"path": supplemental},
+                    )
+            approved_before = {
+                req.request_id: self._amendment_file_digests(req.target_test_files)
+                for req in state.amendment_requests
+                if req.node_id == node.id and req.status == "approved" and not req.applied
+            }
+            for req in state.amendment_requests:
+                if req.request_id in approved_before and not req.approved_initial_digests:
+                    req.approved_initial_digests = dict(approved_before[req.request_id])
+            node.next_role = "tester"
+            node.resume_stage = "tester"
+            state.save(state_path)
+            if not approved_unlocked:
+                timing_stop = self._check_node_timing(
+                    state, node, state_path, events_path, event_bus, breaker,
+                    phase="tester", elapsed_sec=0.0, phase_limit=self.config.max_tester_phase_sec,
+                )
+                if timing_stop is not None:
+                    return timing_stop, None
             effective_locked_tests = [
                 p for p in sorted(set(node.locked_test_files) | set(node.external_test_digests))
                 if p not in approved_unlocked
             ]
+            # Locked node tests are append-only: the Tester may add tests and fix layout, but
+            # every locked test body must survive (checked deterministically after the turn).
+            # Externally validated tests stay fully read-only.
+            hard_locked_tests = [p for p in effective_locked_tests if p in node.external_test_digests]
+            locked_snapshots = self._locked_test_snapshots(
+                [p for p in effective_locked_tests if p not in node.external_test_digests]
+            )
 
             tester_context = self.context_packer.pack_for_node(
                 role="tester",
@@ -1504,8 +1658,10 @@ class SerialPipeline:
             tester_executor = self._make_role_executor(
                 policy=ExecutorPolicy.for_role(
                     "tester",
-                    target_files=list(dict.fromkeys([*node.test_files, *approved_unlocked])),
-                    write_denylist=effective_locked_tests,
+                    target_files=list(dict.fromkeys(
+                        [*node.test_files, *approved_unlocked, *locked_snapshots]
+                    )),
+                    write_denylist=hard_locked_tests,
                     shell_timeout_sec=self.config.shell_timeout_sec,
                     shell_allowlist_mode=self.config.shell_allowlist_mode,
                 ),
@@ -1532,6 +1688,7 @@ class SerialPipeline:
                 global_rules_prompt=self.config.global_rules_prompt,
                 model_override=tester_model_override,
             )
+            tester_started = time.monotonic()
             tester_res = tester.verify(
                 node=node,
                 context_packet=tester_context,
@@ -1564,6 +1721,17 @@ class SerialPipeline:
                     role="tester",
                     summary=tester_audit.error or "质量测试尝试修改越权或已锁定文件，已自动拦截还原。",
                     data=tester_audit.metadata,
+                )
+            # Like inline shell auditing, weakening is reverted before the gate runs, so the
+            # gate judges the locked tests; the violation is reported but does not reroute repair.
+            locked_issues = self._enforce_locked_test_preservation(locked_snapshots)
+            if locked_issues:
+                event_bus.emit(
+                    "AUDIT_VIOLATION",
+                    node_id=node.id,
+                    role="tester",
+                    summary="质量测试改动了已锁定测试的既有内容，相关文件已还原；锁定文件只允许追加新测试或调整格式。",
+                    data={"locked_test_violations": locked_issues},
                 )
 
             if tester_res.status in ("budget_exceeded", "paused", "aborted", "llm_error"):
@@ -1598,9 +1766,24 @@ class SerialPipeline:
             # Record locked vs debug test tiers so future rounds enforce contract locking
             self._update_node_test_tiers(node, tester_report)
 
+            unapplied_requests = []
             for req in state.amendment_requests:
-                if req.node_id == node.id and req.status == "approved" and not req.applied:
-                    req.applied = True  # An approval grants one editing turn, not a permanent unlock.
+                before = approved_before.get(req.request_id)
+                if before is None:
+                    continue
+                after = self._amendment_file_digests(req.target_test_files)
+                initial = req.approved_initial_digests
+                changed = {p: after[p] for p in initial
+                           if initial[p] != "unreadable" and initial[p] != after.get(p)
+                           and after.get(p) != "unreadable"}
+                if changed and len(changed) == len(initial) and not tester_audit_violation:
+                    req.applied = True
+                    req.applied_file_digests = changed
+                else:
+                    unapplied_requests.append(req)
+                    event_bus.emit("AMENDMENT_NOT_APPLIED", node_id=node.id, role="tester",
+                                   summary="已批准的测试文件尚未全部完成实际修改，批准保留，不能仅凭报告验收。",
+                                   data={"request_id": req.request_id, "target_test_files": req.target_test_files})
 
             # Commit Tester's permitted tests/ edits as WIP so next Coder round cannot tamper with them
             tester_wip = tester_executor.git_snapshot(f"[wip] {node.id} r{round_num} tester")
@@ -1621,6 +1804,23 @@ class SerialPipeline:
                     None,
                 )
 
+            timing_stop = self._check_node_timing(
+                state, node, state_path, events_path, event_bus, breaker,
+                phase="tester", elapsed_sec=time.monotonic() - tester_started,
+                phase_limit=self.config.max_tester_phase_sec,
+            )
+            if timing_stop is not None:
+                return timing_stop, None
+            if deferred_arbitration_sec is not None:
+                timing_stop = self._check_node_timing(
+                    state, node, state_path, events_path, event_bus, breaker,
+                    phase="arbitration", elapsed_sec=deferred_arbitration_sec,
+                    phase_limit=self.config.max_arbitration_phase_sec,
+                )
+                if timing_stop is not None:
+                    return timing_stop, None
+                deferred_arbitration_sec = None
+
             if tester_report is not None and tester_report.amendment_request is not None:
                 if node.external_repair_validation:
                     draft = tester_report.amendment_request
@@ -1628,17 +1828,45 @@ class SerialPipeline:
                         state, node, state_path, events_path, event_bus, round_num,
                         f"测试需要进一步修订：{draft.reason}\n{draft.proposed_change}",
                     ), None
+                amendment_attempts += 1
+                if amendment_attempts > self.config.max_fix_rounds:
+                    return self._stop_node_preserving_work(
+                        state, node, state_path, events_path, event_bus,
+                        reason="测试修订申请次数已达上限，已保留现场供检查。", category="test_authoring",
+                    ), None
                 request = tester_report.amendment_request.to_request(node.id, requested_by="tester")
                 node.next_role = "tester"
+                arbitration_started = time.monotonic()
                 pending = self._resolve_contract_amendment(
                     request, state=state, node=node, event_bus=event_bus,
                     state_path=state_path, events_path=events_path,
                 )
                 if pending is not None:
                     return pending, None
+                arbitration_elapsed = time.monotonic() - arbitration_started
                 amendment_notes_for_tester += (
                     f"- {request.status}: {request.proposed_change} ({request.decision_note})\n"
                 )
+                if request.status == "approved":
+                    # Approval is progress, not a failed repair. Its one unlocked
+                    # Tester turn is honored even if arbitration consumed the budget.
+                    if arbitration_elapsed > self.config.max_arbitration_phase_sec:
+                        deferred_arbitration_sec = arbitration_elapsed
+                    event_bus.emit("AMENDMENT_READY", node_id=node.id, role="tester",
+                                   summary="测试修订已获批，将直接交由 Tester 执行。",
+                                   data={"request_id": request.request_id,
+                                         "arbitration_elapsed_sec": round(arbitration_elapsed, 3),
+                                         "arbitration_limit_exceeded": arbitration_elapsed > self.config.max_arbitration_phase_sec,
+                                         "node_limit_exceeded": breaker.elapsed_sec > self.config.max_node_duration_sec})
+                    state.save(state_path)
+                    continue
+                timing_stop = self._check_node_timing(
+                    state, node, state_path, events_path, event_bus, breaker,
+                    phase="arbitration", elapsed_sec=arbitration_elapsed,
+                    phase_limit=self.config.max_arbitration_phase_sec,
+                )
+                if timing_stop is not None:
+                    return timing_stop, None
                 # Count amendment iterations too, so an agent cannot loop forever on appeals.
                 terminal, feedback = self._handle_round_failure(
                     state=state, node=node, breaker=breaker, admin_exec=admin_exec,
@@ -1684,19 +1912,32 @@ class SerialPipeline:
                         and hashlib.sha256(path.read_bytes()).hexdigest() == digest):
                     gate.approved_test_files.add(rel)
             gate_report = gate.verify(scoped_test_files=scoped_tests)
-            failed_checks = [c for c in gate_report.checks if not c.passed]
-            if (len(failed_checks) == 1 and failed_checks[0].name == "linter"
-                    and self.config.gate.linter_command is None
-                    and failed_checks[0].command and " -m ruff check " in failed_checks[0].command):
-                repaired = repair_long_test_assertions(
-                    self.workspace_root, failed_checks[0].output,
-                    {p.replace("\\", "/") for p in node.test_files},
+            # Layout-only lint findings in node tests are fixed deterministically (no LLM
+            # round): whitespace/import order first, then simple long assertions. This runs even
+            # when other checks fail too, so the next repair round sees only real problems.
+            for _ in range(2):
+                linter = next((c for c in gate_report.checks
+                               if c.name == "linter" and not c.passed), None)
+                if not (linter is not None and self.config.gate.linter_command is None
+                        and linter.command and " -m ruff check " in linter.command):
+                    break
+                repaired = repair_test_formatting(
+                    self.workspace_root, gate._resolve_target_python(), linter.output,
+                    {p.replace("\\", "/") for p in [*node.test_files, *node.locked_test_files]
+                     if p not in node.external_test_digests},
                 )
-                if repaired:
-                    event_bus.emit("TEST_FORMAT_REPAIRED", node_id=node.id,
-                                   summary="已安全调整测试断言换行，正在重新执行全部门禁。",
-                                   data={"files": repaired, "original_evidence_id": gate_report.evidence_id})
-                    gate_report = gate.verify(scoped_test_files=scoped_tests)
+                if not repaired:
+                    break
+                event_bus.emit("TEST_FORMAT_REPAIRED", node_id=node.id,
+                               summary="已自动修正测试文件的格式问题（不改变测试语义），正在重新执行全部门禁。",
+                               data={"files": repaired, "original_evidence_id": gate_report.evidence_id})
+                gate_report = gate.verify(scoped_test_files=scoped_tests)
+            timing_stop = self._check_node_timing(
+                state, node, state_path, events_path, event_bus, breaker,
+                phase="gate", elapsed_sec=0.0, phase_limit=float("inf"),
+            )
+            if timing_stop is not None:
+                return timing_stop, None
             if gate_report.passed:
                 event_bus.emit(
                     "INTEGRATION_GATE_PASSED",
@@ -1719,9 +1960,14 @@ class SerialPipeline:
                 )
 
             node.verification_evidence = gate_report.model_dump()
+            no_edit_feedback = (
+                "已批准的测试修订尚未完成全部目标文件；请使用工具完成修订并执行测试："
+                + ", ".join(p for req in unapplied_requests for p in req.target_test_files)
+                if unapplied_requests else ""
+            )
             tester_claimed_pass = (
                 tester_res.status == "completed" and tester_report is not None
-                and tester_report.passed is True
+                and tester_report.passed is True and not unapplied_requests
             )
             if tester_report is not None and tester_report.passed != gate_report.passed:
                 event_bus.emit("VERIFICATION_MISMATCH", node_id=node.id, role="tester",
@@ -1731,6 +1977,8 @@ class SerialPipeline:
                                      "evidence_id": gate_report.evidence_id})
             if not gate_report.passed:
                 node.last_tester_summary = "验证未通过：" + gate_report.combined_failure_output[:600]
+            elif no_edit_feedback:
+                node.last_tester_summary = no_edit_feedback
 
             event_bus.emit(
                 "TESTER_FINISHED",
@@ -1750,7 +1998,7 @@ class SerialPipeline:
                     "verified_passed": gate_report.passed and tester_claimed_pass and not tester_audit_violation,
                     "failed_count": gate_report.failed_test_count,
                     "passed_count": gate_report.passed_test_count,
-                    "failure_output": gate_report.combined_failure_output[:1000],
+                    "failure_output": (gate_report.combined_failure_output or no_edit_feedback)[:1000],
                     "verification": gate_report.model_dump(),
                     "reasoning_preview": tester_reasoning_preview,
                     "tool_traces": [t.model_dump() for t in tester_res.tool_traces[-10:]],
@@ -1762,6 +2010,10 @@ class SerialPipeline:
             delivery_ok = True
             delivery_failure = ""
             if tester_claimed_pass and gate_report.passed and not tester_audit_violation:
+                node.resume_stage = "critic"
+                node.verification_evidence["tester_passed_for_review"] = True
+                state.save(state_path)
+                critic_started = time.monotonic()
                 delivery_ok, delivery_failure, repair_role, review_stop = self._review_delivery(
                     node=node, gate_report=gate_report, admin_exec=admin_exec,
                     node_base_sha=node_base_sha, event_bus=event_bus,
@@ -1776,12 +2028,21 @@ class SerialPipeline:
                         state_path=state_path, events_path=events_path, rollback_sha=node_base_sha,
                         role="critic", agent_status=review_stop, reason=delivery_failure,
                     ), None
+                timing_stop = self._check_node_timing(
+                    state, node, state_path, events_path, event_bus, breaker,
+                    phase="critic", elapsed_sec=time.monotonic() - critic_started,
+                    phase_limit=self.config.max_critic_phase_sec,
+                )
+                if timing_stop is not None:
+                    return timing_stop, None
                 if not delivery_ok:
                     node.next_role = repair_role
+                    node.resume_stage = repair_role
             if gate_report.passed and manifest_digest(workspace_manifest(self.workspace_root)) != gate_report.output_digest:
                 delivery_ok = False
                 delivery_failure = "Verification inputs changed after execution; verification must run again."
                 node.next_role = "tester"
+                node.resume_stage = "tester"
             if tester_claimed_pass and gate_report.passed and not tester_audit_violation and delivery_ok:
                 # Squash WIP commits into one atomic verified checkpoint on node_base_sha!
                 ckpt_res = admin_exec.git_squash_checkpoint(
@@ -1812,6 +2073,7 @@ class SerialPipeline:
                     node_id=node.id,
                 )
                 node.status = "completed"
+                node.resume_stage = "coder"
                 node.external_repair_validation = False
                 node.retry_active = False
                 node.retry_checkpoint_base_sha = None
@@ -1842,15 +2104,23 @@ class SerialPipeline:
             failure_source: str = "tester"
             node.next_role = (
                 "tester" if (not delivery_ok and node.next_role == "tester")
-                or tester_audit_violation
+                or tester_audit_violation or bool(unapplied_requests)
                 or (tester_report is not None and tester_report.failure_origin == "test")
                 or gate_report.failure_origin == "test"
                 or (gate_report.passed and not tester_claimed_pass
                     and (tester_report is None or tester_report.failure_origin == "unknown"))
                 else "coder"
             )
+            node.resume_stage = node.next_role
             if delivery_failure:
                 failure_chunks.append(delivery_failure)
+            if no_edit_feedback:
+                failure_chunks.append(no_edit_feedback)
+            if locked_issues:
+                failure_chunks.append(
+                    "[LOCKED TEST VIOLATION] Locked tests are append-only; restored:\n"
+                    + "\n".join(f"- {issue}" for issue in locked_issues)
+                )
             if tester_audit_violation:
                 failure_source = "security_audit"
                 failure_chunks.append(
@@ -1908,9 +2178,234 @@ class SerialPipeline:
                 diff_hash=src_diff_hash,
                 failed_count=failed_cnt,
                 log_path=gate_log_path,
+                preserve_work=(
+                    not tester_audit_violation and not locked_issues and not delivery_failure
+                    and self._only_static_checks_failed(gate_report)
+                ),
             )
             if terminal is not None or replan_fb is not None:
                 return terminal, replan_fb
+
+    @staticmethod
+    def _only_static_checks_failed(gate_report: IntegrationGateReport) -> bool:
+        """All tests ran green; only lint/type checks remain, so the code is worth keeping."""
+        failed = {c.name for c in gate_report.checks if not c.passed}
+        ran_tests = any(c.name == "regression_tests" and c.passed for c in gate_report.checks)
+        return (
+            not gate_report.passed
+            and bool(failed) and failed <= {"linter", "typecheck"}
+            and ran_tests
+            and bool(gate_report.passed_test_count)
+            and not gate_report.failed_test_count
+        )
+
+    def _locked_test_snapshots(self, paths: list[str]) -> dict[str, bytes]:
+        """Capture locked node tests before a Tester turn (the reference for append-only)."""
+        snapshots: dict[str, bytes] = {}
+        for raw in paths:
+            rel = raw.replace("\\", "/")
+            path = (self.workspace_root / rel).resolve()
+            if (not rel.startswith("tests/") or is_test_infrastructure(rel)
+                    or not path.is_relative_to(self.workspace_root) or not path.is_file()):
+                continue
+            try:
+                snapshots[rel] = path.read_bytes()
+            except OSError:
+                continue
+        return snapshots
+
+    def _enforce_locked_test_preservation(self, snapshots: dict[str, bytes]) -> list[str]:
+        """Restore any locked test whose existing tests were weakened; return the reasons."""
+        issues: list[str] = []
+        for rel, before in snapshots.items():
+            path = self.workspace_root / rel
+            try:
+                after = path.read_bytes() if path.is_file() else b""
+                if after == before:
+                    continue
+                found = (["Locked test file was deleted."] if not path.is_file() else
+                         locked_test_preservation_issues(before.decode("utf-8"),
+                                                         after.decode("utf-8")))
+            except (OSError, UnicodeError):
+                found = ["Locked test file is unreadable after the Tester turn."]
+            if found:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(before)
+                issues.extend(f"{rel}: {issue}" for issue in found)
+        return issues
+
+    def _assign_supplemental_test_file(self, node: TaskNode) -> str | None:
+        """Give test repair one scoped extra file; locked files stay append-only for fixes."""
+        if node.supplemental_test_files:
+            return None
+        for raw in node.locked_test_files:
+            rel = raw.replace("\\", "/")
+            path = (self.workspace_root / rel).resolve()
+            tests_root = (self.workspace_root / "tests").resolve()
+            if (not rel.startswith("tests/") or path.suffix != ".py"
+                    or not path.is_relative_to(tests_root)
+                    or not tests_root.is_relative_to(self.workspace_root)):
+                continue
+            prefix = hashlib.sha256(node.id.encode("utf-8")).hexdigest()[:12]
+            for index in range(1, 1001):
+                candidate = path.parent / f"test_swe_{prefix}_coverage_{index}.py"
+                relative = candidate.relative_to(self.workspace_root).as_posix()
+                if candidate.exists() or relative in node.test_files:
+                    continue
+                node.test_files.append(relative)
+                node.supplemental_test_files.append(relative)
+                return relative
+        return None
+
+    def _amendment_file_digests(self, paths: list[str]) -> dict[str, str]:
+        """Capture exact file content so a narrative cannot consume an editing grant."""
+        result: dict[str, str] = {}
+        for raw in paths:
+            rel = raw.replace("\\", "/")
+            try:
+                path = (self.workspace_root / rel).resolve()
+                if (not rel.startswith("tests/") or is_test_infrastructure(rel)
+                        or not path.is_relative_to(self.workspace_root)):
+                    result[raw] = "unreadable"
+                elif path.is_file():
+                    result[raw] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+                elif not path.exists():
+                    result[raw] = "missing"
+                else:
+                    result[raw] = "unreadable"
+            except (OSError, RuntimeError):
+                result[raw] = "unreadable"
+        return result
+
+    def _resume_delivery_review(
+        self, *, state: ProjectState, node: TaskNode,
+        breaker: LoopCircuitBreaker, admin_exec: LocalExecutor, event_bus: EventBus,
+        state_path: Path, events_path: Path, node_base_sha: str,
+    ) -> tuple[PipelineResult | None, str | None, bool]:
+        """Reuse a completed gate only if its exact inputs remain unchanged."""
+        evidence = node.verification_evidence
+        try:
+            report = IntegrationGateReport.model_validate(evidence)
+        except ValueError:
+            report = None
+        if (not evidence.get("tester_passed_for_review") or report is None or not report.passed
+                or not report.output_digest
+                or manifest_digest(workspace_manifest(self.workspace_root)) != report.output_digest):
+            node.next_role = "tester"
+            node.resume_stage = "tester"
+            state.save(state_path)
+            return None, None, False
+        timing_stop = self._check_node_timing(
+            state, node, state_path, events_path, event_bus, breaker,
+            phase="critic", elapsed_sec=0.0, phase_limit=self.config.max_critic_phase_sec,
+        )
+        if timing_stop is not None:
+            return timing_stop, None, True
+        started = time.monotonic()
+        delivery_ok, failure, role, review_stop = self._review_delivery(
+            node=node, gate_report=report, admin_exec=admin_exec,
+            node_base_sha=node_base_sha, event_bus=event_bus,
+        )
+        if review_stop is not None:
+            return self._abort_or_escalate_node(
+                state=state, node=node, admin_exec=admin_exec, event_bus=event_bus,
+                state_path=state_path, events_path=events_path, rollback_sha=node_base_sha,
+                role="critic", agent_status=review_stop, reason=failure,
+            ), None, True
+        timing_stop = self._check_node_timing(
+            state, node, state_path, events_path, event_bus, breaker,
+            phase="critic", elapsed_sec=time.monotonic() - started,
+            phase_limit=self.config.max_critic_phase_sec,
+        )
+        if timing_stop is not None:
+            return timing_stop, None, True
+        if manifest_digest(workspace_manifest(self.workspace_root)) != report.output_digest:
+            delivery_ok, role = False, "tester"
+            failure = "Verification inputs changed during delivery review; recheck is required."
+        if not delivery_ok:
+            node.next_role = role
+            node.resume_stage = role
+            diff = admin_exec.git_diff(base_ref=node_base_sha, paths=["src"])
+            fingerprint = (manifest_digest(workspace_manifest(self.workspace_root))
+                           if role == "tester" else compute_diff_hash(diff.output if diff.ok else ""))
+            terminal, feedback = self._handle_round_failure(
+                state=state, node=node, breaker=breaker, admin_exec=admin_exec,
+                event_bus=event_bus, state_path=state_path, events_path=events_path,
+                node_base_sha=node_base_sha, round_num=max(1, node.fix_rounds),
+                source="test_authoring" if role == "tester" else "tester",
+                raw_error=failure, diff_hash=fingerprint, failed_count=report.failed_test_count,
+            )
+            return terminal, feedback, False
+
+        checkpoint = admin_exec.git_squash_checkpoint(
+            base_sha=node.retry_checkpoint_base_sha or node_base_sha,
+            message=f"checkpoint({node.id}): {node.title}",
+        )
+        if not checkpoint.ok:
+            return self._stop_node_preserving_work(
+                state, node, state_path, events_path, event_bus,
+                reason=f"Git checkpoint commit failed: {checkpoint.error}", category="test_authoring",
+            ), None, True
+        sha = str(checkpoint.metadata["commit_sha"])
+        state.record_checkpoint(git_commit_sha=sha, label=f"node:{node.id}", node_id=node.id)
+        node.status = "completed"
+        node.commit_sha = sha
+        node.resume_stage = "coder"
+        node.external_repair_validation = False
+        node.retry_active = False
+        node.retry_checkpoint_base_sha = None
+        node.external_test_digests = {}
+        node.verification_evidence["verified_commit_sha"] = sha
+        node.last_failure = None
+        self._sync_cost_summary(state)
+        state.save(state_path)
+        event_bus.emit("CHECKPOINT_SAVED", node_id=node.id, summary=f"已提交节点验证检查点：{sha[:10]}",
+                       data={"git_commit_sha": sha, "label": f"node:{node.id}"})
+        event_bus.emit("NODE_COMPLETED", node_id=node.id, summary=f"任务节点「{node.id}」终审通过。",
+                       data={"commit_sha": sha, "rounds": node.fix_rounds})
+        return None, None, True
+
+    def _stop_node_preserving_work(
+        self, state: ProjectState, node: TaskNode, state_path: Path, events_path: Path,
+        event_bus: EventBus, *, reason: str, category: str,
+    ) -> PipelineResult:
+        failure = NodeFailureRecord(
+            round_num=max(1, node.fix_rounds),
+            source="circuit_breaker" if category == "timeout" else "test_authoring",
+            category=category, summary=reason[:180], raw_excerpt=reason[:4000],
+        )
+        node.last_failure = failure
+        node.failure_history.append(failure)
+        node.status = "blocked"
+        node.verification_evidence["recovery_preserved"] = category
+        state.status = "escalated"
+        state.escalation_summary = reason
+        self._sync_cost_summary(state)
+        state.save(state_path)
+        if category == "timeout":
+            event_bus.emit("CIRCUIT_BREAKER_TRIPPED", node_id=node.id, summary=reason,
+                           data={"reason": "timeout", "workspace_preserved": True})
+        event_bus.emit("PIPELINE_ESCALATED", node_id=node.id, summary=reason,
+                       data={"reason": category, "workspace_preserved": True})
+        return PipelineResult(status=state.status, state=state, state_path=str(state_path),
+                              events_path=str(events_path), completed_nodes=state.completed_node_ids(),
+                              message=reason)
+
+    def _check_node_timing(
+        self, state: ProjectState, node: TaskNode, state_path: Path, events_path: Path,
+        event_bus: EventBus, breaker: LoopCircuitBreaker, *, phase: str,
+        elapsed_sec: float, phase_limit: float,
+    ) -> PipelineResult | None:
+        if elapsed_sec > phase_limit:
+            reason = f"节点「{node.id}」的 {phase} 阶段耗时 {elapsed_sec:.1f} 秒，超过 {phase_limit:.1f} 秒上限；已保留现场。"
+        elif breaker.elapsed_sec > self.config.max_node_duration_sec:
+            reason = (f"节点「{node.id}」总耗时 {breaker.elapsed_sec:.1f} 秒，超过 "
+                      f"{self.config.max_node_duration_sec:.1f} 秒上限；已保留现场。")
+        else:
+            return None
+        return self._stop_node_preserving_work(
+            state, node, state_path, events_path, event_bus, reason=reason, category="timeout",
+        )
 
     def _stop_external_validation(
         self, state: ProjectState, node: TaskNode, state_path: Path, events_path: Path,
@@ -2098,8 +2593,10 @@ class SerialPipeline:
         diff_hash: str,
         failed_count: int | None,
         log_path: str | None = None,
+        preserve_work: bool = False,
     ) -> tuple[PipelineResult | None, str | None]:
         return RecoveryService(sync_cost_fn=self._sync_cost_summary).handle_round_failure(
+            preserve_work=preserve_work,
             state=state,
             node=node,
             breaker=breaker,

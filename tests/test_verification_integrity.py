@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import agentic_swe.orchestrator.pipeline as pipeline_module
 from agentic_swe.agents.base_agent import AgentRunResult
 from agentic_swe.agents.critic import CriticAgent, CriticFinding, DeliveryReview
 from agentic_swe.core.circuit_breaker import LoopCircuitBreaker
@@ -452,6 +454,9 @@ def test_tester_can_amend_and_retry_without_reinvoking_coder(tmp_path: Path) -> 
     assert result.state.nodes["n"].locked_test_files == ["tests/test_calc.py"]
     assert result.state.nodes["n"].debug_test_files == []
     assert result.state.nodes["n"].verification_evidence["passed"] is True
+    events = EventBus.read_events(result.events_path)
+    assert any(e.event_type == "AMENDMENT_READY" for e in events)
+    assert not any(e.event_type == "ERROR_FINGERPRINT" for e in events)
 
 
 def test_pending_tester_amendment_resumes_in_testing_role(tmp_path: Path) -> None:
@@ -468,6 +473,128 @@ def test_pending_tester_amendment_resumes_in_testing_role(tmp_path: Path) -> Non
     )
     assert second.status == "completed", second.message
     assert len(adapter.seen_requests["m-coder"]) == 2
+
+
+def test_soft_restart_uses_previously_approved_tester_turn(tmp_path: Path) -> None:
+    pipe, adapter, _ = _repair_scenario(tmp_path)
+    first = pipe.run("Return 42")
+    assert first.status == "waiting_for_approval"
+    state = ProjectState.load(first.state_path)
+    state.status = "escalated"
+    state.nodes["n"].next_role = "coder"  # Legacy runs may have the wrong handoff.
+    state.amendment_requests[0].status = "approved"
+    state.save(first.state_path)
+    resumed = pipe.resume(first.state_path, retry_node_id="n", retry_mode="repair")
+    assert resumed.status == "completed", resumed.message
+    assert len(adapter.seen_requests["m-coder"]) == 2
+    assert resumed.state.amendment_requests[0].applied
+
+
+def test_approved_amendment_gets_one_tester_turn_even_after_node_deadline(
+    tmp_path: Path, monkeypatch
+) -> None:
+    approved = [False]
+
+    def callback(req, state):
+        approved[0] = True
+        return ApprovalDecision(decision="approved", decided_by="critic", note="Verified")
+
+    monkeypatch.setattr(
+        LoopCircuitBreaker, "elapsed_sec", property(lambda self: 1801.0 if approved[0] else 0.0)
+    )
+    pipe, adapter, root = _repair_scenario(tmp_path, callback=callback)
+    result = pipe.run("Return 42")
+    assert result.status == "escalated"  # The total limit still applies after the granted turn.
+    assert "== 42" in (root / "tests/test_calc.py").read_text()
+    assert result.state.amendment_requests[0].applied
+    assert len(adapter.seen_requests["m-coder"]) == 2
+    events = EventBus.read_events(result.events_path)
+    assert any(e.event_type == "AMENDMENT_READY" and e.data["node_limit_exceeded"] for e in events)
+    assert not any(e.event_type in {"ROLLBACK_EXECUTED", "ERROR_FINGERPRINT"} for e in events)
+
+
+def test_slow_approved_arbitration_gets_tester_turn_before_phase_timeout(
+    tmp_path: Path, monkeypatch
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(pipeline_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def callback(req, state):
+        clock[0] = 601.0
+        return ApprovalDecision(decision="approved", decided_by="critic", note="Verified")
+
+    pipe, adapter, root = _repair_scenario(tmp_path, callback=callback)
+    pipe.config.max_critic_phase_sec = 999.0  # Arbitration has its own 600-second limit.
+    result = pipe.run("Return 42")
+    assert result.status == "escalated"
+    assert "arbitration" in result.message
+    assert "== 42" in (root / "tests/test_calc.py").read_text()
+    assert result.state.amendment_requests[0].applied
+    assert len(adapter.seen_requests["m-coder"]) == 2
+
+
+def test_stage_and_total_timeout_preserve_work_at_safe_boundary(tmp_path: Path) -> None:
+    root, sha = _repo(tmp_path)
+    router, _, _ = _make_multi_role_router(
+        architect_responses=[], coder_responses=[], tester_responses=[]
+    )
+    pipe = SerialPipeline(
+        workspace_root=root, router=router, config=PipelineConfig(max_node_duration_sec=100)
+    )
+    node = TaskNode(id="n", title="N", description="D", next_role="tester")
+    state = ProjectState(
+        goal="g",
+        workspace_root=str(root),
+        last_good_commit_sha=sha,
+        nodes={"n": node},
+        execution_order=["n"],
+    )
+    (root / "src/calc.py").write_text("partial_work = True\n")
+    clock = [0.0]
+    breaker = LoopCircuitBreaker(clock_fn=lambda: clock[0])
+    bus = EventBus()
+    assert (
+        pipe._check_node_timing(
+            state,
+            node,
+            tmp_path / "state.json",
+            tmp_path / "events.jsonl",
+            bus,
+            breaker,
+            phase="coder",
+            elapsed_sec=5,
+            phase_limit=10,
+        )
+        is None
+    )
+    over_phase = pipe._check_node_timing(
+        state,
+        node,
+        tmp_path / "state.json",
+        tmp_path / "events.jsonl",
+        bus,
+        breaker,
+        phase="critic",
+        elapsed_sec=11,
+        phase_limit=10,
+    )
+    assert over_phase and over_phase.status == "escalated" and "critic" in over_phase.message
+    assert (root / "src/calc.py").read_text() == "partial_work = True\n"
+    assert node.next_role == "tester"
+    clock[0] = 101.0
+    over_total = pipe._check_node_timing(
+        state,
+        node,
+        tmp_path / "state.json",
+        tmp_path / "events.jsonl",
+        bus,
+        breaker,
+        phase="tester",
+        elapsed_sec=1,
+        phase_limit=10,
+    )
+    assert over_total and "总耗时" in over_total.message
+    assert not any(e.event_type == "ROLLBACK_EXECUTED" for e in bus.events)
 
 
 @pytest.mark.parametrize("review_status", ["completed", "paused"])

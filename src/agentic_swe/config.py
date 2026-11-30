@@ -268,7 +268,11 @@ class OrchestratorSettings(BaseModel):
     max_consecutive_same_error: int = Field(default=3, ge=2)
     oscillation_window: int = Field(default=6, ge=3)
     max_no_progress_rounds: int = Field(default=2, ge=2)
-    max_node_duration_sec: float = Field(default=600.0, gt=0.0)
+    max_node_duration_sec: float = Field(default=1800.0, gt=0.0)
+    max_coder_phase_sec: float = Field(default=600.0, gt=0.0)
+    max_tester_phase_sec: float = Field(default=600.0, gt=0.0)
+    max_critic_phase_sec: float = Field(default=600.0, gt=0.0)
+    max_arbitration_phase_sec: float = Field(default=600.0, gt=0.0)
     require_plan_approval: bool = False
     coder_context_budget_chars: int = Field(default=24_000, gt=500)
     tester_context_budget_chars: int = Field(default=16_000, gt=500)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
 import json
 import os
@@ -116,6 +117,169 @@ def repair_long_test_assertions(root: Path, output: str, allowed_files: set[str]
     for path, content in changes.items():
         path.write_bytes(content)
     return sorted({p for _, p, _ in diagnostics})
+
+
+_SAFE_FORMAT_FIX_CODES = frozenset({"I001", "W291", "W292", "W293", "W391"})
+
+
+def _scope_signature(source: str) -> dict[str, object] | None:
+    """Everything a test file's behavior depends on, ignoring layout and import ordering."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    imports: set[tuple[str, str, str, int]] = set()
+    statements: list[str] = []
+    autouse: set[str] = set()
+    names: set[str] = set()
+    bound: set[str] = set()
+
+    def walk(body: list[ast.stmt], prefix: str) -> None:
+        for node in body:
+            if isinstance(node, ast.Import):
+                imports.update(("", a.name, a.asname or "", 0) for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                imports.update(
+                    (node.module or "", a.name, a.asname or "", node.level) for a in node.names
+                )
+            elif isinstance(node, ast.ClassDef):
+                names.add(prefix + node.name)
+                header = copy.copy(node)
+                header.body = []
+                statements.append(prefix + ast.dump(header, include_attributes=False))
+                walk(node.body, prefix + node.name + ".")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names.add(prefix + node.name)
+                for deco in node.decorator_list:
+                    call = deco if isinstance(deco, ast.Call) else None
+                    if call and any(
+                        k.arg == "autouse" and not (
+                            isinstance(k.value, ast.Constant) and k.value.value is False
+                        )
+                        for k in call.keywords
+                    ):
+                        autouse.add(prefix + node.name)
+            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(
+                node.value.value, str
+            ):
+                continue  # Docstrings do not change behavior.
+            else:
+                statements.append(prefix + ast.dump(node, include_attributes=False))
+                if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    bound.update(prefix + t.id for t in targets if isinstance(t, ast.Name))
+
+    walk(tree.body, "")
+    return {
+        "functions": _test_functions(source),
+        "imports": imports,
+        "statements": statements,
+        "autouse": autouse,
+        "names": names,
+        "bound": bound,
+    }
+
+
+def locked_test_preservation_issues(previous: str, current: str) -> list[str]:
+    """Allow appending tests and reformatting a locked file; never weakening what it holds.
+
+    Every test/fixture body, class header and module/class-level statement of the locked
+    version must survive unchanged (layout, comments and import order are free). New code
+    may not add autouse fixtures or rebind names the locked tests rely on.
+    """
+    if previous == current:
+        return []
+    old, new = _scope_signature(previous), _scope_signature(current)
+    if old is None:
+        return []  # Nothing verifiable was locked; the syntax gate reports the file.
+    if new is None:
+        return ["Locked test file no longer parses; it was restored to the locked version."]
+    issues: list[str] = []
+    old_functions: dict[str, str] = old["functions"]  # type: ignore[assignment]
+    new_functions: dict[str, str] = new["functions"]  # type: ignore[assignment]
+    for name, body in old_functions.items():
+        if new_functions.get(name) != body:
+            issues.append(f"Locked test/fixture changed or removed: {name}")
+    missing_imports = old["imports"] - new["imports"]  # type: ignore[operator]
+    for module, name, asname, _level in sorted(missing_imports):
+        issues.append(f"Locked import removed: {module + '.' if module else ''}{name}"
+                      f"{' as ' + asname if asname else ''}")
+    remaining = list(new["statements"])  # type: ignore[call-overload]
+    for stmt in old["statements"]:  # type: ignore[attr-defined]
+        if stmt in remaining:
+            remaining.remove(stmt)
+        else:
+            issues.append(f"Locked module/class statement changed or removed: {stmt[:160]}")
+    for name in sorted(new["autouse"] - old["autouse"]):  # type: ignore[operator]
+        issues.append(f"New autouse fixture would affect locked tests: {name}")
+    new_bindings = new["bound"] - old["bound"]  # type: ignore[operator]
+    for name in sorted(new_bindings & old["names"]):  # type: ignore[operator]
+        issues.append(f"Name used by locked tests is rebound: {name}")
+    return issues
+
+
+def _format_only_change(previous: str, current: str) -> bool:
+    return (
+        not locked_test_preservation_issues(previous, current)
+        and not locked_test_preservation_issues(current, previous)
+    )
+
+
+def repair_test_formatting(
+    root: Path, python_exe: str, output: str, allowed_files: set[str]
+) -> list[str]:
+    """Deterministically fix layout-only Ruff findings in node test files, without an LLM.
+
+    Applies only when every diagnostic is a layout rule in an allowed (node-owned) test file.
+    Ruff's own fixer handles whitespace and import sorting; results are accepted only if the
+    test semantics are provably unchanged, otherwise every file is restored.
+    """
+    diagnostics = ruff_diagnostics(output)
+    if not diagnostics:
+        return []
+    codes = {code for code, _, _ in diagnostics}
+    paths = sorted({path for _, path, _ in diagnostics})
+    if not codes <= (_SAFE_FORMAT_FIX_CODES | {"E501"}) or any(
+        p not in allowed_files or not p.startswith("tests/") or is_test_infrastructure(p)
+        or not (root / p).resolve().is_relative_to(root)
+        for p in paths
+    ):
+        return []
+    if not codes & _SAFE_FORMAT_FIX_CODES:
+        return repair_long_test_assertions(root, output, allowed_files)
+    fix_paths = sorted({p for code, p, _ in diagnostics if code in _SAFE_FORMAT_FIX_CODES})
+    try:
+        originals = {p: (root / p).read_bytes() for p in fix_paths}
+    except OSError:
+        return []
+    try:
+        result = subprocess.run(
+            [python_exe, "-m", "ruff", "check", "--fix", "--no-cache", "--exit-zero",
+             "--select", ",".join(sorted(_SAFE_FORMAT_FIX_CODES)), *fix_paths],
+            check=False, cwd=root, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60, **win_subprocess_kwargs(),
+        )
+        ok = result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    changed: list[str] = []
+    for rel, before in originals.items():
+        path = root / rel
+        try:
+            after = path.read_bytes()
+            if after == before:
+                continue
+            if not ok or not _format_only_change(before.decode("utf-8"), after.decode("utf-8")):
+                raise ValueError("unsafe format change")
+            changed.append(rel)
+        except (OSError, UnicodeError, ValueError):
+            for restore_rel, content in originals.items():
+                try:
+                    (root / restore_rel).write_bytes(content)
+                except OSError:
+                    pass
+            return []
+    return changed
 
 
 def _production_mutations(source: str, roots: set[str]) -> set[str]:

@@ -23,9 +23,14 @@ Permissions & Hard Rules:
 - Never globally replace production classes/methods to make a test pass. Follow the real public API.
 - A test must fail when the behavior it claims to verify is removed. Check observable side effects
   (e.g. a later fallback was never called), not only the final exception.
+- Test-amendment reviewer notes do not change the node's interface contracts or acceptance
+  criteria. If a note conflicts with them, report the conflict instead of omitting coverage.
 - Distinguish two test tiers:
   1. `locked_test_files`: contract & acceptance tests verifying the interface contracts and acceptance criteria.
      Once locked, NEVER weaken assertions or delete failing checks to make tests pass.
+     Locked node files are append-only: you may add new tests/fixtures and fix layout
+     (whitespace, line wrapping, import order). Changing or removing an existing test, fixture,
+     import or module-level statement, or adding an autouse fixture, is reverted automatically.
   2. `debug_test_files`: optional implementation-phase diagnostic tests.
 - Labeling a declared task test as debug does NOT unlock it or change its contract status.
 - Always run the real test suite via `run_shell` (e.g. pytest) and report exact real results.
@@ -35,8 +40,13 @@ Permissions & Hard Rules:
   Always include the actual affected paths in `target_test_files`.
   Do not work around it in another file. Set `failure_origin` to `test` for test defects,
   `environment` for runner/dependency problems, or `implementation` for product bugs.
-- For lint failures in a locked test that cannot be fixed directly, request an amendment;
-  report the verification as failed until every required check passes.
+- Missing coverage alone does not make an existing test incorrect. Add independent tests to
+  the assigned supplemental test file; do not request permission to change a correct test.
+- Fix lint failures in locked tests directly when the fix only changes layout. Request an
+  amendment only when an existing test's logic itself must change; report the verification
+  as failed until every required check passes.
+- An approved amendment grants a scoped editing turn: actually edit its named test file
+  with a tool and verify it. A report alone cannot apply the amendment.
 - Return ONLY a valid JSON object conforming strictly to `TesterReport`.
 """
 
@@ -82,8 +92,19 @@ def build_tester_task_prompt(
 
     if locked_test_files:
         sections.append(
-            "## Locked Contract Tests (READ-ONLY — Do NOT weaken or modify)\n"
+            "## Locked Contract Tests (APPEND-ONLY — keep every existing test unchanged; "
+            "you may add tests and fix formatting)\n"
             + "\n".join(f"- `{p}`" for p in locked_test_files)
+        )
+
+    supplemental = [p for p in node.supplemental_test_files if p not in (locked_test_files or [])]
+    if supplemental:
+        sections.append(
+            "## Supplemental Coverage Files (writable)\n"
+            "If the review identifies missing coverage, add tests here or append them to a "
+            "locked file. Keep all existing tests unchanged and run the new tests. A correct existing test "
+            "does not need an amendment merely because it lacks coverage.\n"
+            + "\n".join(f"- `{p}`" for p in supplemental)
         )
 
     if node.interface_contracts:

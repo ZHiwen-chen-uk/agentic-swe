@@ -50,7 +50,13 @@ class RecoveryService:
         diff_hash: str,
         failed_count: int | None,
         log_path: str | None = None,
+        preserve_work: bool = False,
     ) -> tuple[PipelineResult | None, str | None]:
+        """Record a failed round; on a breaker trip roll back + replan, or preserve the work.
+
+        ``preserve_work`` marks a round whose tests all passed and only static checks failed:
+        that code is closer to done than any replan, so it is kept for a soft restart.
+        """
         from agentic_swe.orchestrator.pipeline import PipelineResult
 
         if source == "environment" or environment_failure(raw_error):
@@ -121,13 +127,18 @@ class RecoveryService:
                 "evidence": decision.evidence,
             },
         )
-        if decision.reason == "timeout" or node.retry_active:
+        if decision.reason == "timeout" or node.retry_active or preserve_work:
             node.status = "blocked"
-            node.verification_evidence["recovery_preserved"] = (
-                "timeout" if decision.reason == "timeout" else "retry_failure"
-            )
+            preserved = ("timeout" if decision.reason == "timeout"
+                         else "retry_failure" if node.retry_active else "static_checks")
+            node.verification_evidence["recovery_preserved"] = preserved
             state.status = "escalated"
-            state.escalation_summary = f"节点「{node.id}」停止执行，已保留当前工作区供检查或恢复：{decision.evidence}"
+            state.escalation_summary = (
+                f"节点「{node.id}」测试已全部通过，仅剩代码规范/类型检查未通过；已保留当前工作区，"
+                f"可软重启继续修复或手动修复后验证：{decision.evidence}"
+                if preserved == "static_checks"
+                else f"节点「{node.id}」停止执行，已保留当前工作区供检查或恢复：{decision.evidence}"
+            )
             self._sync_cost(state)
             state.save(state_path)
             event_bus.emit("PIPELINE_ESCALATED", node_id=node.id, summary=state.escalation_summary,
@@ -225,7 +236,7 @@ class RecoveryService:
     ) -> PipelineResult:
         from agentic_swe.orchestrator.pipeline import PipelineResult
 
-        if agent_status != "paused" and not node.retry_active:
+        if agent_status != "paused" and not node.retry_active and role != "critic":
             rb = admin_exec.git_rollback(rollback_sha)
             event_bus.emit(
                 "ROLLBACK_EXECUTED",
@@ -234,7 +245,7 @@ class RecoveryService:
                 summary=f"因{localize_status_label(agent_status)}已原子回滚工作区至 {rollback_sha[:10]}（{'成功' if rb.ok else '失败'}）。",
                 data={"commit_sha": rollback_sha, "ok": rb.ok},
             )
-        if node.retry_active and agent_status != "paused":
+        if (node.retry_active or role == "critic") and agent_status != "paused":
             node.verification_evidence["recovery_preserved"] = "retry_failure"
 
         if agent_status == "paused":

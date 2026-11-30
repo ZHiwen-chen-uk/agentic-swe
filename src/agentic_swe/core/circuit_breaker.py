@@ -192,6 +192,7 @@ class AttemptRecord(BaseModel):
     diff_hash: str | None = None
     failed_count: int | None = None
     elapsed_sec: float = 0.0
+    carried_over: bool = False
 
 
 class CircuitBreakerConfig(BaseModel):
@@ -201,7 +202,7 @@ class CircuitBreakerConfig(BaseModel):
     max_consecutive_same_error: int = Field(default=3, ge=2)
     oscillation_window: int = Field(default=6, ge=3)
     max_no_progress_rounds: int = Field(default=2, ge=2)
-    max_node_duration_sec: float = Field(default=600.0, gt=0.0)
+    max_node_duration_sec: float = Field(default=1800.0, gt=0.0)
 
 
 class BreakerDecision(BaseModel):
@@ -241,6 +242,23 @@ class LoopCircuitBreaker:
         self._started_at = self._clock()
         self._history.clear()
 
+    def carry_over_failure(self, fingerprint_id: str, category: str = "unknown") -> None:
+        """Seed the failure that stopped the previous attempt (e.g. before a soft restart).
+
+        The restarted node still gets a fresh attempt, but repeating the identical failure
+        trips the repeated-error fuse sooner instead of spending a full set of rounds.
+        """
+        valid = category in ErrorCategory.__args__  # type: ignore[attr-defined]
+        self._history.append(
+            AttemptRecord(
+                round_num=0,
+                fingerprint_id=fingerprint_id,
+                category=category if valid else "unknown",  # type: ignore[arg-type]
+                normalized_text="(carried over from the previous attempt)",
+                carried_over=True,
+            )
+        )
+
     def record_failure(
         self,
         raw_error: str,
@@ -250,7 +268,7 @@ class LoopCircuitBreaker:
     ) -> BreakerDecision:
         """Record a failed attempt and evaluate all breaker fuses."""
         fp = compute_error_fingerprint(raw_error)
-        round_num = len(self._history) + 1
+        round_num = sum(1 for r in self._history if not r.carried_over) + 1
         elapsed = self.elapsed_sec
 
         self._history.append(
