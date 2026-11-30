@@ -64,4 +64,15 @@
 
 - 门禁通过而 Tester 仅因工具缺失（“不是内部或外部命令”、`command not found`、`No module named` 等）或自报环境问题而失败时，按环境故障处理：保留现场、不交回 Coder、不重规划，下次从 Tester 继续，停止原因中写明缺少的工具。
 
+### 2026-11-30 更新：依赖策略——项目已声明的自动安装，其他由用户批准
+
+参照编码 Agent 的权限层：Agent 只能提出需求，安装与否由策略决定，最终由用户裁决。
+
+- 项目已声明的依赖（`[project.optional-dependencies]`、`[dependency-groups]`、`requirements-dev.txt` 等）缺失时自动安装到目标项目虚拟环境：运行前预检、每个节点开始时，以及 Tester 报告缺少工具时。补装后只重跑 Tester 与门禁，不计入修复轮次。
+- 未声明的依赖不会自动安装：Tester 缺少的工具或 Coder 通过新增的 `dependency_request` 申请的第三方库，会在看板弹出审批卡片（包名、申请人、用途、理由）。流水线在原处等待；批准后安装并从暂停处继续，拒绝后理由反馈给 Agent、改用其他方案。无看板时进入“等待审批”状态，可带审批结果恢复。
+- 批准的运行时依赖会写入 `pyproject.toml` 的 `[project].dependencies`（原位文本修改，保留注释，解析校验后才保留），之后即视为已声明；开发工具只安装不改项目文件。
+- 安全边界：只接受纯 PyPI 项目名（拒绝版本、URL、路径、pip 参数）；只安装到已有虚拟环境，不碰系统 Python；pip 的代理/镜像环境变量只传给安装进程；每次批准记入 `control_audit.jsonl`。
+- Coder 与 Tester 被明确禁止自行 `pip install`。
+- 启用了此前未接入流水线的 `EnvironmentBootstrapper`。
+
 本版本是预览版。自动格式修复只覆盖 I001、W291、W292、W293、W391 和可安全换行的简单长断言，且仅作用于节点自身的测试文件；其他 Ruff 问题仍由 Tester 处理。

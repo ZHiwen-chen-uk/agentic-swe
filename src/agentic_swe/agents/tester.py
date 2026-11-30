@@ -47,6 +47,10 @@ Permissions & Hard Rules:
   as failed until every required check passes.
 - An approved amendment grants a scoped editing turn: actually edit its named test file
   with a tool and verify it. A report alone cannot apply the amendment.
+- Never install packages yourself. If a tool the criteria require is missing (e.g. "command not
+  found" / "No module named"), report `passed: false`, `failure_origin: "environment"` and the
+  exact error in `failure_output`; the orchestrator installs project-declared tools itself and
+  asks the user about anything else.
 - Return ONLY a valid JSON object conforming strictly to `TesterReport`.
 """
 

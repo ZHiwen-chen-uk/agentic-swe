@@ -49,6 +49,7 @@
 - **写工具**：优先局部 `search_and_replace`（唯一匹配、保留 CRLF/LF、失败附带上下文）+ `create_file` + 受控覆写逃生舱（小文件或连续局部替换失败后解锁）。
 - **防测试作弊三层防御**：`Path.resolve()` 防穿越 + 每轮/测前 **`git status/diff` 事后文件审计与强制还原 `tests/`** + 后期 Docker `:ro` 挂载。
 - **Windows 终端与环境安全**：Environment Bootstrapper 独立虚拟环境 + 最小化环境变量白名单（绝不透传主控进程 LLM API Key）+ Windows 进程树强杀（JobObject / `taskkill /F /T /PID`）+ 首尾截断与完整日志落盘 + **Secret Scrubber 密钥脱敏**。
+- **依赖策略（`orchestrator/dependency_service.py`）**：Agent 只能提出依赖需求，不能自行安装。目标项目已声明的依赖视为预先批准，缺失时自动装入项目虚拟环境；未声明的依赖进入 `DependencyRequest`，由用户在看板批准或拒绝（与测试修订审批同一机制，流水线原地等待）。批准的运行时依赖写入 `[project].dependencies`。
 
 ### 2.5 事件流、可视化看板、热干预与评测体系
 - **事件溯源（`EventBus`）**：写入精简版 `events.jsonl`（摘要 + 日志路径 + Token/费用）并通过 FastAPI WebSocket 广播。

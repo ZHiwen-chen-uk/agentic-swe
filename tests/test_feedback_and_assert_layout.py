@@ -113,11 +113,13 @@ def test_tester_tool_gap_after_green_gate_stops_instead_of_reworking_code(tmp_pa
         ],
     )
     result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir).run("add")
-    assert result.status == "escalated", result.message
+    # pyright is not declared by this project, so the user is asked (no console: parked).
+    assert result.status == "waiting_for_approval", result.message
     assert len(adapter.seen_requests["m-coder"]) == 2  # exactly one Coder turn
     node = result.state.nodes["n"]
-    assert node.last_failure is not None and node.last_failure.source == "environment"
     assert node.next_role == "tester"
+    [dep] = result.state.pending_dependency_requests()
+    assert dep.package == "pyright" and dep.requested_by == "tester" and dep.purpose == "tool"
     assert "pyright" in result.state.escalation_summary
     assert "return a + b" in (root / "src" / "calc.py").read_text(encoding="utf-8")
     kinds = {e.event_type for e in EventBus.read_events(result.events_path)}

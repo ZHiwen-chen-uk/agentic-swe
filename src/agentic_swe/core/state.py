@@ -95,6 +95,36 @@ class ContractAmendmentRequest(BaseModel):
     created_at: str = Field(default_factory=_utc_now)
 
 
+class DependencyDraft(BaseModel):
+    """A worker's request to use a package the project does not declare yet."""
+
+    package: str = Field(..., min_length=1, max_length=100)
+    reason: str = Field(..., min_length=1)
+    purpose: Literal["tool", "runtime"] = "runtime"
+
+
+class DependencyRequest(BaseModel):
+    """An install that needs the user's approval because the project does not declare it.
+
+    Mirrors a permission prompt: the worker proposes, the user decides. ``runtime`` packages
+    are also added to ``[project].dependencies`` once approved; ``tool`` packages are only
+    installed into the target environment.
+    """
+
+    request_id: str = Field(default_factory=lambda: f"dep_{uuid.uuid4().hex[:10]}")
+    node_id: str
+    requested_by: Literal["coder", "tester"] = "tester"
+    package: str
+    reason: str = ""
+    purpose: Literal["tool", "runtime"] = "tool"
+    status: Literal["pending", "approved", "rejected", "installed", "failed"] = "pending"
+    decision_note: str = ""
+    decided_by: str | None = None
+    install_log: str = ""
+    declared_in_project: bool = False
+    created_at: str = Field(default_factory=_utc_now)
+
+
 class NodeFailureRecord(BaseModel):
     """Structured diagnostic captured from a failed Coder/Tester/Gate turn."""
 
@@ -217,6 +247,7 @@ class ProjectState(BaseModel):
     max_replans: int = 2
     replan_history: list[ReplanRecord] = Field(default_factory=list)
     amendment_requests: list[ContractAmendmentRequest] = Field(default_factory=list)
+    dependency_requests: list[DependencyRequest] = Field(default_factory=list)
     librarian_summary: str | None = None
     escalation_summary: str | None = None
     cost_summary: dict[str, Any] = Field(default_factory=dict)
@@ -288,6 +319,9 @@ class ProjectState(BaseModel):
 
     def pending_amendments(self) -> list[ContractAmendmentRequest]:
         return [req for req in self.amendment_requests if req.status == "pending"]
+
+    def pending_dependency_requests(self) -> list[DependencyRequest]:
+        return [req for req in self.dependency_requests if req.status == "pending"]
 
     def approved_amendment_files(self, node_id: str) -> set[str]:
         files: set[str] = set()

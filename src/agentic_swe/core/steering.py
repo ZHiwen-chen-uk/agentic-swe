@@ -10,7 +10,12 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from agentic_swe.core.event_bus import EventBus
-from agentic_swe.core.state import ApprovalDecision, ContractAmendmentRequest, ProjectState
+from agentic_swe.core.state import (
+    ApprovalDecision,
+    ContractAmendmentRequest,
+    DependencyRequest,
+    ProjectState,
+)
 
 
 class SteeringSignal(BaseModel):
@@ -57,6 +62,10 @@ class SteeringController:
         self._pending_amendments: dict[str, ContractAmendmentRequest] = {}
         self._amendment_decisions: dict[str, ApprovalDecision] = {}
         self._amendment_events: dict[str, threading.Event] = {}
+
+        self._pending_dependencies: dict[str, DependencyRequest] = {}
+        self._dependency_decisions: dict[str, ApprovalDecision] = {}
+        self._dependency_events: dict[str, threading.Event] = {}
 
         self._pending_budget_request: dict[str, Any] | None = None
         self._budget_decision: BudgetDecision | None = None
@@ -108,6 +117,12 @@ class SteeringController:
                         decision="rejected", note=reason, decided_by="abort"
                     )
                     ev.set()
+            for req_id, ev in self._dependency_events.items():
+                if req_id not in self._dependency_decisions:
+                    self._dependency_decisions[req_id] = ApprovalDecision(
+                        decision="rejected", note=reason, decided_by="abort"
+                    )
+                    ev.set()
             if self._pending_budget_request is not None and self._budget_decision is None:
                 self._budget_decision = BudgetDecision(
                     approved=False, add_usd=0.0, note=reason, decided_by="abort"
@@ -126,6 +141,9 @@ class SteeringController:
             self._pending_amendments.clear()
             self._amendment_decisions.clear()
             self._amendment_events.clear()
+            self._pending_dependencies.clear()
+            self._dependency_decisions.clear()
+            self._dependency_events.clear()
             self._pending_budget_request = None
             self._budget_decision = None
             self._budget_event.clear()
@@ -230,6 +248,41 @@ class SteeringController:
             ev.set()
             return True
 
+    def wait_for_dependency_approval(
+        self,
+        request: DependencyRequest,
+        _state: ProjectState,
+        *,
+        timeout_sec: float | None = None,
+    ) -> ApprovalDecision:
+        """Block the worker like a permission prompt until the user decides on an install."""
+        with self._lock:
+            if self._aborted:
+                return ApprovalDecision(
+                    decision="rejected", note=self._abort_reason, decided_by="abort"
+                )
+            ev = threading.Event()
+            self._pending_dependencies[request.request_id] = request
+            self._dependency_events[request.request_id] = ev
+
+        signaled = ev.wait(timeout=timeout_sec)
+        with self._lock:
+            self._pending_dependencies.pop(request.request_id, None)
+            self._dependency_events.pop(request.request_id, None)
+            dec = self._dependency_decisions.pop(request.request_id, None)
+            if signaled and dec is not None:
+                return dec
+            return ApprovalDecision(decision="pending", note="Dependency approval wait timed out.")
+
+    def submit_dependency_approval(self, request_id: str, decision: ApprovalDecision) -> bool:
+        with self._lock:
+            ev = self._dependency_events.get(request_id)
+            if ev is None:
+                return False
+            self._dependency_decisions[request_id] = decision
+            ev.set()
+            return True
+
     def has_pending_budget_request(self) -> bool:
         with self._lock:
             return self._pending_budget_request is not None
@@ -287,6 +340,9 @@ class SteeringController:
                 "waiting_plan_approval": self._waiting_plan_approval,
                 "pending_amendments": [
                     req.model_dump() for req in self._pending_amendments.values()
+                ],
+                "pending_dependencies": [
+                    req.model_dump() for req in self._pending_dependencies.values()
                 ],
                 "waiting_budget_approval": self._pending_budget_request is not None,
                 "pending_budget_request": (

@@ -44,6 +44,7 @@ from agentic_swe.core.state import (
 from agentic_swe.knowledge.context_packer import ContextPacker
 from agentic_swe.knowledge.repo_map import RepoMapBuilder
 from agentic_swe.knowledge.wiki_manager import WikiManager
+from agentic_swe.orchestrator.dependency_service import DependencyApprovalCallback
 from agentic_swe.orchestrator.gates import IntegrationGate
 from agentic_swe.orchestrator.pipeline import (
     AmendmentApprovalCallback,
@@ -125,6 +126,7 @@ class ParallelDAGPipeline(SerialPipeline):
         amendment_callback: AmendmentApprovalCallback | None = None,
         steering_callback: SteeringCallback | None = None,
         cli_worker_manager: CLISubscriptionManager | None = None,
+        dependency_callback: DependencyApprovalCallback | None = None,
     ) -> None:
         self.p3_config = config or ParallelPipelineConfig()
         super().__init__(
@@ -139,6 +141,7 @@ class ParallelDAGPipeline(SerialPipeline):
             amendment_callback=amendment_callback,
             steering_callback=steering_callback,
             cli_worker_manager=cli_worker_manager,
+            dependency_callback=dependency_callback,
         )
         self.wiki_manager = wiki_manager
         self.rag_jsonl_path = Path(rag_jsonl_path).resolve() if rag_jsonl_path is not None else None
@@ -940,6 +943,8 @@ class ParallelDAGPipeline(SerialPipeline):
                 execution_order=[nid],
                 amendment_requests=[r.model_copy(deep=True) for r in state.amendment_requests
                                     if r.node_id == nid],
+                dependency_requests=[r.model_copy(deep=True) for r in state.dependency_requests
+                                     if r.node_id == nid],
             )
             worker_run_dir = tool_log_dir.parent / f"worker_{nid}"
             worker_run_dir.mkdir(parents=True, exist_ok=True)
@@ -956,11 +961,14 @@ class ParallelDAGPipeline(SerialPipeline):
                 config=worker_cfg,
                 context_packer=worker_packer,
                 run_dir=worker_run_dir,
-                venv_path=self.venv_path,
+                # Worktrees have no venv of their own; tools install into the main one.
+                venv_path=self.venv_path or IntegrationGate(
+                    self.workspace_root, config=self.config.gate)._effective_venv_path(),
                 event_bus=event_bus,
                 amendment_callback=self._effective_amendment_callback(wt_path, tool_log_dir),
                 steering_callback=self.steering_callback,
                 cli_worker_manager=self.cli_worker_manager,
+                dependency_callback=self.dependency_callback,
             )
             wt_admin = worker_pipeline._make_admin_executor(tool_log_dir)
             if worker_node.verification_evidence.get("retained_worktree"):
@@ -1002,6 +1010,8 @@ class ParallelDAGPipeline(SerialPipeline):
                     state.nodes[nid].next_role = "tester"
                 state.amendment_requests = [r for r in state.amendment_requests if r.node_id != nid]
                 state.amendment_requests.extend(worker_state.amendment_requests)
+                state.dependency_requests = [r for r in state.dependency_requests if r.node_id != nid]
+                state.dependency_requests.extend(worker_state.dependency_requests)
 
             # Serialized Merge / Integrator Gate across all finished worktrees
             main_gate = IntegrationGate(

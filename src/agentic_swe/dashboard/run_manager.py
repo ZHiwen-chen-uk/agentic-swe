@@ -1627,6 +1627,9 @@ class CockpitRuntime:
             amendment_callback=lambda req, st: self.steering.wait_for_amendment_approval(
                 req, st, timeout_sec=3600
             ),
+            dependency_callback=lambda req, st: self.steering.wait_for_dependency_approval(
+                req, st, timeout_sec=3600
+            ),
             steering_callback=self.steering.as_callback(event_bus=event_bus),
             cli_worker_manager=self.cli_workers,
         )
@@ -2013,6 +2016,29 @@ class CockpitRuntime:
             request_id,
             ApprovalDecision(decision=dec_norm, note=note, decided_by="human"),  # type: ignore[arg-type]
         )
+        return {"ok": True, "resolved": resolved, "steering": self.steering.status_snapshot()}
+
+    def submit_dependency_approval(
+        self, request_id: str, decision: str, note: str = ""
+    ) -> dict[str, Any]:
+        """The user's answer to an install request (the SWE equivalent of a permission prompt)."""
+        dec_norm = decision.strip().lower()
+        if dec_norm not in ("approved", "rejected"):
+            raise ValueError("decision must be 'approved' or 'rejected'.")
+        pending = {
+            r["request_id"]: r for r in self.steering.status_snapshot().get("pending_dependencies", [])
+        }
+        resolved = self.steering.submit_dependency_approval(
+            request_id,
+            ApprovalDecision(decision=dec_norm, note=note, decided_by="human"),  # type: ignore[arg-type]
+        )
+        req = pending.get(request_id, {})
+        self._record_control_audit("dependency_decision", {
+            "request_id": request_id, "decision": dec_norm, "note": note,
+            "package": req.get("package"), "purpose": req.get("purpose"),
+            "requested_by": req.get("requested_by"), "node_id": req.get("node_id"),
+            "resolved": resolved,
+        })
         return {"ok": True, "resolved": resolved, "steering": self.steering.status_snapshot()}
 
     def get_cli_workers_status(self) -> dict[str, Any]:

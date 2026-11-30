@@ -5536,6 +5536,19 @@
       });
       fetchCockpitStatus();
     }
+    async function decideDependency(requestId, decision) {
+      let note = "Decided in Cockpit";
+      if (decision === "rejected") {
+        const reason = prompt("拒绝原因（会反馈给 Agent，可留空）：", "");
+        if (reason === null) return;
+        if (reason.trim()) note = reason.trim();
+      }
+      await fetch("/api/approvals/dependency", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request_id: requestId, decision, note }),
+      });
+      fetchCockpitStatus();
+    }
     async function decideBudget(approved, addUsd = null) {
       let amount = 0;
       if (approved) {
@@ -5689,8 +5702,9 @@
       // Inline Approval Banner inside Codex thread (Budget Warning + Plan Approval + Amendments)
       const appSlot = document.getElementById("inlineApprovalSlot");
       const pendingAmends = steer.pending_amendments || [];
+      const pendingDeps = steer.pending_dependencies || [];
       const pendingBudget = steer.waiting_budget_approval ? steer.pending_budget_request : null;
-      if (pendingBudget || steer.waiting_plan_approval || pendingAmends.length) {
+      if (pendingBudget || steer.waiting_plan_approval || pendingAmends.length || pendingDeps.length) {
         document.getElementById("welcomeHero").style.display = "none";
         const budgetSig = pendingBudget
           ? `${pendingBudget.run_id || ""}:${pendingBudget.spent_usd}:${pendingBudget.budget_usd}:${steer.waiting_plan_approval}:${pendingAmends.length}`
@@ -5733,7 +5747,7 @@
               </div>
             `;
           }
-          if (steer.waiting_plan_approval || pendingAmends.length) {
+          if (steer.waiting_plan_approval || pendingAmends.length || pendingDeps.length) {
             html += '<div class="approval-inline">';
             if (steer.waiting_plan_approval) {
               html += `
@@ -5745,6 +5759,25 @@
                   <div style="display:flex;gap:6px;">
                     <button class="success" onclick="decidePlan('approved')">✓ 批准执行</button>
                     <button class="danger" onclick="decidePlan('rejected')">✕ 驳回</button>
+                  </div>
+                </div>
+              `;
+            }
+            for (const dep of pendingDeps) {
+              const who = dep.requested_by === "coder" ? "核心开发" : "质量测试";
+              const kind = dep.purpose === "runtime"
+                ? "运行时依赖（批准后会写入 pyproject.toml）"
+                : "开发工具（只安装到项目虚拟环境）";
+              html += `
+                <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <div style="min-width:0;">
+                    <strong>📦 申请安装未声明的依赖：<code class="mono">${escapeHtml(dep.package)}</code></strong>
+                    <div style="font-size:12px;color:var(--muted);margin-top:3px;">${escapeHtml(who)}申请 · ${escapeHtml(kind)}</div>
+                    <div style="font-size:12px;color:var(--muted);margin-top:3px;white-space:pre-wrap;">${escapeHtml(dep.reason || "")}</div>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <button class="success" onclick="decideDependency('${escapeHtml(dep.request_id)}','approved')">批准安装并继续</button>
+                    <button class="danger" onclick="decideDependency('${escapeHtml(dep.request_id)}','rejected')">拒绝</button>
                   </div>
                 </div>
               `;

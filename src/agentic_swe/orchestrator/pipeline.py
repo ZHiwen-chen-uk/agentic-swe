@@ -20,7 +20,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -49,6 +49,7 @@ from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import (
     ApprovalDecision,
     ContractAmendmentRequest,
+    DependencyRequest,
     NodeFailureRecord,
     PipelineStatus,
     ProjectState,
@@ -57,6 +58,11 @@ from agentic_swe.core.state import (
 )
 from agentic_swe.knowledge.context_packer import ContextPacker
 from agentic_swe.orchestrator.audit_service import ReadOnlyAuditService
+from agentic_swe.orchestrator.dependency_service import (
+    DependencyApprovalCallback,
+    DependencyService,
+    dependency_notes,
+)
 from agentic_swe.orchestrator.gates import (
     IntegrationGate,
     IntegrationGateConfig,
@@ -104,6 +110,9 @@ class PipelineConfig(BaseModel):
     coder_context_budget_chars: int = Field(default=24_000, gt=500)
     tester_context_budget_chars: int = Field(default=16_000, gt=500)
     auto_init_git: bool = True
+    # Install packages the target project itself declares (dev extras / dependency groups /
+    # requirements files) when they are missing. Anything undeclared always asks the user.
+    auto_install_declared_deps: bool = True
     shell_timeout_sec: float = Field(default=60.0, gt=0.0)
     shell_allowlist_mode: bool = False
     executor_backend: ExecutorBackend = "local"
@@ -193,6 +202,7 @@ class _NodeRun:
     amendment_notes_for_tester: str = ""
     amendment_attempts: int = 0
     deferred_arbitration_sec: float | None = None
+    tried_packages: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -236,7 +246,9 @@ class SerialPipeline:
         amendment_callback: AmendmentApprovalCallback | None = None,
         steering_callback: SteeringCallback | None = None,
         cli_worker_manager: CLISubscriptionManager | None = None,
+        dependency_callback: DependencyApprovalCallback | None = None,
     ) -> None:
+        self.dependency_callback = dependency_callback
         self.workspace_root = Path(workspace_root).resolve()
         if not self.workspace_root.exists():
             raise FileNotFoundError(f"Workspace root does not exist: {self.workspace_root}")
@@ -500,6 +512,7 @@ class SerialPipeline:
         *,
         plan_approval: ApprovalDecision | None = None,
         amendment_decisions: dict[str, ApprovalDecision] | None = None,
+        dependency_decisions: dict[str, ApprovalDecision] | None = None,
         retry_node_id: str | None = None,
         retry_mode: Literal["repair", "verify"] = "repair",
     ) -> PipelineResult:
@@ -547,13 +560,33 @@ class SerialPipeline:
                         req.decision_note = dec.note
                         req.decided_by = dec.decided_by
 
-        if state.pending_amendments():
+        if dependency_decisions:
+            bus = self._explicit_event_bus or EventBus(
+                run_id=state.run_id, events_path=run_dir / "events.jsonl"
+            )
+            service = self._dependency_service()
+            declared_any = False
+            for dep in state.pending_dependency_requests():
+                dec = dependency_decisions.get(dep.request_id)
+                if dec is not None and dec.decision in ("approved", "rejected"):
+                    service.apply_decision(dep, dec, event_bus=bus)
+                    declared_any |= dep.purpose == "runtime" and dep.declared_in_project
+                    if dep.status != "installed" and dep.requested_by == "coder":
+                        # The Coder must now work without the package.
+                        state.nodes[dep.node_id].next_role = "coder"
+                        state.nodes[dep.node_id].resume_stage = "coder"
+            if declared_any:
+                self._make_admin_executor(run_dir / "tool_logs").git_snapshot(
+                    "[wip] approved dependency declared in pyproject.toml"
+                )
+
+        if state.pending_amendments() or state.pending_dependency_requests():
             state.status = "waiting_for_approval"
             state.save(spath)
             return PipelineResult(status=state.status, state=state, state_path=str(spath),
                                   events_path=str(run_dir / "events.jsonl"),
                                   completed_nodes=state.completed_node_ids(),
-                                  message="测试修订仍在等待审查，尚未恢复执行。")
+                                  message="仍有测试修订或依赖安装在等待审批，尚未恢复执行。")
 
         preflight = self._preflight_environment(state, run_dir)
         if preflight is not None:
@@ -566,8 +599,8 @@ class SerialPipeline:
             raise ValueError("运行记录与当前工作区不一致。")
         if state.status not in {"escalated", "aborted", "paused"}:
             raise ValueError("只有已中断、失败或暂停的任务可以从节点继续。")
-        if state.pending_amendments():
-            raise ValueError("存在待审批的测试修订，请先处理审批。")
+        if state.pending_amendments() or state.pending_dependency_requests():
+            raise ValueError("存在待审批的测试修订或依赖安装，请先处理审批。")
         node = state.nodes.get(node_id)
         if node is None or node_id not in state.execution_order:
             raise ValueError("未找到所选任务节点。")
@@ -683,12 +716,45 @@ class SerialPipeline:
             req.applied = False
             req.restored_from_empty_turn = True
 
+    def _dependency_service(self) -> DependencyService:
+        return DependencyService(
+            self.workspace_root, gate_config=self.config.gate, venv_path=self.venv_path,
+            auto_install_declared=self.config.auto_install_declared_deps,
+            approval_callback=self.dependency_callback,
+        )
+
+    def _pause_for_dependency(
+        self, state: ProjectState, node: TaskNode, req: DependencyRequest, event_bus: EventBus,
+        state_path: Path, events_path: Path,
+    ) -> PipelineResult:
+        """Park the run until the user decides on an undeclared package (work is kept)."""
+        state.status = "waiting_for_approval"
+        state.escalation_summary = (
+            f"等待批准安装未声明的依赖「{req.package}」（{req.requested_by} 申请：{req.reason[:300]}）。"
+            "批准后会安装并从暂停处继续；拒绝后 Agent 将改用其他方案。"
+        )
+        self._sync_cost_summary(state)
+        state.save(state_path)
+        event_bus.emit("WAIT_FOR_APPROVAL", node_id=node.id, role=req.requested_by,
+                       summary=state.escalation_summary,
+                       data={"dependency_request": req.model_dump()})
+        return PipelineResult(status=state.status, state=state, state_path=str(state_path),
+                              events_path=str(events_path),
+                              completed_nodes=state.completed_node_ids(),
+                              message=state.escalation_summary)
+
     def _preflight_environment(self, state: ProjectState, run_dir: Path) -> PipelineResult | None:
         """Validate the runner before the first planning/model call, preserving the workspace."""
         if self.config.read_only_audit or not self.config.gate.preflight_environment:
             return None
         events_path, state_path = run_dir / "events.jsonl", run_dir / "state.json"
         bus = self._explicit_event_bus or EventBus(run_id=state.run_id, events_path=events_path)
+        # Missing tools the project itself declares are installed before anything runs.
+        self._dependency_service().install_declared_tools(
+            [state.goal, *(t for n in state.nodes.values() if n.status != "completed"
+                           for t in (n.description, *n.acceptance_criteria))],
+            event_bus=bus,
+        )
         gate = IntegrationGate(self.workspace_root, config=self.config.gate,
                                venv_path=self.venv_path, log_dir=run_dir / "tool_logs")
         check = gate.preflight()
@@ -1261,6 +1327,10 @@ class SerialPipeline:
                 "base_sha": node_base_sha,
             },
         )
+        self._dependency_service().install_declared_tools(
+            [node.title, node.description, *node.acceptance_criteria],
+            event_bus=event_bus, node_id=node.id,
+        )
 
         for req in state.amendment_requests:
             if req.node_id == node.id and req.restored_from_empty_turn and not req.applied:
@@ -1306,6 +1376,9 @@ class SerialPipeline:
                 amendment_notes_for_coder += (
                     f"- Rejected amendment `{req.request_id}`: {req.decision_note}\n"
                 )
+        dep_notes = dependency_notes(state, node.id)
+        amendment_notes_for_coder += dep_notes
+        amendment_notes_for_tester += dep_notes
 
         run = _NodeRun(
             state=state, node=node, admin_exec=admin_exec, event_bus=event_bus,
@@ -1751,6 +1824,25 @@ class SerialPipeline:
             note = f"- {amend_req.status}: {amend_req.proposed_change} ({amend_req.decision_note})\n"
             run.amendment_notes_for_tester += note
             run.amendment_notes_for_coder += note
+
+        # A new third-party package is the user's call (declared ones install automatically).
+        if coder_report is not None and coder_report.dependency_request is not None:
+            draft = coder_report.dependency_request
+            dep = self._dependency_service().request(
+                state, node, package=draft.package, reason=draft.reason, purpose=draft.purpose,
+                requested_by="coder", event_bus=event_bus,
+            )
+            if dep.status == "pending":
+                node.next_role = "tester"  # the Coder's edits stand; verify once decided
+                node.resume_stage = "tester"
+                return self._pause_for_dependency(state, node, dep, event_bus,
+                                                  state_path, events_path), None
+            if dep.status == "installed" and dep.purpose == "runtime" and dep.declared_in_project:
+                # The orchestrator edited pyproject.toml; record it so role audits keep it.
+                run.admin_exec.git_snapshot(f"[wip] {node.id} dependency {dep.package}")
+            note = dependency_notes(state, node.id)
+            run.amendment_notes_for_coder += note
+            run.amendment_notes_for_tester += note
 
         # If Coder failed before producing valid output (e.g. max_steps / validation_failed)
         if coder_res is not None and coder_res.status != "completed":
@@ -2348,14 +2440,32 @@ class SerialPipeline:
         )
         if tool_gap:
             tool = missing_command(tester_text)
+            node.next_role = "tester"
+            node.resume_stage = "tester"
+            if tool and tool not in run.tried_packages:
+                # Declared -> installed now; otherwise the user is asked, like a permission
+                # prompt. Either way only the Tester re-runs; no repair round is spent.
+                run.tried_packages.add(tool)
+                req = self._dependency_service().request(
+                    state, node, package=tool, purpose="tool", requested_by="tester",
+                    reason=f"验收需要运行「{tool}」，目标环境未安装。Tester 报告：{tester_text[:600]}",
+                    event_bus=event_bus,
+                )
+                if req.status == "pending":
+                    return self._pause_for_dependency(state, node, req, event_bus,
+                                                      state_path, events_path), None
+                if req.status == "installed":
+                    state.save(state_path)
+                    return _NEXT_ROUND
+                tool_note = f"（{req.status}：{req.decision_note or req.install_log[-200:]}）"
+            else:
+                tool_note = ""
             raw_failure += (
                 "\n\n[environment] 确定性门禁已通过，但质量测试无法执行验收所需的工具"
-                + (f"「{tool}」" if tool else "")
+                + (f"「{tool}」" if tool else "") + tool_note
                 + "（目标环境未安装或不可用）。已保留现场，未交回核心开发修改代码；"
                 "请安装该工具或调整验收条件后，选择“手动修复后验证”。"
             )
-            node.next_role = "tester"
-            node.resume_stage = "tester"
         if gate_report.failure_origin == "environment" or environment_failure(raw_failure) or tool_gap:
             failure_source = "environment"
         elif node.next_role == "tester":

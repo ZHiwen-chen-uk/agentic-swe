@@ -11,6 +11,7 @@ Endpoints:
 - POST   /api/steering                        -> Live PAUSE / RESUME / INJECT_HINT / ABORT
 - POST   /api/approvals/plan                  -> Live approve/reject WAIT_FOR_APPROVAL
 - POST   /api/approvals/amendment             -> Live approve/reject ContractAmendmentRequest
+- POST   /api/approvals/dependency            -> Live approve/reject an undeclared package install
 - GET    /api/events/recent                   -> Recent pipeline events
 - GET    /api/events/stream                   -> Server-Sent Events (SSE) live stream
 - GET    /api/knowledge/snapshot              -> AST Repo Map + Wiki staleness + Preferences
@@ -87,6 +88,12 @@ class PlanApprovalRequest(BaseModel):
 
 
 class AmendmentApprovalRequest(BaseModel):
+    request_id: str = Field(..., min_length=1)
+    decision: Literal["approved", "rejected"]
+    note: str = ""
+
+
+class DependencyApprovalRequest(BaseModel):
     request_id: str = Field(..., min_length=1)
     decision: Literal["approved", "rejected"]
     note: str = ""
@@ -420,6 +427,7 @@ class DashboardApp:
                 "/api/steering",
                 "/api/approvals/plan",
                 "/api/approvals/amendment",
+                "/api/approvals/dependency",
                 "/api/approvals/budget",
                 "/api/knowledge/preferences/resolve",
                 "/api/cockpit/roster/register",
@@ -660,6 +668,16 @@ class DashboardApp:
                 try:
                     req = AmendmentApprovalRequest.model_validate(raw_data)
                     res = self.runtime.submit_amendment_approval(
+                        req.request_id, req.decision, req.note
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/approvals/dependency" and self.runtime is not None:
+                try:
+                    req = DependencyApprovalRequest.model_validate(raw_data)
+                    res = self.runtime.submit_dependency_approval(
                         req.request_id, req.decision, req.note
                     )
                     return self._json_resp(HTTPStatus.OK, res)

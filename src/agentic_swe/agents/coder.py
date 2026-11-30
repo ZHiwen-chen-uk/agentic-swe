@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from agentic_swe.agents.base_agent import AgentRunResult, BaseAgent, SteeringSignal
 from agentic_swe.core.llm_router import LLMRouter
-from agentic_swe.core.state import ContractAmendmentRequest, TaskNode
+from agentic_swe.core.state import ContractAmendmentRequest, DependencyDraft, TaskNode
 from agentic_swe.knowledge.context_packer import ContextPacket
 from agentic_swe.tools.executor import BaseExecutor
 
@@ -27,6 +27,12 @@ Permissions & Hard Rules:
 - If you discover a genuine bug in a locked contract test or an impossible contract requirement,
   DO NOT hack around it or touch `tests/` — instead fill `amendment_request` in your JSON report
   with the target test file(s), root-cause reason, and proposed change.
+- Never install packages yourself (no `pip install` in the shell). Packages the project already
+  declares are installed by the orchestrator. If a well-established third-party library would
+  clearly avoid re-implementing non-trivial functionality, fill `dependency_request`
+  (`package`: bare PyPI name, `reason`: what it replaces and why it is worth a new dependency).
+  The user approves or rejects it; until approved, do not import it. Prefer the standard library
+  and existing project dependencies.
 - Return ONLY a valid JSON object conforming strictly to `CoderReport`.
 """
 
@@ -55,6 +61,7 @@ class CoderReport(BaseModel):
     modified_files: list[str] = Field(default_factory=list)
     notes: str = ""
     amendment_request: ContractAmendmentDraft | None = None
+    dependency_request: DependencyDraft | None = None
 
 
 def build_coder_task_prompt(
