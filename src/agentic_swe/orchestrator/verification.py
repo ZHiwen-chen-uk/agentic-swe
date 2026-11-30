@@ -5,13 +5,17 @@ from __future__ import annotations
 import ast
 import copy
 import hashlib
+import io
 import json
 import os
 import re
 import subprocess
+import tokenize
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 from agentic_swe.tools.schemas import DEFAULT_SKIP_DIRS, is_test_infrastructure
 from agentic_swe.tools.scrubber import win_subprocess_kwargs
@@ -54,6 +58,27 @@ def environment_failure(output: str, exit_code: int | None = None) -> bool:
     )
 
 
+_MISSING_COMMAND_RES = (
+    re.compile(r"'([^'\s]+)' 不是内部或外部命令"),
+    re.compile(r"'([^'\s]+)' is not recognized as an internal or external command", re.IGNORECASE),
+    re.compile(r"(?:^|[\s:])([\w.-]+): (?:command )?not found\b", re.MULTILINE),
+    re.compile(r"The term '([^'\s]+)' is not recognized as (?:the )?name of a cmdlet", re.IGNORECASE),
+    re.compile(r"No module named '?([\w.]+)'?"),
+)
+
+
+def missing_command(text: str) -> str | None:
+    """Name of a tool a worker could not run because it is not installed, if any.
+
+    Only meaningful once the deterministic gate has passed: then a missing tool is an
+    environment gap, not a product defect (a product ImportError would fail the gate).
+    """
+    for pattern in _MISSING_COMMAND_RES:
+        if match := pattern.search(text or ""):
+            return match.group(1)
+    return None
+
+
 def ruff_diagnostics(output: str) -> list[tuple[str, str, int]]:
     """Read Ruff's default diagnostics; fail closed on incomplete or mixed output."""
     lines = output.splitlines()
@@ -76,13 +101,49 @@ def ruff_diagnostics(output: str) -> list[tuple[str, str, int]]:
     return results
 
 
+_LINE_LIMIT_RE = re.compile(r"E501 Line too long \(\d+ > (\d+)\)")
+_COMPARE_OPS: dict[type[ast.cmpop], str] = {
+    ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=",
+    ast.Is: "is", ast.IsNot: "is not", ast.In: "in", ast.NotIn: "not in",
+}
+
+
+def _render_assert(stmt: ast.Assert, source: str, indent: str, limit: int) -> list[str] | None:
+    """Lay out one assert within ``limit`` columns, or ``None`` if no simple layout fits."""
+    test = ast.get_source_segment(source, stmt.test)
+    msg = ast.get_source_segment(source, stmt.msg) if stmt.msg is not None else None
+    if test is None or "\n" in test or (msg is not None and "\n" in msg):
+        return None
+    tail = f", {msg}" if msg is not None else ""
+    inner = indent + "    "
+    candidates = [[f"{indent}assert (", f"{inner}{test}", f"{indent}){tail}"]]
+    node = stmt.test
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        left = ast.get_source_segment(source, node.left)
+        right = ast.get_source_segment(source, node.comparators[0])
+        op = _COMPARE_OPS.get(type(node.ops[0]))
+        if left and right and op and "\n" not in left + right:
+            candidates.append([f"{indent}assert (", f"{inner}{left}", f"{inner}{op} {right}",
+                               f"{indent}){tail}"])
+    for lines in candidates:
+        if all(len(line) <= limit for line in lines):
+            return lines
+    return None
+
+
 def repair_long_test_assertions(root: Path, output: str, allowed_files: set[str]) -> list[str]:
-    """Wrap simple E501 assertions only when the full Python AST is unchanged."""
+    """Re-lay out over-long assert statements in tests; apply only if the AST is unchanged.
+
+    Works on the whole enclosing ``assert`` statement, so an assertion that was already
+    wrapped in parentheses but is still too long is split at its comparison operator.
+    """
     diagnostics = ruff_diagnostics(output)
     if not diagnostics or any(
         code != "E501" or path not in allowed_files for code, path, _ in diagnostics
     ):
         return []
+    limit_match = _LINE_LIMIT_RE.search(output)
+    limit = int(limit_match.group(1)) if limit_match else 88
     changes: dict[Path, bytes] = {}
     for rel in sorted({path for _, path, _ in diagnostics}):
         path = (root / rel).resolve()
@@ -95,29 +156,184 @@ def repair_long_test_assertions(root: Path, output: str, allowed_files: set[str]
         try:
             original = path.read_bytes()
             source = original.decode("utf-8")
-            before = ast.dump(ast.parse(source, type_comments=True), include_attributes=False)
+            tree = ast.parse(source, type_comments=True)
+            before = ast.dump(tree, include_attributes=False)
             lines = source.splitlines(keepends=True)
-            for line_no in sorted({n for _, p, n in diagnostics if p == rel}, reverse=True):
-                if not 1 <= line_no <= len(lines):
+            eol = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+            comment_rows = {
+                tok.start[0] for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+                if tok.type == tokenize.COMMENT
+            }
+            asserts = [n for n in ast.walk(tree) if isinstance(n, ast.Assert)]
+            targets: dict[int, ast.Assert] = {}
+            for line_no in {n for _, p, n in diagnostics if p == rel}:
+                enclosing = [a for a in asserts
+                             if a.lineno <= line_no <= (a.end_lineno or a.lineno)]
+                if not enclosing:
                     return []
-                line = lines[line_no - 1]
-                match = re.fullmatch(r"([ \t]*)assert ([^\r\n#]+)(\r?\n)?", line)
-                if not match:
+                stmt = min(enclosing, key=lambda a: (a.end_lineno or a.lineno) - a.lineno)
+                targets[stmt.lineno] = stmt
+            for first in sorted(targets, reverse=True):
+                stmt = targets[first]
+                last = stmt.end_lineno or first
+                head, tail = lines[first - 1], lines[last - 1]
+                indent = head[: stmt.col_offset]
+                end_col = stmt.end_col_offset or 0
+                if (indent.strip() or tail[end_col:].strip()
+                        or comment_rows & set(range(first, last + 1))):
+                    return []  # Shares its lines with other code or comments.
+                rendered = _render_assert(stmt, source, indent, limit)
+                if rendered is None:
                     return []
-                indent, expression, newline = match.groups()
-                eol = newline or "\n"
-                lines[line_no - 1] = (
-                    f"{indent}assert ({eol}{indent}    {expression}{eol}{indent}){newline or ''}"
-                )
+                lines[first - 1:last] = [line + eol for line in rendered]
             updated = "".join(lines)
             if ast.dump(ast.parse(updated, type_comments=True), include_attributes=False) != before:
                 return []
             changes[path] = updated.encode("utf-8")
-        except (OSError, UnicodeError, SyntaxError, ValueError):
+        except (OSError, UnicodeError, SyntaxError, ValueError, tokenize.TokenError):
             return []
     for path, content in changes.items():
         path.write_bytes(content)
     return sorted({p for _, p, _ in diagnostics})
+
+
+class _CheckLike(Protocol):
+    name: str
+    passed: bool
+    output: str
+    error: str | None
+    log_path: str | None
+
+
+_PYTEST_LOCATION_RE = re.compile(r"^(\S+\.py):(\d+): (\w+(?:Error|Exception|Exit)?\w*)$")
+_PYTEST_SUMMARY_RE = re.compile(r"^=*\s*(\d+ (?:failed|passed|error|errors)\b.*?)\s*=*$")
+_MYPY_LOCATION_RE = re.compile(r"^\S+\.pyi?:\d+: (?:error|note):")
+_RUFF_HEADER_RE = re.compile(r"^([A-Z]{1,4}\d{3,4}) (?:\[\*\] )?(.+)$")
+_RUFF_LOCATION_RE = re.compile(r"^\s*-->\s+(.+?):(\d+):(\d+)\s*$")
+
+
+def _clip(lines: list[str], budget: int) -> str:
+    out: list[str] = []
+    used = 0
+    for line in lines:
+        if used + len(line) + 1 > budget:
+            out.append(f"... ({len(lines) - len(out)} more lines in the full log)")
+            break
+        out.append(line)
+        used += len(line) + 1
+    return "\n".join(out)
+
+
+def _pytest_digest(output: str) -> list[str]:
+    """Distinct exception lines (with counts), where they were raised, and failing test ids."""
+    lines = output.splitlines()
+    errors: dict[str, int] = {}
+    locations: dict[str, int] = {}
+    failed: list[str] = []
+    summary = ""
+    for line in lines:
+        stripped = line.strip()
+        if line.startswith("E ") and stripped[1:].strip():
+            message = stripped[1:].strip()
+            errors[message] = errors.get(message, 0) + 1
+        elif _PYTEST_LOCATION_RE.match(stripped):
+            locations[stripped] = locations.get(stripped, 0) + 1
+        elif stripped.startswith(("FAILED ", "ERROR ")):
+            failed.append(stripped.split(" - ", 1)[0])
+        elif (m := _PYTEST_SUMMARY_RE.match(stripped)) and ("failed" in stripped or "error" in stripped):
+            summary = m.group(1)
+    out: list[str] = []
+    if summary:
+        out.append(f"Result: {summary}")
+    if errors:
+        out.append("Distinct errors (count x message):")
+        out.extend(f"  {n} x {msg}" for msg, n in sorted(errors.items(), key=lambda kv: -kv[1]))
+    if locations:
+        out.append("Raised at:")
+        out.extend(f"  {loc}" + (f"  (x{n})" if n > 1 else "")
+                   for loc, n in sorted(locations.items(), key=lambda kv: -kv[1]))
+    if failed:
+        out.append(f"Failing tests ({len(failed)}):")
+        out.extend(f"  {t}" for t in failed)
+    return out
+
+
+def _mypy_digest(output: str) -> list[str]:
+    """Type errors with wrapped continuation lines joined; source excerpts dropped."""
+    entries: list[str] = []
+    for line in output.splitlines():
+        if _MYPY_LOCATION_RE.match(line):
+            entries.append(line.strip())
+        elif entries and line and not line[0].isspace() and not line.startswith(("Found ", "Success")):
+            entries[-1] += " " + line.strip()  # mypy wraps long messages onto the next line
+        elif line.startswith("Found "):
+            entries.append(line.strip())
+    errors = [e for e in entries if ": error:" in e or e.startswith("Found ")]
+    notes = [e for e in entries if ": note:" in e]
+    return errors + notes[:12]
+
+
+def _ruff_digest(output: str) -> tuple[list[str], list[str]]:
+    """Split Ruff findings into (source, tests) as `path:line CODE message` lines."""
+    src: list[str] = []
+    tests: list[str] = []
+    pending: tuple[str, str] | None = None
+    for line in output.splitlines():
+        if m := _RUFF_HEADER_RE.match(line):
+            pending = (m.group(1), m.group(2))
+        elif pending and (loc := _RUFF_LOCATION_RE.match(line)):
+            path = loc.group(1).replace("\\", "/")
+            entry = f"{path}:{loc.group(2)} {pending[0]} {pending[1]}"
+            (tests if path.startswith("tests/") else src).append(entry)
+            pending = None
+    return src, tests
+
+
+def failure_digest(checks: Sequence[_CheckLike], *, budget: int = 3600) -> str:
+    """Role-useful summary of failed gate checks that always fits the feedback budget.
+
+    The raw combined output used to be cut at a fixed length, which on large pytest or
+    mypy output dropped the one line the next worker needed (e.g. the actual TypeError).
+    Each failed check now gets its own share, behavior failures first, test-file lint last
+    (it belongs to the Tester, never the Coder). Full logs stay available by path.
+    """
+    failed = [c for c in checks if not c.passed]
+    if not failed:
+        return ""
+    order = {"regression_tests": 0, "independent_acceptance": 1, "typecheck": 2, "linter": 3}
+    failed.sort(key=lambda c: order.get(c.name, -1))
+    sections: list[tuple[str, list[str], str | None]] = []
+    test_lint: list[str] = []
+    for check in failed:
+        output = check.output or ""
+        if check.name in {"regression_tests", "independent_acceptance"}:
+            body = _pytest_digest(output)
+        elif check.name == "typecheck":
+            body = _mypy_digest(output)
+        elif check.name == "linter":
+            body, test_lint = _ruff_digest(output)
+            if not body and not test_lint:
+                body = output.splitlines()
+        else:
+            body = output.splitlines()
+        if not body and check.name == "linter":
+            continue
+        if not body:
+            body = (check.error or "FAILED").splitlines() + output.splitlines()
+        sections.append((f"[{check.name}] {check.error or 'FAILED'}", body, check.log_path))
+    if test_lint:
+        sections.append((
+            "[linter:tests] Test-file style issues (Tester fixes these; Coder must not edit tests/)",
+            test_lint, None,
+        ))
+    share = max(400, budget // max(1, len(sections)))
+    parts = []
+    for header, body, log_path in sections:
+        text = header + "\n" + _clip(body, share - len(header) - 80)
+        if log_path:
+            text += f"\n(full log: {log_path})"
+        parts.append(text)
+    return "\n\n".join(parts)[:budget]
 
 
 _SAFE_FORMAT_FIX_CODES = frozenset({"I001", "W291", "W292", "W293", "W391"})

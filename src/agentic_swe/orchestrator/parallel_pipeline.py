@@ -52,6 +52,7 @@ from agentic_swe.orchestrator.pipeline import (
     PlanApprovalCallback,
     SerialPipeline,
     SteeringCallback,
+    gate_feedback,
 )
 from agentic_swe.orchestrator.recovery_service import preserves_work, preserving_failure_origin
 from agentic_swe.orchestrator.validators import validate_task_dag
@@ -1120,7 +1121,7 @@ class ParallelDAGPipeline(SerialPipeline):
                             failed_node_id=nid,
                             reason=(
                                 f"节点「{nid}」合并后集成回归失败："
-                                f"{gate_report.combined_failure_output[:1200]}"
+                                f"{gate_feedback(gate_report)[:1200]}"
                             ),
                             admin_exec=admin_exec,
                             event_bus=event_bus,

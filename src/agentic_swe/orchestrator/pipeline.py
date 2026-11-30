@@ -67,8 +67,10 @@ from agentic_swe.orchestrator.recovery_service import RecoveryService
 from agentic_swe.orchestrator.run_context import ExecutorBackend, RunContext, build_role_executor
 from agentic_swe.orchestrator.verification import (
     environment_failure,
+    failure_digest,
     locked_test_preservation_issues,
     manifest_digest,
+    missing_command,
     repair_test_formatting,
     workspace_manifest,
 )
@@ -151,6 +153,11 @@ class PipelineResult(BaseModel):
     events_path: str
     completed_nodes: list[str] = Field(default_factory=list)
     message: str = ""
+
+
+def gate_feedback(report: IntegrationGateReport) -> str:
+    """What the next worker is told about a failed gate (structured, never head-truncated)."""
+    return failure_digest(report.checks) or report.combined_failure_output[:3600]
 
 
 _NEXT_ROUND: Literal["next_round"] = "next_round"
@@ -2157,7 +2164,7 @@ class SerialPipeline:
                                  "verified_passed": gate_report.passed,
                                  "evidence_id": gate_report.evidence_id})
         if not gate_report.passed:
-            node.last_tester_summary = "验证未通过：" + gate_report.combined_failure_output[:600]
+            node.last_tester_summary = "验证未通过：" + gate_feedback(gate_report)[:600]
         elif no_edit_feedback:
             node.last_tester_summary = no_edit_feedback
 
@@ -2309,7 +2316,7 @@ class SerialPipeline:
             )
         if not gate_report.passed:
             failure_source = "integration_gate"
-            failure_chunks.append(gate_report.combined_failure_output)
+            failure_chunks.append(gate_feedback(gate_report))
         elif tester_report is not None and not tester_report.passed:
             t_msg = tester_report.failure_output or tester_report.summary
             if t_msg:
@@ -2328,7 +2335,28 @@ class SerialPipeline:
                 state, node, state_path, events_path, event_bus, round_num, raw_failure,
             ), None
 
-        if gate_report.failure_origin == "environment" or environment_failure(raw_failure):
+        # The gate passed but the Tester could not run a tool the acceptance criteria name
+        # (e.g. pyright not installed): that is an environment gap. Sending it to the Coder
+        # only invites changes to code that already verifies green.
+        tester_text = (
+            f"{tester_report.failure_output}\n{tester_report.summary}" if tester_report else ""
+        )
+        tool_gap = (
+            gate_report.passed and tester_report is not None and not tester_report.passed
+            and (tester_report.failure_origin == "environment"
+                 or missing_command(tester_text) is not None)
+        )
+        if tool_gap:
+            tool = missing_command(tester_text)
+            raw_failure += (
+                "\n\n[environment] 确定性门禁已通过，但质量测试无法执行验收所需的工具"
+                + (f"「{tool}」" if tool else "")
+                + "（目标环境未安装或不可用）。已保留现场，未交回核心开发修改代码；"
+                "请安装该工具或调整验收条件后，选择“手动修复后验证”。"
+            )
+            node.next_role = "tester"
+            node.resume_stage = "tester"
+        if gate_report.failure_origin == "environment" or environment_failure(raw_failure) or tool_gap:
             failure_source = "environment"
         elif node.next_role == "tester":
             failure_source = "test_authoring"
