@@ -1148,8 +1148,13 @@ class CLISubscriptionManager:
         node_id: str,
         prompt: str,
         abort_check: Callable[[], bool] | None = None,
+        hard_timeout_sec: float | None = None,
     ) -> CLITurnResult:
-        """Execute a single non-interactive coding turn on the specified VIP CLI seat."""
+        """Execute a single non-interactive coding turn on the specified VIP CLI seat.
+
+        ``hard_timeout_sec`` lets the caller shrink the seat's hard limit to the time the
+        node actually has left; it never extends the configured limit.
+        """
         spec = CLI_SEAT_SPEC_MAP.get(seat_id)
         if spec is None:
             raise ValueError(f"Unknown CLI seat '{seat_id}'.")
@@ -1169,6 +1174,11 @@ class CLISubscriptionManager:
 
         wt = Path(worktree_path).resolve()
         argv, stdin_payload = build_cli_command(seat_id, bin_path, wt, prompt)
+        hard_limit = (
+            self.hard_timeout_sec if hard_timeout_sec is None
+            else max(1.0, min(self.hard_timeout_sec, hard_timeout_sec))
+        )
+        idle_limit = min(self.idle_timeout_sec, hard_limit)
 
         try:
             if self._runner_fn is not None:
@@ -1177,8 +1187,8 @@ class CLISubscriptionManager:
                     argv,
                     wt,
                     stdin_payload,
-                    self.hard_timeout_sec,
-                    self.idle_timeout_sec,
+                    hard_limit,
+                    idle_limit,
                 )
             else:
                 raw = _default_subprocess_runner(
@@ -1186,8 +1196,8 @@ class CLISubscriptionManager:
                     argv,
                     wt,
                     stdin_payload,
-                    self.hard_timeout_sec,
-                    self.idle_timeout_sec,
+                    hard_limit,
+                    idle_limit,
                     abort_check=abort_check,
                 )
         except OSError as exc:

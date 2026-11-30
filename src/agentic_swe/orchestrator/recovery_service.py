@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, get_args
 
 from agentic_swe.core.chinese_guard import (
     localize_breaker_reason,
@@ -25,6 +25,27 @@ from agentic_swe.tools.executor import LocalExecutor
 
 if TYPE_CHECKING:
     from agentic_swe.orchestrator.pipeline import PipelineResult
+
+RecoveryPreserved = Literal[
+    "timeout", "retry_failure", "external_validation", "static_checks", "test_authoring"
+]
+"""Why a stopped node kept its workspace (``verification_evidence["recovery_preserved"]``)."""
+
+PRESERVED_RECOVERY_MARKERS: frozenset[str] = frozenset(get_args(RecoveryPreserved))
+PRESERVING_FAILURE_ORIGINS: frozenset[str] = PRESERVED_RECOVERY_MARKERS | {"environment"}
+
+
+def preserving_failure_origin(node: TaskNode) -> str:
+    """The reason a stopped node's work is kept, else the source of its last failure."""
+    preserved = node.verification_evidence.get("recovery_preserved")
+    if isinstance(preserved, str) and preserved in PRESERVED_RECOVERY_MARKERS:
+        return preserved
+    return node.last_failure.source if node.last_failure else "unknown"
+
+
+def preserves_work(failure_origin: str, reason: str = "") -> bool:
+    """Single rule for serial and parallel recovery: keep the work instead of replanning."""
+    return failure_origin in PRESERVING_FAILURE_ORIGINS or environment_failure(reason)
 
 
 class RecoveryService:
@@ -129,8 +150,10 @@ class RecoveryService:
         )
         if decision.reason == "timeout" or node.retry_active or preserve_work:
             node.status = "blocked"
-            preserved = ("timeout" if decision.reason == "timeout"
-                         else "retry_failure" if node.retry_active else "static_checks")
+            preserved: RecoveryPreserved = (
+                "timeout" if decision.reason == "timeout"
+                else "retry_failure" if node.retry_active else "static_checks"
+            )
             node.verification_evidence["recovery_preserved"] = preserved
             state.status = "escalated"
             state.escalation_summary = (

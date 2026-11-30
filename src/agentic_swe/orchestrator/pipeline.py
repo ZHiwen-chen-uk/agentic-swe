@@ -14,6 +14,7 @@ Orchestrates:
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
 import subprocess
@@ -153,6 +154,8 @@ class PipelineResult(BaseModel):
 
 
 _NEXT_ROUND: Literal["next_round"] = "next_round"
+_MIN_CLI_TURN_SEC = 60.0
+"""Below this much remaining coder time a CLI session is not started (it would be killed)."""
 _PhaseResult = tuple["PipelineResult | None", "str | None"] | Literal["next_round"] | None
 """A phase either stops the node (terminal result / replan feedback), restarts the round
 loop (``_NEXT_ROUND``), or returns ``None`` to hand over to the next phase."""
@@ -1004,7 +1007,9 @@ class SerialPipeline:
         coder_model_override: str | None,
         preferred_cli_seat_id: str | None,
         has_api_fallback: bool,
+        deadline: float | None = None,
     ) -> tuple[CLITurnResult | None, PipelineResult | None]:
+        """Try VIP CLI seats in order; ``deadline`` (monotonic) caps every seat's hard limit."""
         if self.cli_worker_manager is None:
             return None, None
         cli_candidates = self.cli_worker_manager.get_candidate_seats(
@@ -1054,6 +1059,21 @@ class SerialPipeline:
 
             seat_id = seat["seat_id"]
             seat_title = seat["title"]
+            turn_limit = None if deadline is None else deadline - time.monotonic()
+            if turn_limit is not None and turn_limit < _MIN_CLI_TURN_SEC:
+                # Not enough node/phase time left for a CLI session; don't start one only
+                # to have it killed. The API coder (if any) or the phase timer takes over.
+                if has_api_fallback:
+                    event_bus.emit(
+                        "WORKER_FAILOVER", node_id=node.id, role="coder",
+                        summary=(f"剩余编码时间约 {max(0, int(turn_limit))} 秒，不足以启动会员 CLI，"
+                                 f"直接交由 {coder_model_override or 'API Coder'}。"),
+                        data={"from_worker_id": seat_id,
+                              "to_worker_id": coder_worker_id or "station_coder",
+                              "failure_kind": "insufficient_time",
+                              "remaining_sec": round(max(0.0, turn_limit), 1)},
+                    )
+                return None, None
             event_bus.emit(
                 "CODER_STARTED",
                 node_id=node.id,
@@ -1072,6 +1092,7 @@ class SerialPipeline:
                 node_id=node.id,
                 prompt=cli_prompt,
                 abort_check=_check_aborted,
+                hard_timeout_sec=turn_limit,
             )
             if outcome.ok:
                 # Guard against silent no-op CLI turns (e.g. CLI exits 0 after printing text without editing src/).
@@ -1107,6 +1128,27 @@ class SerialPipeline:
                         "cooldown_until": cd_until,
                     }
                 )
+
+            if outcome.failure_kind in ("timeout", "idle_timeout"):
+                kept = self._usable_partial_cli_work(coder_executor, node, turn_base_sha)
+                if kept:
+                    # Minutes of CLI work are worth more than a restart from scratch: keep the
+                    # syntax-valid in-scope edits and let Tester + gate judge them as usual.
+                    event_bus.emit(
+                        "CLI_PARTIAL_WORK_KEPT", node_id=node.id, role="coder",
+                        summary=(f"{seat_title} 超时停止，已保留其在允许范围内、语法有效的改动"
+                                 f"（{len(kept)} 个文件），交由质量测试验证。"),
+                        data={"worker_id": seat_id, "title": seat_title,
+                              "failure_kind": outcome.failure_kind, "files": kept,
+                              "cooldown_sec": outcome.cooldown_applied_sec,
+                              "cooldown_until": outcome.cooldown_until,
+                              "duration_ms": outcome.duration_ms},
+                    )
+                    return outcome.model_copy(update={
+                        "ok": True,
+                        "summary": (f"[{seat_title} 超时，保留部分改动：{', '.join(kept)}] "
+                                    + (outcome.summary or "")).strip(),
+                    }), None
 
             # Layer 3: Atomically discard any partial dirty edits made by failed CLI
             coder_executor.git_rollback(turn_base_sha)
@@ -1332,6 +1374,11 @@ class SerialPipeline:
             else "api_first"
         )
         coder_started = time.monotonic()
+        # A CLI session may use at most what is left of the coder phase and of the node.
+        cli_deadline = coder_started + min(
+            self.config.max_coder_phase_sec,
+            max(0.0, self.config.max_node_duration_sec - run.breaker.elapsed_sec),
+        )
 
         # 5-Layer Zero-Stall Dispatch respecting user-selected routing priority:
         # - cli_first: VIP CLIs -> backup VIP CLIs -> API CoderAgent
@@ -1356,6 +1403,7 @@ class SerialPipeline:
                 coder_model_override=coder_model_override,
                 preferred_cli_seat_id=preferred_cli_seat_id,
                 has_api_fallback=True,
+                deadline=cli_deadline,
             )
             if cli_term is not None:
                 return cli_term, None
@@ -1432,6 +1480,7 @@ class SerialPipeline:
                         coder_model_override=coder_model_override,
                         preferred_cli_seat_id=preferred_cli_seat_id,
                         has_api_fallback=False,
+                        deadline=cli_deadline,
                     )
                     if cli_term is not None:
                         return cli_term, None
@@ -2374,6 +2423,30 @@ class SerialPipeline:
             and not gate_report.failed_test_count
         )
 
+    def _usable_partial_cli_work(
+        self, coder_executor: LocalExecutor, node: TaskNode, turn_base_sha: str
+    ) -> list[str]:
+        """In-scope files a timed-out CLI changed, if every changed Python file still parses."""
+        paths = list(node.target_files) or ["src"]
+        diff = coder_executor.git_diff(base_ref=turn_base_sha, paths=paths, include_untracked=True)
+        if not diff.ok or not diff.metadata.get("has_diff"):
+            return []
+        tracked = self._run_git(["diff", "--name-only", "-z", turn_base_sha, "--", *paths])
+        untracked = self._run_git(["ls-files", "-z", "--others", "--exclude-standard", "--", *paths])
+        if tracked.returncode or untracked.returncode:
+            return []
+        changed = sorted((set(tracked.stdout.split("\0")) | set(untracked.stdout.split("\0"))) - {""})
+        for rel in changed:
+            path = (self.workspace_root / rel).resolve()
+            if not path.is_relative_to(self.workspace_root):
+                return []
+            if path.suffix == ".py" and path.is_file():
+                try:
+                    ast.parse(path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeError, SyntaxError, ValueError):
+                    return []  # A half-written file is not a head start.
+        return changed
+
     def _locked_test_snapshots(self, paths: list[str]) -> dict[str, bytes]:
         """Capture locked node tests before a Tester turn (the reference for append-only)."""
         snapshots: dict[str, bytes] = {}
@@ -2557,7 +2630,7 @@ class SerialPipeline:
 
     def _stop_node_preserving_work(
         self, state: ProjectState, node: TaskNode, state_path: Path, events_path: Path,
-        event_bus: EventBus, *, reason: str, category: str,
+        event_bus: EventBus, *, reason: str, category: Literal["timeout", "test_authoring"],
     ) -> PipelineResult:
         failure = NodeFailureRecord(
             round_num=max(1, node.fix_rounds),

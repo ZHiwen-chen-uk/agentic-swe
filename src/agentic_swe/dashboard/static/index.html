@@ -4370,7 +4370,7 @@
           entry.output_summary = failOut ? `${outSum}\n\n${failOut}`.trim() : outSum;
           if (data.reasoning_preview) entry.reasoning = data.reasoning_preview;
           if (Array.isArray(data.tool_traces)) entry.tool_traces = data.tool_traces;
-        } else if (et === "CLI_WORKER_COOLDOWN") {
+        } else if (et === "CLI_WORKER_COOLDOWN" || et === "CLI_PARTIAL_WORK_KEPT") {
           entry.status = "cooldown";
           entry.action_summary = ev.summary || "";
           entry.output_summary = data.reason || ev.summary || "";
@@ -4454,6 +4454,13 @@
           state: "cooldown",
           text: `💤 触顶冷却 (${reason})`,
         };
+        fetchCliWorkers();
+      } else if (et === "CLI_PARTIAL_WORK_KEPT") {
+        stationStates[wid || "cli_codex"] = {
+          state: "cooldown",
+          text: `💾 超时，已保留部分改动${nodeLabel}`,
+        };
+        spawnPixelPacket(wid || "cli_codex", "tester", "#fde047", false);
         fetchCliWorkers();
       } else if (et === "WORKER_FAILOVER") {
         const fromId = ev.data?.from_worker_id || "cli_codex";

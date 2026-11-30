@@ -53,8 +53,8 @@ from agentic_swe.orchestrator.pipeline import (
     SerialPipeline,
     SteeringCallback,
 )
+from agentic_swe.orchestrator.recovery_service import preserves_work, preserving_failure_origin
 from agentic_swe.orchestrator.validators import validate_task_dag
-from agentic_swe.orchestrator.verification import environment_failure
 from agentic_swe.orchestrator.worktree import WorktreeHandle, WorktreeManager
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy
@@ -1012,11 +1012,9 @@ class ParallelDAGPipeline(SerialPipeline):
             for nid, outcome, fb, worker_state in worker_results:
                 worker_node = worker_state.nodes[nid]
                 if outcome is not None:
-                    failure_origin = worker_node.last_failure.source if worker_node.last_failure else "unknown"
+                    failure_origin = preserving_failure_origin(worker_node)
                     preserved = worker_node.verification_evidence.get("recovery_preserved")
-                    if preserved in {"timeout", "retry_failure", "external_validation", "static_checks"}:
-                        failure_origin = preserved
-                    if outcome.status == "escalated" and failure_origin in {"environment", "test_authoring", "timeout", "retry_failure", "external_validation", "static_checks"}:
+                    if outcome.status == "escalated" and preserves_work(failure_origin):
                         preserve_worktrees = True
                         return self._handle_wave_failure(
                             state=state, failed_node_id=nid, reason=outcome.message,
@@ -1181,7 +1179,7 @@ class ParallelDAGPipeline(SerialPipeline):
         events_path: Path,
         failure_origin: str = "unknown",
     ) -> tuple[PipelineResult | None, str | None]:
-        if failure_origin in {"environment", "test_authoring", "timeout", "retry_failure", "external_validation", "static_checks"} or environment_failure(reason):
+        if preserves_work(failure_origin, reason):
             state.nodes[failed_node_id].status = "blocked"
             state.status = "escalated"
             state.escalation_summary = f"并行节点「{failed_node_id}」停止，已保留工作现场；未触发重规划。\n{reason[:1200]}"
