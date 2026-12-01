@@ -32,6 +32,18 @@ from agentic_swe.orchestrator.verification import (
     workspace_manifest,
 )
 from agentic_swe.tools.dev_dependencies import declared_dev_requirements
+
+# Verification tools an acceptance criterion may name. The gate can provide evidence only
+# for those it actually runs in a given workspace (see IntegrationGate.verification_tools).
+KNOWN_VERIFICATION_TOOLS = (
+    "pytest", "mypy", "pyright", "ruff", "pylint", "flake8", "black", "isort", "bandit",
+    "pyre", "pytype", "coverage", "tox", "nox", "pre-commit",
+)
+
+
+def mentions_tool(text: str, tool: str) -> bool:
+    """Whole-word tool mention (``mypy`` in "mypy --strict", not in "mypyc_ext")."""
+    return re.search(rf"(?<![\w-]){re.escape(tool)}(?![\w-])", text, re.IGNORECASE) is not None
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy
 from agentic_swe.tools.scrubber import resolve_console_python, win_subprocess_kwargs
@@ -444,31 +456,8 @@ class IntegrationGate:
             )
         return report
 
-    def _verify(
-        self,
-        *,
-        files_to_check: list[str] | None = None,
-        scoped_test_files: list[str] | None = None,
-    ) -> IntegrationGateReport:
-        """Execute all configured deterministic verification checks."""
-        checks: list[GateCheckResult] = []
-        passed_count: int | None = None
-        failed_count: int | None = None
-
-        # 1. Python AST syntax check
-        if self.config.check_python_ast:
-            py_files = self._collect_python_files(files_to_check)
-            ast_res = self._check_python_ast(py_files)
-            checks.append(ast_res)
-            if not ast_res.passed:
-                return IntegrationGateReport(
-                    passed=False,
-                    checks=checks,
-                    combined_failure_output=ast_res.output or (ast_res.error or ""),
-                )
-
-        shell_exec = self._make_shell_executor()
-
+    def planned_static_checks(self) -> dict[str, str]:
+        """Static checks this gate will run here (name -> command); shared with planning."""
         linter = self.config.linter_command
         typecheck = self.config.typecheck_command
         pyright_cmd = self.config.pyright_command
@@ -517,6 +506,48 @@ class IntegrationGate:
                 and self._target_has_module(python, "pyright")
             ):
                 pyright_cmd = f'"{python}" -m pyright'
+        planned = {"linter": linter, "typecheck": typecheck, "pyright": pyright_cmd}
+        return {name: cmd for name, cmd in planned.items() if cmd}
+
+    def verification_tools(self) -> set[str]:
+        """Tool names whose results this gate produces as evidence (e.g. pytest, mypy)."""
+        tools: set[str] = set()
+        test_cmd = self.config.test_command
+        if test_cmd is None or "pytest" in test_cmd:
+            tools.add("pytest")
+        for command in [*self.planned_static_checks().values(), test_cmd or ""]:
+            tools.update(t for t in KNOWN_VERIFICATION_TOOLS if mentions_tool(command, t))
+        return tools
+
+    def _verify(
+        self,
+        *,
+        files_to_check: list[str] | None = None,
+        scoped_test_files: list[str] | None = None,
+    ) -> IntegrationGateReport:
+        """Execute all configured deterministic verification checks."""
+        checks: list[GateCheckResult] = []
+        passed_count: int | None = None
+        failed_count: int | None = None
+
+        # 1. Python AST syntax check
+        if self.config.check_python_ast:
+            py_files = self._collect_python_files(files_to_check)
+            ast_res = self._check_python_ast(py_files)
+            checks.append(ast_res)
+            if not ast_res.passed:
+                return IntegrationGateReport(
+                    passed=False,
+                    checks=checks,
+                    combined_failure_output=ast_res.output or (ast_res.error or ""),
+                )
+
+        shell_exec = self._make_shell_executor()
+
+        static = self.planned_static_checks()
+        linter = static.get("linter")
+        typecheck = static.get("typecheck")
+        pyright_cmd = static.get("pyright")
 
         # 2. Optional Linter
         if linter:

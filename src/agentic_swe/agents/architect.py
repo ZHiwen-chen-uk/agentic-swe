@@ -91,9 +91,20 @@ def build_architect_task_prompt(
     replan_feedback: str = "",
     critic_feedback: str = "",
     validation_errors: list[str] | None = None,
+    verification_tools: list[str] | None = None,
 ) -> str:
     """Build Layer 2 (Task Snapshot) prompt for Architect without mutating Static Prefix."""
     sections: list[str] = [f"# Engineering Goal\n{goal.strip()}"]
+
+    if verification_tools is not None:
+        tools = ", ".join(f"`{t}`" for t in sorted(verification_tools)) or "(none)"
+        sections.append(
+            "## Deterministic Verification Available In This Workspace\n"
+            f"The integration gate runs: {tools}. Acceptance criteria may require only these "
+            "tools; express everything else as concrete behavior the node's tests can assert. "
+            "A criterion naming any other checker (e.g. a type checker that is not listed) can "
+            "never be proven and the plan will be rejected."
+        )
 
     if repo_overview:
         sections.append(f"## Repository Overview\n```\n{repo_overview.strip()}\n```")
@@ -194,6 +205,7 @@ class ArchitectAgent:
         replan_feedback: str = "",
         critic_feedback: str = "",
         validation_errors: list[str] | None = None,
+        verification_tools: list[str] | None = None,
         max_validation_retries: int = 2,
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
         step_callback: Callable[[dict[str, Any]], None] | None = None,
@@ -208,6 +220,7 @@ class ArchitectAgent:
             replan_feedback=replan_feedback,
             critic_feedback=critic_feedback,
             validation_errors=validation_errors,
+            verification_tools=verification_tools,
         )
         if "简体中文" in self._global_rules_prompt:
             prompt += (

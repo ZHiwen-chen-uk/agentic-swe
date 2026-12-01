@@ -64,6 +64,7 @@ from agentic_swe.orchestrator.dependency_service import (
     DependencyService,
     dependency_notes,
 )
+from agentic_swe.orchestrator.evidence import unverifiable_criteria
 from agentic_swe.orchestrator.gates import (
     IntegrationGate,
     IntegrationGateConfig,
@@ -717,6 +718,20 @@ class SerialPipeline:
             req.applied = False
             req.restored_from_empty_turn = True
 
+    def _gate_verification_tools(self) -> list[str]:
+        """Tools whose results the gate produces as evidence in this workspace."""
+        gate = IntegrationGate(self.workspace_root, config=self.config.gate, venv_path=self.venv_path)
+        return sorted(gate.verification_tools())
+
+    def _plan_evidence_gaps(self, plan: ArchitectPlan, event_bus: EventBus) -> list[str]:
+        """Criteria the gate cannot prove; project-declared tools they name are installed first."""
+        gaps = unverifiable_criteria(plan.nodes, set(self._gate_verification_tools()))
+        if gaps:
+            texts = [c for node in plan.nodes for c in node.acceptance_criteria]
+            if self._dependency_service().install_declared_tools(texts, event_bus=event_bus):
+                gaps = unverifiable_criteria(plan.nodes, set(self._gate_verification_tools()))
+        return gaps
+
     def _dependency_service(self) -> DependencyService:
         return DependencyService(
             self.workspace_root, gate_config=self.config.gate, venv_path=self.venv_path,
@@ -1002,6 +1017,8 @@ class SerialPipeline:
             steering_callback=self.steering_callback,
             sync_cost_fn=self._sync_cost_summary,
             step_emitter_factory=self._make_step_emitter,
+            verification_tools=self._gate_verification_tools(),
+            evidence_check=self._plan_evidence_gaps,
         )
         return planner.run_architect_and_validate(
             state=state,

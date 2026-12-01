@@ -67,7 +67,11 @@ class PlanningService:
         steering_callback: SteeringCallback | None = None,
         sync_cost_fn: Callable[[ProjectState], None] | None = None,
         step_emitter_factory: StepEmitterFactory | None = None,
+        verification_tools: list[str] | None = None,
+        evidence_check: Callable[[ArchitectPlan, EventBus], list[str]] | None = None,
     ) -> None:
+        self.verification_tools = verification_tools
+        self.evidence_check = evidence_check
         self.workspace_root = workspace_root
         self.router = router
         self.context_packer = context_packer
@@ -133,6 +137,7 @@ class PlanningService:
                 completed_nodes=completed_nodes or None,
                 replan_feedback=replan_feedback,
                 validation_errors=validation_errors,
+                verification_tools=self.verification_tools,
                 steering_callback=self.steering_callback,
                 step_callback=step_cb,
             )
@@ -201,6 +206,11 @@ class PlanningService:
                 workspace_root=self.workspace_root,
                 existing_completed_nodes=completed_map,
             )
+            if dag_res.valid and self.evidence_check is not None:
+                # Criteria the gate can never prove are a planning defect: fix them now.
+                gaps = self.evidence_check(plan, event_bus)
+                if gaps:
+                    dag_res = dag_res.model_copy(update={"valid": False, "errors": gaps})
             if dag_res.valid:
                 task_nodes = [spec.to_task_node() for spec in plan.nodes]
                 state.apply_plan(

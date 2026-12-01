@@ -461,6 +461,7 @@ class ParallelDAGPipeline(SerialPipeline):
     ) -> tuple[ArchitectPlan | None, list[str], PipelineResult | None]:
         validation_errors: list[str] | None = None
         max_attempts = self.config.max_plan_validation_retries + 1
+        verification_tools = self._gate_verification_tools()
 
         for attempt in range(1, max_attempts + 1):
             event_bus.emit(
@@ -484,6 +485,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 replan_feedback=replan_feedback,
                 critic_feedback=critic_feedback,
                 validation_errors=validation_errors,
+                verification_tools=verification_tools,
                 steering_callback=self.steering_callback,
                 step_callback=self._make_step_emitter(
                     event_bus, role="architect", worker_id="station_architect"
@@ -556,6 +558,10 @@ class ParallelDAGPipeline(SerialPipeline):
                 workspace_root=self.workspace_root,
                 existing_completed_nodes=completed_map,
             )
+            if dag_res.valid:
+                gaps = self._plan_evidence_gaps(plan, event_bus)
+                if gaps:
+                    dag_res = dag_res.model_copy(update={"valid": False, "errors": gaps})
             if dag_res.valid:
                 event_bus.emit(
                     "DAG_VALIDATED",
