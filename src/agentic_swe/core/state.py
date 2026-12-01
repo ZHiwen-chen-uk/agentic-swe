@@ -166,6 +166,8 @@ class TaskNode(BaseModel):
     external_repair_validation: bool = False
     retry_active: bool = False
     retry_checkpoint_base_sha: str | None = None
+    # Last delivery rejection: inputs key + verdict, so an identical re-review is skipped.
+    last_delivery_rejection: dict[str, str] = Field(default_factory=dict)
     external_test_digests: dict[str, str] = Field(default_factory=dict)
     verification_evidence: dict[str, Any] = Field(default_factory=dict)
     last_failure: NodeFailureRecord | None = None

@@ -12,6 +12,7 @@ Endpoints:
 - POST   /api/approvals/plan                  -> Live approve/reject WAIT_FOR_APPROVAL
 - POST   /api/approvals/amendment             -> Live approve/reject ContractAmendmentRequest
 - POST   /api/approvals/dependency            -> Live approve/reject an undeclared package install
+- POST   /api/models/usage                    -> Per-model manual use switch (auto/enabled/disabled)
 - GET    /api/events/recent                   -> Recent pipeline events
 - GET    /api/events/stream                   -> Server-Sent Events (SSE) live stream
 - GET    /api/knowledge/snapshot              -> AST Repo Map + Wiki staleness + Preferences
@@ -97,6 +98,12 @@ class DependencyApprovalRequest(BaseModel):
     request_id: str = Field(..., min_length=1)
     decision: Literal["approved", "rejected"]
     note: str = ""
+
+
+class ModelUsageRequest(BaseModel):
+    alias: str = Field(..., min_length=1)
+    mode: Literal["auto", "enabled", "disabled"]
+    clear_suspension: bool = False
 
 
 class UpdateBudgetRequest(BaseModel):
@@ -428,6 +435,7 @@ class DashboardApp:
                 "/api/approvals/plan",
                 "/api/approvals/amendment",
                 "/api/approvals/dependency",
+                "/api/models/usage",
                 "/api/approvals/budget",
                 "/api/knowledge/preferences/resolve",
                 "/api/cockpit/roster/register",
@@ -679,6 +687,16 @@ class DashboardApp:
                     req = DependencyApprovalRequest.model_validate(raw_data)
                     res = self.runtime.submit_dependency_approval(
                         req.request_id, req.decision, req.note
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/models/usage" and self.runtime is not None:
+                try:
+                    req = ModelUsageRequest.model_validate(raw_data)
+                    res = self.runtime.set_model_usage(
+                        req.alias, req.mode, clear_suspension=req.clear_suspension
                     )
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:

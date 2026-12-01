@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -517,7 +516,8 @@ def test_slow_approved_arbitration_gets_tester_turn_before_phase_timeout(
     tmp_path: Path, monkeypatch
 ) -> None:
     clock = [0.0]
-    monkeypatch.setattr(pipeline_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    # The pipeline measures agent time with active_clock (human waits excluded).
+    monkeypatch.setattr(pipeline_module, "active_clock", lambda: clock[0])
 
     def callback(req, state):
         clock[0] = 601.0

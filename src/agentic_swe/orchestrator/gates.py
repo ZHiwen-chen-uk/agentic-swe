@@ -31,6 +31,7 @@ from agentic_swe.orchestrator.verification import (
     ruff_diagnostics,
     workspace_manifest,
 )
+from agentic_swe.tools.dev_dependencies import declared_dev_requirements
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy
 from agentic_swe.tools.scrubber import resolve_console_python, win_subprocess_kwargs
@@ -71,6 +72,7 @@ class IntegrationGateConfig(BaseModel):
     check_python_ast: bool = True
     linter_command: str | None = None
     typecheck_command: str | None = None
+    pyright_command: str | None = None
     test_command: str | None = None
     require_tests: bool = True
     timeout_sec: float = Field(default=180.0, gt=0.0)
@@ -469,6 +471,7 @@ class IntegrationGate:
 
         linter = self.config.linter_command
         typecheck = self.config.typecheck_command
+        pyright_cmd = self.config.pyright_command
         project_file = self.workspace_root / "pyproject.toml"
         if self.config.use_project_checks and project_file.is_file():
             try:
@@ -502,6 +505,18 @@ class IntegrationGate:
                     else (" src" if (self.workspace_root / "src").is_dir() else " .")
                 )
                 typecheck = f'"{python}" -m mypy --no-incremental{mypy_target}'
+            # pyright: run when the project configures or declares it and it is installed, so
+            # acceptance criteria that name it get deterministic evidence (not a worker's claim).
+            if (
+                pyright_cmd is None
+                and (
+                    "pyright" in project_tools
+                    or (self.workspace_root / "pyrightconfig.json").is_file()
+                    or "pyright" in declared_dev_requirements(self.workspace_root)
+                )
+                and self._target_has_module(python, "pyright")
+            ):
+                pyright_cmd = f'"{python}" -m pyright'
 
         # 2. Optional Linter
         if linter:
@@ -530,6 +545,21 @@ class IntegrationGate:
                     exit_code=res.exit_code,
                     log_path=res.log_path,
                     command=typecheck,
+                )
+            )
+
+        # 3b. Optional pyright (second type checker some projects require)
+        if pyright_cmd:
+            res = shell_exec.run_shell(pyright_cmd, timeout_sec=self.config.timeout_sec)
+            checks.append(
+                GateCheckResult(
+                    name="pyright",
+                    passed=res.ok,
+                    output=res.output,
+                    error=res.error,
+                    exit_code=res.exit_code,
+                    log_path=res.log_path,
+                    command=pyright_cmd,
                 )
             )
 

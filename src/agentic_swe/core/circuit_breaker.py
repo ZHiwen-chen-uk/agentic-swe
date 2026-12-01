@@ -107,6 +107,7 @@ def classify_error_category(text: str) -> ErrorCategory:
         return "assertion"
     if (
         "typeerror" in low or "mypy" in low or "incompatible" in low or "[typecheck]" in low
+        or "[pyright]" in low or "pyright" in low
         or _MYPY_ERROR_RE.search(text)
     ):
         return "type"

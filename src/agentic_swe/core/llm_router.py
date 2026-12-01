@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from agentic_swe.config import ModelConfig, ModelsRegistry
 from agentic_swe.core.cost_tracker import CostTracker, TokenUsage
+from agentic_swe.core.model_health import ModelHealthRegistry, is_billing_error
 
 
 class LLMRouterError(RuntimeError):
@@ -737,8 +738,10 @@ class LLMRouter:
         cost_tracker: CostTracker | None = None,
         adapters: dict[str, BaseLLMAdapter] | None = None,
         sleep_fn: Any = time.sleep,
+        model_health: ModelHealthRegistry | None = None,
     ) -> None:
         self.registry = registry
+        self.model_health = model_health
         self.cost_tracker = cost_tracker
         self._sleep = sleep_fn
         openai_adapter = OpenAIAdapter()
@@ -750,6 +753,11 @@ class LLMRouter:
         }
         if adapters:
             self.adapters.update(adapters)
+
+    def _suspend_if_billing(self, alias: str, status_code: int | None, message: str) -> None:
+        """A drained account fails every call until funded: stop calling it for a while."""
+        if self.model_health is not None and is_billing_error(status_code, message):
+            self.model_health.suspend(alias, message[:300])
 
     def complete_for_role(
         self,
@@ -803,6 +811,20 @@ class LLMRouter:
         defaults = self.registry.defaults
         errors: list[str] = []
 
+        health = self.model_health
+        if health is not None:
+            usable = [m for m in chain if health.is_usable(m.alias)]
+            if not usable:
+                # Everything is auto-suspended: still try what the user has not switched off,
+                # so an expired top-up never deadlocks a run. Manual "disabled" is absolute.
+                usable = [m for m in chain if not health.is_manually_disabled(m.alias)]
+            if not usable:
+                raise LLMRouterError(
+                    f"All models for role '{role}' are disabled in the cockpit: "
+                    + ", ".join(m.alias for m in chain)
+                )
+            chain = usable
+
         for model in chain:
             adapter = self.adapters.get(model.provider)
             if adapter is None:
@@ -848,6 +870,7 @@ class LLMRouter:
                         continue
                     err_msg = f"{model.alias} (retryable exhausted): {exc}"
                     errors.append(err_msg)
+                    self._suspend_if_billing(model.alias, exc.status_code, str(exc))
                     if self.cost_tracker is not None:
                         self.cost_tracker.record(
                             role=role,
@@ -864,6 +887,7 @@ class LLMRouter:
                 except NonRetryableLLMError as exc:
                     err_msg = f"{model.alias} (non-retryable): {exc}"
                     errors.append(err_msg)
+                    self._suspend_if_billing(model.alias, exc.status_code, str(exc))
                     if self.cost_tracker is not None:
                         self.cost_tracker.record(
                             role=role,

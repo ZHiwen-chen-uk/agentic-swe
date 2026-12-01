@@ -29,6 +29,7 @@ from agentic_swe.core.cost_tracker import BudgetWarningContext, CostTracker
 from agentic_swe.core.event_bus import EventBus, PipelineEvent
 from agentic_swe.core.global_settings import GlobalSettingsStore
 from agentic_swe.core.llm_router import LLMRouter
+from agentic_swe.core.model_health import ModelHealthRegistry
 from agentic_swe.core.state import ApprovalDecision, ProjectState
 from agentic_swe.core.steering import BudgetDecision, SteeringController
 from agentic_swe.knowledge.context_packer import ContextPacker, JsonlRAGStore
@@ -247,6 +248,9 @@ class CockpitRuntime:
         self._budget_warn_ratio = 0.85
 
         self.steering = SteeringController(block_on_pause=True)
+        self.model_health = ModelHealthRegistry(
+            app_config.paths.workspace_root / "model_health.json"
+        )
         self._lock = threading.Lock()
         self._running = False
         self._active_run_id: str | None = None
@@ -1558,6 +1562,7 @@ class CockpitRuntime:
             self._active_cost_tracker = tracker
             self._active_event_bus = event_bus
         router = self._router_factory(self.app_config, tracker)
+        router.model_health = self.model_health  # shared across runs; set by the cockpit
 
         proj_mem = self.workspace_memory.for_workspace(ws_path)
         active_wm = self.wiki_manager_for(ws_path)
@@ -1794,6 +1799,7 @@ class CockpitRuntime:
             "workspace_inspection": ws_inspection,
             "last_error": last_err,
             "steering": self.steering.status_snapshot(),
+            "model_health": self.model_health.snapshot(),
             "state": state_dict,
             "agent_traces": traces_copy,
             "chat_messages": [b.model_dump() for b in sess.chat_messages],
@@ -2040,6 +2046,18 @@ class CockpitRuntime:
             "resolved": resolved,
         })
         return {"ok": True, "resolved": resolved, "steering": self.steering.status_snapshot()}
+
+    def set_model_usage(self, alias: str, mode: str, *, clear_suspension: bool = False
+                        ) -> dict[str, Any]:
+        """Manual per-model switch from the cockpit (auto / always use / never use)."""
+        if alias not in self.app_config.registry.models:
+            raise ValueError(f"Unknown model alias '{alias}'.")
+        if mode not in ("auto", "enabled", "disabled"):
+            raise ValueError("mode must be 'auto', 'enabled' or 'disabled'.")
+        self.model_health.set_manual(alias, mode, clear_suspension=clear_suspension)  # type: ignore[arg-type]
+        self._record_control_audit("model_usage", {"alias": alias, "mode": mode,
+                                                   "clear_suspension": clear_suspension})
+        return {"ok": True, "model_health": self.model_health.snapshot()}
 
     def get_cli_workers_status(self) -> dict[str, Any]:
         return self.cli_workers.build_status_snapshot()

@@ -45,6 +45,7 @@ from agentic_swe.core.circuit_breaker import (
 from agentic_swe.core.cli_workers import CLISubscriptionManager, CLITurnResult
 from agentic_swe.core.cost_tracker import CostRecord
 from agentic_swe.core.event_bus import EventBus
+from agentic_swe.core.human_wait import active_clock
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import (
     ApprovalDecision,
@@ -1132,7 +1133,7 @@ class SerialPipeline:
 
             seat_id = seat["seat_id"]
             seat_title = seat["title"]
-            turn_limit = None if deadline is None else deadline - time.monotonic()
+            turn_limit = None if deadline is None else deadline - active_clock()
             if turn_limit is not None and turn_limit < _MIN_CLI_TURN_SEC:
                 # Not enough node/phase time left for a CLI session; don't start one only
                 # to have it killed. The API coder (if any) or the phase timer takes over.
@@ -1345,7 +1346,8 @@ class SerialPipeline:
                 oscillation_window=self.config.oscillation_window,
                 max_no_progress_rounds=self.config.max_no_progress_rounds,
                 max_node_duration_sec=self.config.max_node_duration_sec,
-            )
+            ),
+            clock_fn=active_clock,  # time spent waiting for a human never counts
         )
         if (node.retry_active and not node.external_repair_validation
                 and node.last_failure is not None and node.last_failure.fingerprint_id):
@@ -1453,7 +1455,7 @@ class SerialPipeline:
             if self.cli_worker_manager is not None
             else "api_first"
         )
-        coder_started = time.monotonic()
+        coder_started = active_clock()
         # A CLI session may use at most what is left of the coder phase and of the node.
         cli_deadline = coder_started + min(
             self.config.max_coder_phase_sec,
@@ -1714,7 +1716,7 @@ class SerialPipeline:
             state.save(state_path)
         timing_stop = self._check_node_timing(
             state, node, state_path, events_path, event_bus, breaker,
-            phase="coder", elapsed_sec=time.monotonic() - coder_started,
+            phase="coder", elapsed_sec=active_clock() - coder_started,
             phase_limit=self.config.max_coder_phase_sec,
         )
         if timing_stop is not None:
@@ -1803,14 +1805,14 @@ class SerialPipeline:
         # Both coding and testing workers use the same reviewed amendment protocol.
         if coder_report is not None and coder_report.amendment_request is not None:
             amend_req = coder_report.amendment_request.to_request(node.id)
-            arbitration_started = time.monotonic()
+            arbitration_started = active_clock()
             pending = self._resolve_contract_amendment(
                 amend_req, state=state, node=node, event_bus=event_bus,
                 state_path=state_path, events_path=events_path,
             )
             if pending is not None:
                 return pending, None
-            arbitration_elapsed = time.monotonic() - arbitration_started
+            arbitration_elapsed = active_clock() - arbitration_started
             if amend_req.status == "approved" and arbitration_elapsed > self.config.max_arbitration_phase_sec:
                 run.deferred_arbitration_sec = arbitration_elapsed
             elif amend_req.status != "approved":
@@ -1979,7 +1981,7 @@ class SerialPipeline:
             global_rules_prompt=self.config.global_rules_prompt,
             model_override=tester_model_override,
         )
-        tester_started = time.monotonic()
+        tester_started = active_clock()
         tester_res = tester.verify(
             node=node,
             context_packet=tester_context,
@@ -2095,7 +2097,7 @@ class SerialPipeline:
 
         timing_stop = self._check_node_timing(
             state, node, state_path, events_path, event_bus, breaker,
-            phase="tester", elapsed_sec=time.monotonic() - tester_started,
+            phase="tester", elapsed_sec=active_clock() - tester_started,
             phase_limit=self.config.max_tester_phase_sec,
         )
         if timing_stop is not None:
@@ -2125,14 +2127,14 @@ class SerialPipeline:
                 ), None
             request = tester_report.amendment_request.to_request(node.id, requested_by="tester")
             node.next_role = "tester"
-            arbitration_started = time.monotonic()
+            arbitration_started = active_clock()
             pending = self._resolve_contract_amendment(
                 request, state=state, node=node, event_bus=event_bus,
                 state_path=state_path, events_path=events_path,
             )
             if pending is not None:
                 return pending, None
-            arbitration_elapsed = time.monotonic() - arbitration_started
+            arbitration_elapsed = active_clock() - arbitration_started
             run.amendment_notes_for_tester += (
                 f"- {request.status}: {request.proposed_change} ({request.decision_note})\n"
             )
@@ -2293,11 +2295,14 @@ class SerialPipeline:
             node.resume_stage = "critic"
             node.verification_evidence["tester_passed_for_review"] = True
             state.save(state_path)
-            critic_started = time.monotonic()
+            critic_started = active_clock()
             delivery_ok, delivery_failure, repair_role, review_stop = self._review_delivery(
                 node=node, gate_report=gate_report, admin_exec=admin_exec,
                 node_base_sha=node_base_sha, event_bus=event_bus,
             )
+            if review_stop == "unchanged":
+                return self._stop_review_unchanged(
+                    state, node, state_path, events_path, event_bus, delivery_failure), None
             if review_stop is not None:
                 if node.external_repair_validation:
                     return self._stop_external_validation(
@@ -2310,7 +2315,7 @@ class SerialPipeline:
                 ), None
             timing_stop = self._check_node_timing(
                 state, node, state_path, events_path, event_bus, breaker,
-                phase="critic", elapsed_sec=time.monotonic() - critic_started,
+                phase="critic", elapsed_sec=active_clock() - critic_started,
                 phase_limit=self.config.max_critic_phase_sec,
             )
             if timing_stop is not None:
@@ -2555,7 +2560,7 @@ class SerialPipeline:
         ran_tests = any(c.name == "regression_tests" and c.passed for c in gate_report.checks)
         return (
             not gate_report.passed
-            and bool(failed) and failed <= {"linter", "typecheck"}
+            and bool(failed) and failed <= {"linter", "typecheck", "pyright"}
             and ran_tests
             and bool(gate_report.passed_test_count)
             and not gate_report.failed_test_count
@@ -2702,11 +2707,14 @@ class SerialPipeline:
         )
         if timing_stop is not None:
             return timing_stop, None, True
-        started = time.monotonic()
+        started = active_clock()
         delivery_ok, failure, role, review_stop = self._review_delivery(
             node=node, gate_report=report, admin_exec=admin_exec,
             node_base_sha=node_base_sha, event_bus=event_bus,
         )
+        if review_stop == "unchanged":
+            return self._stop_review_unchanged(
+                state, node, state_path, events_path, event_bus, failure), None, True
         if review_stop is not None:
             return self._abort_or_escalate_node(
                 state=state, node=node, admin_exec=admin_exec, event_bus=event_bus,
@@ -2715,7 +2723,7 @@ class SerialPipeline:
             ), None, True
         timing_stop = self._check_node_timing(
             state, node, state_path, events_path, event_bus, breaker,
-            phase="critic", elapsed_sec=time.monotonic() - started,
+            phase="critic", elapsed_sec=active_clock() - started,
             phase_limit=self.config.max_critic_phase_sec,
         )
         if timing_stop is not None:
@@ -2766,9 +2774,21 @@ class SerialPipeline:
                        data={"commit_sha": sha, "rounds": node.fix_rounds})
         return None, None, True
 
+    def _stop_review_unchanged(
+        self, state: ProjectState, node: TaskNode, state_path: Path, events_path: Path,
+        event_bus: EventBus, failure: str,
+    ) -> PipelineResult:
+        """Workers could not change anything the reviewer objected to: stop, keep the work."""
+        return self._stop_node_preserving_work(
+            state, node, state_path, events_path, event_bus, category="review_unchanged",
+            reason=("代码、测试与门禁证据自上次终审驳回后没有任何变化，再次审查只会重复同一结论，"
+                    "已停止以避免重复花费并保留现场。上次驳回原因：\n" + failure[:1500]),
+        )
+
     def _stop_node_preserving_work(
         self, state: ProjectState, node: TaskNode, state_path: Path, events_path: Path,
-        event_bus: EventBus, *, reason: str, category: Literal["timeout", "test_authoring"],
+        event_bus: EventBus, *, reason: str,
+        category: Literal["timeout", "test_authoring", "review_unchanged"],
     ) -> PipelineResult:
         failure = NodeFailureRecord(
             round_num=max(1, node.fix_rounds),
@@ -2887,6 +2907,20 @@ class SerialPipeline:
         diff = admin_exec.git_diff(base_ref=node_base_sha, paths=["src", "tests"])
         if not diff.ok:
             return False, "Unable to read final diff for independent review.", "tester", "verification_error"
+        # Same code, tests and gate evidence as a review that already rejected: asking the
+        # (expensive) reviewer again can only repeat that verdict. Stop instead of paying.
+        review_key = (
+            manifest_digest(workspace_manifest(self.workspace_root)) + "|"
+            + ",".join(sorted(f"{c.name}:{int(c.passed)}" for c in gate_report.checks))
+        )
+        previous = node.last_delivery_rejection
+        if previous.get("key") == review_key:
+            event_bus.emit(
+                "DELIVERY_REVIEW_FINISHED", node_id=node.id, role="critic",
+                summary="代码、测试与验证证据与上次被驳回时完全相同，沿用上次终审结论，未再次调用模型。",
+                data={"passed": False, "reused": True, "worker_id": "station_critic"},
+            )
+            return False, previous.get("failure", ""), previous.get("repair_role", "tester"), "unchanged"
         event_bus.emit("DELIVERY_REVIEW_STARTED", node_id=node.id, role="critic",
                        summary="开始审查最终代码、测试差异与验收证据。")
         critic = CriticAgent(router=self.router,
@@ -2947,6 +2981,11 @@ class SerialPipeline:
             },
         )
         stop = None if result.status == "completed" and review is not None else result.status
+        if stop is None:
+            node.last_delivery_rejection = (
+                {} if passed else {"key": review_key, "failure": failure_text,
+                                   "repair_role": review.repair_role if review else "tester"}
+            )
         return passed, ("" if passed else failure_text), review.repair_role if review else "tester", stop
 
     def _update_node_test_tiers(

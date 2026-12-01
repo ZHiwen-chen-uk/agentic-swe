@@ -1464,6 +1464,19 @@
   </div>
 
   <!-- ==================== MODAL 1: CALIBRATE BILLING ==================== -->
+  <div class="modal-backdrop" id="modelHealthModal">
+    <div class="modal" style="max-width:560px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <h3 id="mhTitle" style="margin:0;font-size:15px;">⚠ 模型可用性</h3>
+        <button type="button" class="mini-btn" id="mhCloseBtn">✕</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-top:6px;">
+        额度耗尽（如 HTTP 402）的模型会被自动暂停 30 分钟，期间直接跳过，不再每次重试。你可以在这里手动决定是否使用。
+      </div>
+      <div id="mhBody" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="calModal">
     <div class="modal">
       <h3 id="modalTitle">校准账户余额</h3>
@@ -3670,6 +3683,12 @@
         px(sp.x, sp.y, 2, 2, sp.color);
       }
 
+      // Yellow "!" over stations whose model is suspended (out of credits) or switched off
+      drawModelHealthBadges(ctx, lay, f);
+      if (!activeBubble && modelAlertHits.length) {
+        activeBubble = "⚠ 有模型因额度不足已暂停使用 · 点击工位上的黄色感叹号管理";
+      }
+
       // Update Stardew Wooden Dialogue HUD Bar + Live System Clock Readout
       const clockEl = document.getElementById("pixelClockReadout");
       if (clockEl) clockEl.textContent = atm.timeText;
@@ -3680,6 +3699,117 @@
         hudEl.textContent = "🏡 工作室就绪 · 二楼：方案决策 ⚔ 红队反方";
       }
     }
+
+    // === Model availability badges (auto-suspended / manually disabled models) ===
+    var modelAlertHits = []; // var: read by the draw loop, which may start before this line runs
+    function stationModelAliases(station) {
+      return [station.model_alias, ...(station.fallbacks || [])]
+        .filter((a, i, all) => a && a !== "unassigned" && all.indexOf(a) === i);
+    }
+    function drawModelHealthBadges(ctx, lay, f) {
+      modelAlertHits = [];
+      const mh = currentStatus?.model_health || {};
+      if (!Object.keys(mh).length) return;
+      for (const slot of lay.slots) {
+        const { station, occupied } = resolvePixelSlotBinding(slot);
+        if (!occupied || !station) continue;
+        const issues = stationModelAliases(station).filter((a) => mh[a] && !mh[a].usable);
+        if (!issues.length) continue;
+        const S = 15; // badge size in virtual pixels
+        const bx = Math.round(slot.facing === "left" ? slot.x + 10 : slot.x + (slot.w || 40) / 2 - S - 2);
+        const by = Math.round(slot.y - 50 - ((f >> 4) % 2)); // gentle 1px bob
+        const glow = (f >> 3) % 2 === 0;
+        ctx.fillStyle = "rgba(0,0,0,0.5)";
+        ctx.fillRect(bx, by + 2, S + 1, S + 1);
+        ctx.fillStyle = "#3b2a00";
+        ctx.fillRect(bx - 1, by - 1, S + 2, S + 2);
+        ctx.fillStyle = glow ? "#fde047" : "#facc15";
+        ctx.fillRect(bx, by, S, S);
+        ctx.fillStyle = "#3b2a00";
+        ctx.fillRect(bx + 6, by + 3, 3, 6);
+        ctx.fillRect(bx + 6, by + 11, 3, 2);
+        modelAlertHits.push({ x: bx - 4, y: by - 4, w: S + 8, h: S + 8, station });
+      }
+    }
+    function findModelBadgeAtEvent(e) {
+      const canvas = document.getElementById("pixelOfficeCanvas");
+      if (!canvas || !modelAlertHits.length) return null;
+      const rect = canvas.getBoundingClientRect();
+      const vx = ((e.clientX - rect.left) / rect.width) * PX_W;
+      const vy = ((e.clientY - rect.top) / rect.height) * PX_H;
+      return modelAlertHits.find((h) => vx >= h.x && vx <= h.x + h.w && vy >= h.y && vy <= h.y + h.h) || null;
+    }
+    let modelHealthStation = null;
+    function fmtUntil(iso) {
+      if (!iso) return "";
+      const d = new Date(iso);
+      return isNaN(d) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+    function renderModelHealthModal() {
+      const station = modelHealthStation;
+      const body = document.getElementById("mhBody");
+      if (!station || !body) return;
+      document.getElementById("mhTitle").textContent = `⚠ 模型可用性 · ${station.title || station.role}`;
+      const mh = currentStatus?.model_health || {};
+      body.innerHTML = stationModelAliases(station).map((alias, idx) => {
+        const h = mh[alias];
+        const mode = h?.manual || "auto";
+        let statusText = "✓ 正常";
+        let color = "#22c55e";
+        if (mode === "disabled") { statusText = "⛔ 已手动停用"; color = "#ef4444"; }
+        else if (h?.suspended && mode === "enabled") { statusText = `✓ 强制使用（仍在额度异常暂停期，至 ${fmtUntil(h.suspended_until)}）`; color = "#facc15"; }
+        else if (h?.suspended) { statusText = `⚠ 已自动暂停，至 ${fmtUntil(h.suspended_until)}`; color = "#facc15"; }
+        else if (mode === "enabled") { statusText = "✓ 始终使用"; }
+        return `
+          <div style="border:1px solid var(--border);border-radius:9px;padding:9px 10px;">
+            <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">
+              <div><strong class="mono">${escapeHtml(alias)}</strong>
+                <span style="font-size:11px;color:var(--muted);"> · ${idx === 0 ? "主模型" : `备用 #${idx}`}</span></div>
+              <span style="font-size:12px;color:${color};">${escapeHtml(statusText)}</span>
+            </div>
+            ${h?.reason ? `<div style="font-size:11px;color:var(--muted);margin-top:4px;white-space:pre-wrap;">${escapeHtml(h.reason.slice(0, 240))}</div>` : ""}
+            <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center;">
+              <select data-mh-alias="${escapeHtml(alias)}" style="font-size:12px;">
+                <option value="auto" ${mode === "auto" ? "selected" : ""}>自动（额度异常时自动暂停）</option>
+                <option value="enabled" ${mode === "enabled" ? "selected" : ""}>始终使用</option>
+                <option value="disabled" ${mode === "disabled" ? "selected" : ""}>停用</option>
+              </select>
+              <button type="button" class="mini-btn" data-mh-save="${escapeHtml(alias)}">保存</button>
+              ${h?.suspended ? `<button type="button" class="success" data-mh-resume="${escapeHtml(alias)}">已充值，恢复使用</button>` : ""}
+            </div>
+          </div>`;
+      }).join("");
+    }
+    function openModelHealthModal(station) {
+      modelHealthStation = station;
+      renderModelHealthModal();
+      document.getElementById("modelHealthModal").classList.add("open");
+    }
+    async function setModelUsage(alias, mode, clearSuspension = false) {
+      const res = await fetch("/api/models/usage", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ alias, mode, clear_suspension: clearSuspension }),
+      });
+      const data = await res.json();
+      if (!res.ok) { alert("保存失败：" + (data.error || res.status)); return; }
+      if (currentStatus) currentStatus.model_health = data.model_health || {};
+      renderModelHealthModal();
+    }
+    document.getElementById("mhCloseBtn")?.addEventListener("click", () => {
+      document.getElementById("modelHealthModal").classList.remove("open");
+    });
+    document.getElementById("modelHealthModal")?.addEventListener("click", (e) => {
+      if (e.target.id === "modelHealthModal") e.currentTarget.classList.remove("open");
+      const save = e.target.closest("button[data-mh-save]");
+      if (save) {
+        const alias = save.dataset.mhSave;
+        const sel = [...document.querySelectorAll("select[data-mh-alias]")].find((s) => s.dataset.mhAlias === alias);
+        setModelUsage(alias, sel ? sel.value : "auto");
+        return;
+      }
+      const resume = e.target.closest("button[data-mh-resume]");
+      if (resume) setModelUsage(resume.dataset.mhResume, "auto", true);
+    });
 
     function findPixelSlotAtEvent(e) {
       const canvas = document.getElementById("pixelOfficeCanvas");
@@ -3947,6 +4077,11 @@
       });
       pxCanvas.addEventListener("mouseleave", () => { hoveredSlotId = null; });
       pxCanvas.addEventListener("click", (e) => {
+        const badge = findModelBadgeAtEvent(e);
+        if (badge) {
+          openModelHealthModal(badge.station);
+          return;
+        }
         const hit = findPixelSlotAtEvent(e);
         if (!hit) return;
         if (hit.tier === "vip_cli" && hit.seat_id) {

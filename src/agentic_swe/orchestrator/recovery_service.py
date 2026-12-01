@@ -27,7 +27,8 @@ if TYPE_CHECKING:
     from agentic_swe.orchestrator.pipeline import PipelineResult
 
 RecoveryPreserved = Literal[
-    "timeout", "retry_failure", "external_validation", "static_checks", "test_authoring"
+    "timeout", "retry_failure", "external_validation", "static_checks", "test_authoring",
+    "review_unchanged",
 ]
 """Why a stopped node kept its workspace (``verification_evidence["recovery_preserved"]``)."""
 

@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from agentic_swe.core.event_bus import EventBus
+from agentic_swe.core.human_wait import human_wait
 from agentic_swe.core.state import (
     ApprovalDecision,
     ContractAmendmentRequest,
@@ -177,7 +178,8 @@ class SteeringController:
                         return SteeringSignal(action="inject_hint", hint=hint)
                     return SteeringSignal(action="continue")
 
-            wait_ev.wait(timeout=0.25)
+            with human_wait():  # operator pause: not agent time
+                wait_ev.wait(timeout=0.25)
 
     def as_callback(
         self, *, event_bus: EventBus | None = None
@@ -200,7 +202,8 @@ class SteeringController:
             self._plan_event.clear()
             ev = self._plan_event
 
-        signaled = ev.wait(timeout=timeout_sec)
+        with human_wait():
+            signaled = ev.wait(timeout=timeout_sec)
         with self._lock:
             self._waiting_plan_approval = False
             if signaled and self._plan_decision is not None:
@@ -230,7 +233,8 @@ class SteeringController:
             self._pending_amendments[request.request_id] = request
             self._amendment_events[request.request_id] = ev
 
-        signaled = ev.wait(timeout=timeout_sec)
+        with human_wait():
+            signaled = ev.wait(timeout=timeout_sec)
         with self._lock:
             self._pending_amendments.pop(request.request_id, None)
             self._amendment_events.pop(request.request_id, None)
@@ -265,7 +269,8 @@ class SteeringController:
             self._pending_dependencies[request.request_id] = request
             self._dependency_events[request.request_id] = ev
 
-        signaled = ev.wait(timeout=timeout_sec)
+        with human_wait():
+            signaled = ev.wait(timeout=timeout_sec)
         with self._lock:
             self._pending_dependencies.pop(request.request_id, None)
             self._dependency_events.pop(request.request_id, None)
@@ -311,7 +316,8 @@ class SteeringController:
         if on_ready is not None:
             on_ready()
 
-        signaled = ev.wait(timeout=timeout_sec)
+        with human_wait():
+            signaled = ev.wait(timeout=timeout_sec)
         with self._lock:
             self._pending_budget_request = None
             dec = self._budget_decision

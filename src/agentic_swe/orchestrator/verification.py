@@ -55,6 +55,10 @@ def environment_failure(output: str, exit_code: int | None = None) -> bool:
         or "no module named mypy" in lowered
         or (exit_code == 4 and ("usage:" in lowered or "error:" in lowered))
         or "modulenotfounderror: no module named 'pytest_" in lowered
+        # The pyright PyPI wrapper fetches Node.js on first use; that is setup, not code.
+        or "nodeenv" in lowered
+        or "npm err!" in lowered
+        or "could not find a compatible version of node" in lowered
     )
 
 
@@ -273,6 +277,23 @@ def _mypy_digest(output: str) -> list[str]:
     return errors + notes[:12]
 
 
+_PYRIGHT_DIAG_RE = re.compile(r"^\s*(\S.*?):(\d+):(\d+) - (error|warning): (.*)$")
+
+
+def _pyright_digest(output: str) -> list[str]:
+    """`path:line:col - error: message (rule)` lines (errors first) plus the summary."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    summary = ""
+    for line in output.splitlines():
+        if m := _PYRIGHT_DIAG_RE.match(line):
+            entry = f"{m.group(1)}:{m.group(2)} {m.group(4)}: {m.group(5).strip()}"
+            (errors if m.group(4) == "error" else warnings).append(entry)
+        elif re.match(r"^\d+ errors?, \d+ warnings?", line.strip()):
+            summary = line.strip()
+    return errors + warnings[:5] + ([summary] if summary else [])
+
+
 def _ruff_digest(output: str) -> tuple[list[str], list[str]]:
     """Split Ruff findings into (source, tests) as `path:line CODE message` lines."""
     src: list[str] = []
@@ -300,7 +321,8 @@ def failure_digest(checks: Sequence[_CheckLike], *, budget: int = 3600) -> str:
     failed = [c for c in checks if not c.passed]
     if not failed:
         return ""
-    order = {"regression_tests": 0, "independent_acceptance": 1, "typecheck": 2, "linter": 3}
+    order = {"regression_tests": 0, "independent_acceptance": 1, "typecheck": 2, "pyright": 2,
+             "linter": 3}
     failed.sort(key=lambda c: order.get(c.name, -1))
     sections: list[tuple[str, list[str], str | None]] = []
     test_lint: list[str] = []
@@ -310,6 +332,8 @@ def failure_digest(checks: Sequence[_CheckLike], *, budget: int = 3600) -> str:
             body = _pytest_digest(output)
         elif check.name == "typecheck":
             body = _mypy_digest(output)
+        elif check.name == "pyright":
+            body = _pyright_digest(output)
         elif check.name == "linter":
             body, test_lint = _ruff_digest(output)
             if not body and not test_lint:
