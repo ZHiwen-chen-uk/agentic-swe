@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "agentic-swe"
 version = "1.1a0"
 description = "Self-built multi-agent software engineering collaboration system (v1.0 full runtime, eval harness & cloud sync)"
-readme = "docs/ARCHITECTURE_v2.md"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.7.0",
