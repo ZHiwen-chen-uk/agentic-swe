@@ -617,7 +617,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 policy=ExecutorPolicy.for_role("critic"),
                 log_dir=tool_log_dir,
             )
-            diff_res = critic_exec.git_diff(base_ref=state.last_good_commit_sha, paths=["src", "tests"])
+            diff_res = critic_exec.git_diff(base_ref=state.last_good_commit_sha, paths=self.layout.scan_roots())
             critic = CriticAgent(
                 router=self.router,
                 executor=critic_exec,

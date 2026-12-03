@@ -106,9 +106,6 @@ Windows 下也可以直接双击 `launch_app.bat`。
 
 ## SWE-bench 基准模式
 
-> [!NOTE]
-> 第 10 批更新，仍在开发中，暂未合入主线。
-
 ```powershell
 # 生成预测（默认 SWE-bench Verified，每题预算 $1）
 python -m agentic_swe.eval.swebench run --out runs\swebench --limit 10 --model <models.yaml 别名>

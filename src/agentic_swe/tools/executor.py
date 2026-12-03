@@ -34,6 +34,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from agentic_swe.tools.layout import ProjectLayout
 from agentic_swe.tools.schemas import (
     ALL_TOOL_ARG_MODELS,
     DEFAULT_SKIP_DIRS,
@@ -370,6 +371,22 @@ class LocalExecutor(BaseExecutor):
         self.extra_secrets = list(extra_secrets or [])
         self.extra_env = dict(extra_env or {})
         self._failed_replace_counts: dict[str, int] = {}
+        self.layout = ProjectLayout.detect(self.workspace_root)
+        self._apply_layout_roots()
+
+    def _apply_layout_roots(self) -> None:
+        """Map the role's default `src`/`tests` write roots onto this repository's layout."""
+        if self.layout.is_default:
+            return
+        role, allow = self.policy.role, self.policy.write_allowlist
+        if role == "coder" and allow == ["src"]:
+            new_allow = list(self.layout.source_roots)
+        elif role == "tester" and allow == ["tests"]:
+            new_allow = [*self.layout.test_roots,
+                         *(self.layout.source_roots if self.layout.inline_tests else [])]
+        else:
+            return
+        self.policy = self.policy.model_copy(update={"write_allowlist": new_allow})
 
     # === Security & Boundary Helpers ===
 
@@ -438,6 +455,11 @@ class LocalExecutor(BaseExecutor):
                 False,
                 f"Write denied for '{rel_posix}': outside write_allowlist {self.policy.write_allowlist}.",
             )
+        # Inline test suites share roots with product code: separate them by path convention.
+        if self.policy.role == "coder" and self.layout.is_test(rel_posix):
+            return False, f"Write denied for '{rel_posix}': test files belong to the Tester."
+        if self.policy.role == "tester" and not self.layout.is_test(rel_posix):
+            return False, f"Write denied for '{rel_posix}': Tester may only write test files."
 
         if self.policy.target_files is not None:
             allowed_targets = {_normalize_rel_posix(p) for p in self.policy.target_files}

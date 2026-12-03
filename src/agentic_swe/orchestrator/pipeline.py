@@ -83,6 +83,7 @@ from agentic_swe.orchestrator.verification import (
     workspace_manifest,
 )
 from agentic_swe.tools.executor import LocalExecutor
+from agentic_swe.tools.layout import ProjectLayout
 from agentic_swe.tools.schemas import ExecutorPolicy, ToolResult, is_test_infrastructure
 from agentic_swe.tools.scrubber import build_safe_shell_env, win_subprocess_kwargs
 
@@ -125,6 +126,10 @@ class PipelineConfig(BaseModel):
     project_memory_prompt: str = ""
     enforce_chinese_output: bool = False
     review_delivery: bool = False
+    # Unattended runs: when the gate passed, a Tester failure that is only its own environment
+    # error (wrong test runner, unconfigured settings) does not stop the node. Off by default:
+    # interactively, the user is better placed to fix the environment.
+    gate_overrides_tester_environment: bool = False
     gate: IntegrationGateConfig = Field(default_factory=IntegrationGateConfig)
 
     @classmethod
@@ -256,6 +261,11 @@ class SerialPipeline:
             raise FileNotFoundError(f"Workspace root does not exist: {self.workspace_root}")
         self.router = router
         self.config = config or PipelineConfig()
+        self.layout = ProjectLayout.detect(self.workspace_root)
+        layout_note = self.layout.describe()
+        if not self.layout.is_default and layout_note not in self.config.global_rules_prompt:
+            rules = "\n\n".join(p for p in (self.config.global_rules_prompt, layout_note) if p)
+            self.config = self.config.model_copy(update={"global_rules_prompt": rules})
         self.context_packer = context_packer or ContextPacker(self.workspace_root)
         self._explicit_run_dir = Path(run_dir).resolve() if run_dir is not None else None
         self.venv_path = Path(venv_path).resolve() if venv_path is not None else None
@@ -658,7 +668,7 @@ class SerialPipeline:
             for raw in node.test_files:
                 rel = raw.replace("\\", "/")
                 path = (test_root / rel).resolve()
-                if (rel.startswith("tests/") and path.is_relative_to(test_root)
+                if (self.layout.is_test(rel) and path.is_relative_to(test_root)
                         and not is_test_infrastructure(rel) and path.is_file()):
                     node.external_test_digests[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
         node.retry_checkpoint_base_sha = (
@@ -685,7 +695,7 @@ class SerialPipeline:
                     or not req.target_test_files):
                 continue
             files = [p.replace("\\", "/") for p in req.target_test_files]
-            if any(p not in node.test_files or not p.startswith("tests/")
+            if any(p not in node.test_files or not self.layout.is_test(p)
                    or is_test_infrastructure(p)
                    or not (self.workspace_root / p).resolve().is_relative_to(self.workspace_root)
                    for p in files):
@@ -1188,7 +1198,7 @@ class SerialPipeline:
             if outcome.ok:
                 # Guard against silent no-op CLI turns (e.g. CLI exits 0 after printing text without editing src/).
                 # Check ONLY permitted paths here so Layer-4 audit still detects & reports forbidden test edits.
-                diff_paths = list(node.target_files) if node.target_files else ["src"]
+                diff_paths = list(node.target_files) if node.target_files else list(self.layout.source_roots)
                 turn_diff = coder_executor.git_diff(
                     base_ref=turn_base_sha,
                     paths=diff_paths,
@@ -1650,7 +1660,7 @@ class SerialPipeline:
         )
         current_src_diff = ""
         if round_num > 1:
-            diff_res = coder_executor.git_diff(base_ref=node_base_sha, paths=["src"])
+            diff_res = coder_executor.git_diff(base_ref=node_base_sha, paths=list(self.layout.source_roots))
             if diff_res.ok:
                 current_src_diff = diff_res.output
 
@@ -1866,7 +1876,7 @@ class SerialPipeline:
         # If Coder failed before producing valid output (e.g. max_steps / validation_failed)
         if coder_res is not None and coder_res.status != "completed":
             raw_err = coder_res.error or f"Coder failed with status={coder_res.status}"
-            src_diff_res = admin_exec.git_diff(base_ref=node_base_sha, paths=["src"])
+            src_diff_res = admin_exec.git_diff(base_ref=node_base_sha, paths=list(self.layout.source_roots))
             d_hash = compute_diff_hash(src_diff_res.output if src_diff_res.ok else "")
             terminal, replan_fb = self._handle_round_failure(
                 state=state,
@@ -1978,7 +1988,7 @@ class SerialPipeline:
             tool_log_dir=tool_log_dir,
             extra_env=py_env,
         )
-        diff_for_tester_res = tester_executor.git_diff(base_ref=node_base_sha, paths=["src"])
+        diff_for_tester_res = tester_executor.git_diff(base_ref=node_base_sha, paths=list(self.layout.source_roots))
         coder_diff_for_tester = diff_for_tester_res.output if diff_for_tester_res.ok else ""
 
         event_bus.emit(
@@ -2268,6 +2278,22 @@ class SerialPipeline:
             tester_res.status == "completed" and tester_report is not None
             and tester_report.passed is True and not unapplied_requests
         )
+        if (not tester_claimed_pass and self.config.gate_overrides_tester_environment
+                and gate_report.passed and tester_res.status == "completed"
+                and tester_report is not None and not unapplied_requests):
+            tester_env_text = f"{tester_report.failure_output}\n{tester_report.summary}"
+            if ((tester_report.failure_origin == "environment"
+                 or environment_failure(tester_env_text))
+                    and missing_command(tester_env_text) is None):
+                # The Tester ran the suite the wrong way (e.g. Django tests under bare pytest);
+                # the gate ran the project's own runner and it passed. The gate is the evidence.
+                tester_claimed_pass = True
+                event_bus.emit(
+                    "VERIFICATION_MISMATCH", node_id=node.id, role="tester",
+                    summary="Tester 自行运行测试时遇到环境错误；门禁已用项目自身的测试命令验证通过，以门禁结果为准。",
+                    data={"reported_passed": False, "verified_passed": True,
+                          "evidence_id": gate_report.evidence_id, "gate_overrides_tester": True},
+                )
         if tester_report is not None and tester_report.passed != gate_report.passed:
             event_bus.emit("VERIFICATION_MISMATCH", node_id=node.id, role="tester",
                            summary="测试报告与门禁结果不一致，请同时检查验收判断和执行证据。",
@@ -2587,7 +2613,7 @@ class SerialPipeline:
         self, coder_executor: LocalExecutor, node: TaskNode, turn_base_sha: str
     ) -> list[str]:
         """In-scope files a timed-out CLI changed, if every changed Python file still parses."""
-        paths = list(node.target_files) or ["src"]
+        paths = list(node.target_files) or list(self.layout.source_roots)
         diff = coder_executor.git_diff(base_ref=turn_base_sha, paths=paths, include_untracked=True)
         if not diff.ok or not diff.metadata.get("has_diff"):
             return []
@@ -2613,7 +2639,7 @@ class SerialPipeline:
         for raw in paths:
             rel = raw.replace("\\", "/")
             path = (self.workspace_root / rel).resolve()
-            if (not rel.startswith("tests/") or is_test_infrastructure(rel)
+            if (not self.layout.is_test(rel) or is_test_infrastructure(rel)
                     or not path.is_relative_to(self.workspace_root) or not path.is_file()):
                 continue
             try:
@@ -2649,10 +2675,8 @@ class SerialPipeline:
         for raw in node.locked_test_files:
             rel = raw.replace("\\", "/")
             path = (self.workspace_root / rel).resolve()
-            tests_root = (self.workspace_root / "tests").resolve()
-            if (not rel.startswith("tests/") or path.suffix != ".py"
-                    or not path.is_relative_to(tests_root)
-                    or not tests_root.is_relative_to(self.workspace_root)):
+            if (not self.layout.is_test(rel) or path.suffix != ".py"
+                    or not path.is_relative_to(self.workspace_root)):
                 continue
             prefix = hashlib.sha256(node.id.encode("utf-8")).hexdigest()[:12]
             for index in range(1, 1001):
@@ -2682,7 +2706,7 @@ class SerialPipeline:
             rel = raw.replace("\\", "/")
             try:
                 path = (self.workspace_root / rel).resolve()
-                if (not rel.startswith("tests/") or is_test_infrastructure(rel)
+                if (not self.layout.is_test(rel) or is_test_infrastructure(rel)
                         or not path.is_relative_to(self.workspace_root)):
                     result[raw] = "unreadable"
                 elif path.is_file():
@@ -2751,7 +2775,7 @@ class SerialPipeline:
         if not delivery_ok:
             node.next_role = "tester" if role == "tester" else "coder"
             node.resume_stage = node.next_role
-            diff = admin_exec.git_diff(base_ref=node_base_sha, paths=["src"])
+            diff = admin_exec.git_diff(base_ref=node_base_sha, paths=list(self.layout.source_roots))
             fingerprint = (manifest_digest(workspace_manifest(self.workspace_root))
                            if role == "tester" else compute_diff_hash(diff.output if diff.ok else ""))
             terminal, feedback = self._handle_round_failure(
@@ -2880,7 +2904,7 @@ class SerialPipeline:
         allowed = set(node.test_files) | set(node.locked_test_files)
         normalized = [p.replace("\\", "/") for p in request.target_test_files]
         valid = bool(normalized) and all(
-            p in allowed and p.startswith("tests/") and ".." not in p.split("/")
+            p in allowed and self.layout.is_test(p) and ".." not in p.split("/")
             and not is_test_infrastructure(p)
             and (self.workspace_root / p).resolve().is_relative_to(self.workspace_root)
             and not (self.workspace_root / p).is_dir()
@@ -2921,7 +2945,7 @@ class SerialPipeline:
         """Review actual code/tests after execution, before the verified checkpoint."""
         if not self.config.review_delivery or not getattr(self.config, "enable_critic_review", True):
             return True, "", "coder", None
-        diff = admin_exec.git_diff(base_ref=node_base_sha, paths=["src", "tests"])
+        diff = admin_exec.git_diff(base_ref=node_base_sha, paths=self.layout.scan_roots())
         if not diff.ok:
             return False, "Unable to read final diff for independent review.", "tester", "verification_error"
         # Same code, tests and gate evidence as a review that already rejected: asking the
@@ -3026,7 +3050,7 @@ class SerialPipeline:
         for p in node.test_files:
             norm = p.replace("\\", "/").lstrip("./")
             if (
-                norm.startswith("tests/")
+                self.layout.is_test(norm)
                 and (self.workspace_root / norm).is_file()
             ):
                 locked_set.add(norm)

@@ -109,9 +109,11 @@ class DockerExecutor(LocalExecutor):
 
         # Defense Layer #3: kernel-enforced :ro mounts by role
         if self.policy.role == "coder":
-            _add("tests")
-        elif self.policy.role == "tester":
-            _add("src")
+            for rel in self.layout.test_roots:
+                _add(rel)
+        elif self.policy.role == "tester" and not self.layout.inline_tests:
+            for rel in self.layout.source_roots:
+                _add(rel)
 
         for denied in self.policy.write_denylist:
             if not any(ch in denied for ch in ("*", "?", "[")):

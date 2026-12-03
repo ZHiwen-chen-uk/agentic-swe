@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from agentic_swe.tools.layout import ProjectLayout
 from agentic_swe.tools.schemas import DEFAULT_SKIP_DIRS, is_test_infrastructure
 from agentic_swe.tools.scrubber import win_subprocess_kwargs
 
@@ -24,8 +25,11 @@ from agentic_swe.tools.scrubber import win_subprocess_kwargs
 def workspace_manifest(root: Path) -> dict[str, str]:
     """Hash source, tests and runner configuration; never follow links outside the repo."""
     files: list[Path] = []
-    for name in ("src", "tests"):
+    for name in ProjectLayout.detect(root).scan_roots():
         base = root / name
+        if base.is_file():
+            files.append(base)
+            continue
         if not base.is_dir():
             continue
         for directory, dirs, names in os.walk(base, followlinks=False):
@@ -153,7 +157,7 @@ def repair_long_test_assertions(root: Path, output: str, allowed_files: set[str]
         path = (root / rel).resolve()
         if (
             not path.is_relative_to(root)
-            or not rel.startswith("tests/")
+            or not ProjectLayout.detect(root).is_test(rel)
             or is_test_infrastructure(rel)
         ):
             return []
@@ -294,6 +298,14 @@ def _pyright_digest(output: str) -> list[str]:
     return errors + warnings[:5] + ([summary] if summary else [])
 
 
+def _looks_like_test_path(path: str) -> bool:
+    """Layout-free test-file convention (the digest has no workspace to detect a layout)."""
+    parts = path.replace("\\", "/").split("/")
+    name = parts[-1]
+    return (parts[0] in ("tests", "testing") or "tests" in parts[:-1]
+            or name.startswith("test_") or name.endswith("_test.py"))
+
+
 def _ruff_digest(output: str) -> tuple[list[str], list[str]]:
     """Split Ruff findings into (source, tests) as `path:line CODE message` lines."""
     src: list[str] = []
@@ -305,7 +317,7 @@ def _ruff_digest(output: str) -> tuple[list[str], list[str]]:
         elif pending and (loc := _RUFF_LOCATION_RE.match(line)):
             path = loc.group(1).replace("\\", "/")
             entry = f"{path}:{loc.group(2)} {pending[0]} {pending[1]}"
-            (tests if path.startswith("tests/") else src).append(entry)
+            (tests if _looks_like_test_path(path) else src).append(entry)
             pending = None
     return src, tests
 
@@ -480,7 +492,8 @@ def repair_test_formatting(
     codes = {code for code, _, _ in diagnostics}
     paths = sorted({path for _, path, _ in diagnostics})
     if not codes <= (_SAFE_FORMAT_FIX_CODES | {"E501"}) or any(
-        p not in allowed_files or not p.startswith("tests/") or is_test_infrastructure(p)
+        p not in allowed_files or not ProjectLayout.detect(root).is_test(p)
+        or is_test_infrastructure(p)
         or not (root / p).resolve().is_relative_to(root)
         for p in paths
     ):
@@ -664,11 +677,16 @@ def review_test_changes(
             **win_subprocess_kwargs(),
         )
 
-    diff = git("diff", "--name-only", "-z", baseline_sha, "--", "tests")
-    untracked = git("ls-files", "-z", "--others", "--exclude-standard", "--", "tests")
+    layout = ProjectLayout.detect(root)
+    scope = [*layout.test_roots, *(layout.source_roots if layout.inline_tests else [])]
+    if not scope:
+        return []
+    diff = git("diff", "--name-only", "-z", baseline_sha, "--", *scope)
+    untracked = git("ls-files", "-z", "--others", "--exclude-standard", "--", *scope)
     if diff.returncode or untracked.returncode:
         return ["Unable to verify test changes against the trusted Git baseline."]
-    paths = (set(diff.stdout.split("\0")) | set(untracked.stdout.split("\0"))) - {""}
+    paths = {p for p in (set(diff.stdout.split("\0")) | set(untracked.stdout.split("\0")))
+             if p and layout.is_test(p)}
     roots = _discover_product_roots(root)
     issues: list[str] = []
     for rel in sorted(paths):

@@ -32,6 +32,7 @@ from agentic_swe.orchestrator.verification import (
     workspace_manifest,
 )
 from agentic_swe.tools.dev_dependencies import declared_dev_requirements
+from agentic_swe.tools.layout import ProjectLayout
 
 # Verification tools an acceptance criterion may name. The gate can provide evidence only
 # for those it actually runs in a given workspace (see IntegrationGate.verification_tools).
@@ -128,9 +129,10 @@ class IntegrationGate:
         self.venv_path = Path(venv_path).resolve() if venv_path is not None else None
         self.baseline_sha = baseline_sha
         self.approved_test_files: set[str] = set()
+        self.layout = ProjectLayout.detect(self.workspace_root)
 
     def _collect_python_files(self, roots: list[str] | None = None) -> list[Path]:
-        target_roots = roots or ["src", "tests"]
+        target_roots = roots or self.layout.scan_roots()
         py_files: list[Path] = []
         for rel in target_roots:
             base = (self.workspace_root / rel).resolve()
@@ -172,17 +174,24 @@ class IntegrationGate:
         )
 
     def _count_test_files(self) -> int:
-        tests_dir = self.workspace_root / "tests"
-        if not tests_dir.is_dir():
-            return 0
+        roots = list(self.layout.test_roots)
+        if self.layout.inline_tests:
+            roots.extend(self.layout.source_roots)
         count = 0
-        for _, dirs, filenames in os.walk(tests_dir):
-            dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
-            for fname in filenames:
-                if fname.endswith(".py") and (
-                    fname.startswith("test_") or fname.endswith("_test.py")
-                ):
-                    count += 1
+        for rel_root in dict.fromkeys(roots):
+            base = self.workspace_root / rel_root
+            if not base.is_dir():
+                continue
+            for directory, dirs, filenames in os.walk(base):
+                dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+                for fname in filenames:
+                    if not fname.endswith(".py") or not (
+                        fname.startswith("test_") or fname.endswith("_test.py")
+                    ):
+                        continue
+                    rel = (Path(directory) / fname).relative_to(self.workspace_root).as_posix()
+                    if self.layout.is_test(rel):
+                        count += 1
         return count
 
     def _has_test_files(self) -> bool:
@@ -451,7 +460,7 @@ class IntegrationGate:
                     if not c.passed
                 )
                 else "test"
-                if diagnostics and all(path.startswith("tests/") for _, path, _ in diagnostics)
+                if diagnostics and all(self.layout.is_test(path) for _, path, _ in diagnostics)
                 else "implementation"
             )
         return report
@@ -476,7 +485,7 @@ class IntegrationGate:
                 and self._target_has_module(python, "ruff")
             ):
                 ruff_targets = [
-                    d for d in ("src", "tests") if (self.workspace_root / d).exists()
+                    d for d in self.layout.scan_roots() if (self.workspace_root / d).exists()
                 ] or ["."]
                 linter = f'"{python}" -m ruff check --no-fix --no-cache {" ".join(ruff_targets)}'
             mypy_cfg = project_tools.get("mypy")
@@ -643,8 +652,8 @@ class IntegrationGate:
                 GateCheckResult(
                     name="regression_tests",
                     passed=False,
-                    error="No test files found under 'tests/' and require_tests=True.",
-                    output="Create contract/acceptance tests under tests/ before completing the node.",
+                    error="No test files found in the test roots and require_tests=True.",
+                    output="Create contract/acceptance tests in the test roots before completing the node.",
                 )
             )
 

@@ -106,6 +106,22 @@
 - 计划通过 DAG 校验后再做证据校验：验收条件点名了门禁不会运行的工具（pyright、pylint、flake8、black 等）时，先自动安装项目已声明的对应工具；仍无法提供证据的，作为校验错误逐条反馈给 Architect 重新规划，在写任何代码之前解决。串行与并行流水线一致。
 - 以本次运行的实际计划复核：在当时环境下三个节点都会被拦截；由于项目已声明 pyright，新流程会在规划阶段直接装好并让门禁运行它，计划一次通过。
 
+### 第 10 批（2026-12-01）：通用仓库布局与 SWE-bench 基准模式
+
+起因：要在 SWE-bench 等公开基准上打分，但系统在约 50 处把项目布局写死为 `src/` + `tests/`。SWE-bench 的仓库（django/、sympy/ 包内测试、pytest 的 testing/、matplotlib 的 lib/）都不是这种布局，Architect 的计划会直接被路径校验拒绝。
+
+- 新增 `tools/layout.py` 的 `ProjectLayout`：按仓库自动识别源码根目录、测试根目录，以及测试是否放在包内（`pkg/sub/tests/test_x.py`）。新项目和 `src/` 布局仍是原来的 `src`/`tests` 默认值，行为不变。
+- 计划校验、Coder/Tester 写权限与事后审计、门禁（AST、测试计数、Ruff 目标）、测试完整性检查、工作区摘要、diff 范围和 Docker 只读挂载都改为按布局判断。包内测试按路径约定区分：路径中含 `tests/` 目录或文件名为 `test_*.py`，属于测试，只有 Tester 能写；其余属于产品代码，只有 Coder 能写。`django/test`、`sphinx/testing` 这类产品代码不会被误判为测试。
+- 布局不是默认值时，会在各角色的规则提示中说明本仓库的实际布局。
+- 新增 `eval/swebench.py`（`python -m agentic_swe.eval.swebench run|report`），无人值守运行 SWE-bench 实例并输出官方格式的 `predictions.jsonl`：
+  - 仓库检出到 `base_commit` 后重建为只有一个提交、没有 remote 的新仓库，agent 无法查到上游的真实修复；数据集里的隐藏测试字段（FAIL_TO_PASS、test_patch 等）不会加载。
+  - 基准模式：计划自动批准，测试修订和未声明依赖自动拒绝，单题硬预算（默认 $1），默认关闭 Critic，不运行目标项目的 Ruff/mypy；门禁只跑 agent 改动或新增的测试（`eval/bench_test_runner.py`，django 用 `runtests.py`，其余用 pytest）。
+  - 用 `uv` 尽力为 agent 准备本地测试环境，Python 版本按项目当时支持的版本选择，取不到时退到更新的版本。环境失败不影响提交。
+  - 提交只包含产品代码 diff，不含测试文件，避免和官方 test_patch 冲突。节点失败、工作区被回滚时，提交事件快照中最后一次（优先门禁通过的）产品代码 diff。
+  - `--model` 让所有角色使用同一个模型，便于和单 agent 基线做同模型对比。支持断点续跑，`metrics.jsonl` 记录每题的花费、调用次数、耗时和状态。
+- 新增 `PipelineConfig.gate_overrides_tester_environment`（仅基准模式开启）：门禁通过，而 Tester 只是自己跑测试遇到环境错误（例如用裸 pytest 跑 Django 测试）且没有真的缺少工具时，以门禁结果为准，节点不再被当作环境故障停止。产品代码失败和确实缺少的工具不受影响。与之配套，基准门禁在没有新增或修改的测试时直接失败，不会空跑通过。冒烟验证：django__django-11099 由停止变为一轮通过，门禁用 `runtests.py` 跑了 23 个测试，全部通过，花费 $0.07。
+- 评分不在本地进行：本机没有 Docker/WSL，`predictions.jsonl` 交给 SWE-bench 官方云评测 `sb-cli`，或在 Linux 上用官方 harness 评测，再用 `report --results` 汇总。
+
 ### 已知限制
 
 - 自动格式修复只覆盖 I001、W291、W292、W293、W391 和可安全换行的简单长断言，且仅作用于节点自身的测试文件；其他 Ruff 问题仍由 Tester 处理。

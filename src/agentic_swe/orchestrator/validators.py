@@ -4,8 +4,8 @@ Checks performed without invoking any LLM:
 1. Non-empty DAG and unique valid node IDs.
 2. Reference integrity of `depends_on` (rejecting missing IDs and self-dependencies).
 3. Kahn topological sort with exact cycle reporting.
-4. Path boundary & role separation (`target_files` strictly under `src/`,
-   `test_files` strictly under `tests/`, no path traversal or read-denylist hits).
+4. Path boundary & role separation (`target_files` are product code under the source roots,
+   `test_files` are test files (see `tools/layout.py`), no path traversal or read-denylist hits).
 5. File existence verification for `must_reuse` (`path::symbol`) and `context_refs.file_slices`
    (must exist on disk OR be produced by an ancestor dependency node).
 6. Dependency conflict detection: unordered sibling nodes may not own overlapping files.
@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from agentic_swe.agents.architect import ArchitectPlan, TaskNodeSpec
 from agentic_swe.core.state import TaskNode
+from agentic_swe.tools.layout import ProjectLayout
 from agentic_swe.tools.schemas import DEFAULT_READ_DENYLIST, is_test_infrastructure
 
 
@@ -31,6 +32,24 @@ class DAGValidationResult(BaseModel):
     execution_order: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+def _module_ref_to_path(ref: str, ws: Path) -> str:
+    """`pkg.mod::Name` -> `pkg/mod.py::Name` when that module exists on disk; else unchanged."""
+    if "::" not in ref:
+        return ref
+    raw_path, symbol = ref.split("::", 1)
+    module = raw_path.strip()
+    if not module or "/" in module or "\\" in module or module.endswith(".py"):
+        return ref
+    parts = module.split(".")
+    if not all(part.isidentifier() for part in parts):
+        return ref
+    for rel in ("/".join(parts) + ".py", "/".join(parts) + "/__init__.py"):
+        for prefix in ("", "src/", "lib/"):
+            if (ws / (prefix + rel)).is_file():
+                return f"{prefix}{rel}::{symbol}"
+    return ref
 
 
 def _normalize_path(raw: str) -> tuple[str | None, str | None]:
@@ -82,6 +101,10 @@ def validate_task_dag(
         return DAGValidationResult(valid=False, errors=["Plan contains zero task nodes."])
 
     completed_map = existing_completed_nodes or {}
+    layout = ProjectLayout.detect(workspace_root) if workspace_root is not None else ProjectLayout()
+    src_hint = ", ".join(f"'{r}/'" for r in layout.source_roots)
+    test_hint = ", ".join(f"'{r}/'" for r in layout.test_roots) + (
+        " or a package `tests/` directory" if layout.inline_tests else "")
     nodes_by_id: dict[str, TaskNodeSpec] = {}
     declaration_index: dict[str, int] = {}
 
@@ -163,10 +186,10 @@ def validate_task_dag(
             if err or norm is None:
                 errors.append(f"Node '{nid}' invalid target_file '{raw_f}': {err}")
                 continue
-            if not norm.startswith("src/"):
+            if not layout.is_source(norm):
                 errors.append(
                     f"Node '{nid}' target_file '{norm}' violates Coder write boundary "
-                    "(must be inside 'src/')."
+                    f"(must be product code under {src_hint}, not a test file)."
                 )
                 continue
             t_files.append(norm)
@@ -178,10 +201,10 @@ def validate_task_dag(
             if err or norm is None:
                 errors.append(f"Node '{nid}' invalid test_file '{raw_tf}': {err}")
                 continue
-            if not norm.startswith("tests/"):
+            if not layout.is_test(norm):
                 errors.append(
                     f"Node '{nid}' test_file '{norm}' violates Tester write boundary "
-                    "(must be inside 'tests/')."
+                    f"(must be a test file under {test_hint})."
                 )
                 continue
             if is_test_infrastructure(norm):
@@ -222,6 +245,11 @@ def validate_task_dag(
                         "(not on disk and not produced by any upstream dependency)."
                     )
 
+            # Models often write module paths (`pkg.mod::Name`): resolve them to files in place.
+            spec.must_reuse = [_module_ref_to_path(r, ws) for r in spec.must_reuse]
+            spec.context_refs.reuse_symbols = [
+                _module_ref_to_path(r, ws) for r in spec.context_refs.reuse_symbols
+            ]
             for sym_ref in [*spec.must_reuse, *spec.context_refs.reuse_symbols]:
                 if "::" not in sym_ref:
                     continue
@@ -233,7 +261,8 @@ def validate_task_dag(
                 if norm_p not in upstream_files and not (ws / norm_p).is_file():
                     errors.append(
                         f"Node '{nid}' references missing reuse file '{norm_p}' in '{sym_ref}' "
-                        "(not on disk and not produced by any upstream dependency)."
+                        "(not on disk and not produced by any upstream dependency). "
+                        "Use a repository file path: 'path/to/file.py::Symbol'."
                     )
 
     # 6. Dependency conflict detection: independent nodes must not overlap target_files or test_files
