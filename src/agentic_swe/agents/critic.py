@@ -22,23 +22,55 @@ from agentic_swe.tools.executor import BaseExecutor
 
 CriticSeverity = Literal["Blocker", "Major", "Minor"]
 
+BlockerCategory = Literal[
+    "cross_node_contract_conflict",
+    "public_api_breaking_change",
+    "wrong_file_or_symbol",
+    "goal_contradiction",
+    "security_or_boundary_flaw",
+    "other",
+]
+
+ALLOWED_BLOCKER_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "cross_node_contract_conflict",
+        "public_api_breaking_change",
+        "wrong_file_or_symbol",
+        "goal_contradiction",
+        "security_or_boundary_flaw",
+    }
+)
+
 CRITIC_SYSTEM_PROMPT = """\
 You are the Red-Team Critic Agent in a multi-agent software engineering system.
 You have READ-ONLY access to the repository (no writes, no shell execution).
 
 Your job when reviewing an Architect plan:
-1. Fact-check assumptions against the real codebase using `read_file`, `list_dir`, and `ripgrep_search`.
+1. Fact-check assumptions against the real codebase using `read_file`, `list_dir`, and `ripgrep_search`
+   (check any cached source slices in the prompt first before re-reading the same lines).
 2. Classify every concrete finding by severity:
-   - `Blocker`: Fatal architectural flaw, broken contract, impossible dependency, wrong existing symbol signature,
-     or security/boundary defect that MUST be fixed before coding starts.
-   - `Major`: Important edge case or design smell worth noting for Coder/Tester, but NOT blocking execution.
+   - `Blocker`: ONLY for verified defects in one of these 5 categories (`category` field):
+     * `cross_node_contract_conflict`: incompatible interface signatures/tuples between dependent nodes
+     * `public_api_breaking_change`: breaks existing callers or regression compatibility
+     * `wrong_file_or_symbol`: nonexistent symbol, wrong target file, or inverted dependency direction
+     * `goal_contradiction`: omits or contradicts an explicit requirement in the Engineering Goal
+     * `security_or_boundary_flaw`: concrete security, permission, or data-corruption defect
+   - `Major`: Important edge case or design note for Coder/Tester, NOT blocking execution.
    - `Minor`: Style or optimization suggestion.
-3. Set `approved: false` ONLY if there is at least one verified `Blocker` finding.
-   Do not demand contracts for private helpers or a specific internal structure; review the
-   public behavior, signatures and acceptance criteria. In delivery review, a missing private
-   helper that a plan named is not a Blocker when the public contract is fully met.
-4. Every finding MUST include `verified_evidence` citing what you actually checked in the repo or plan.
-5. Return ONLY a valid JSON object matching `CriticReview`.
+3. Gate-delegable & Scope-Ceiling rules (STRICT):
+   - Single-file implementation or type-annotation syntax details (e.g. exact `@overload` spelling,
+     local helper decomposition, Ruff formatting) that the deterministic gate (`pytest`/`mypy`/`ruff`)
+     catches automatically during execution are NEVER `Blocker`s — classify at most as `Major`.
+   - The Engineering Goal is the strict scope ceiling: NEVER demand extra features, unrequested
+     checkers/tools, or refactors outside the Engineering Goal.
+   - Report concrete `counterexample` (exact call/input/scenario that breaks) and exact `location`
+     (`path:start-end`). Do NOT dictate replacement function signatures, private helpers (`_name`),
+     or multi-line code recipes in `recommendation`.
+4. Set `approved: false` ONLY if there is at least one verified `Blocker` finding.
+   In delivery review, a missing private helper that a plan named is not a Blocker when the public
+   contract is fully met.
+5. Every finding MUST include `verified_evidence` citing what you actually checked in the repo or plan.
+6. Return ONLY a valid JSON object matching `CriticReview`.
 
 When arbitrating a `ContractAmendmentRequest`:
 - Inspect both the implementation and the locked test file with read tools.
@@ -57,10 +89,13 @@ When reviewing a final delivery:
 class CriticFinding(BaseModel):
     """Single fact-checked issue raised by CriticAgent."""
 
+    finding_id: str = ""
     severity: CriticSeverity
+    category: BlockerCategory = "other"
     node_id: str | None = None
     location: str = ""
     claim: str = Field(..., min_length=1)
+    counterexample: str = ""
     verified_evidence: str = ""
     recommendation: str = ""
 
@@ -141,25 +176,44 @@ def build_critic_review_prompt(
     repo_map: str = "",
     debate_round: int = 1,
     prior_findings: list[CriticFinding] | None = None,
+    cached_explorations: str = "",
+    verification_tools: list[str] | None = None,
 ) -> str:
     sections: list[str] = [
         f"# Red-Team Plan Review (Debate Round {debate_round})",
-        f"## Engineering Goal\n{goal.strip()}",
+        f"## Engineering Goal (Immutable Scope Ceiling)\n{goal.strip()}",
         f"## Proposed ArchitectPlan\n```json\n{plan.model_dump_json(indent=2)}\n```",
     ]
+    if verification_tools is not None:
+        tools_str = ", ".join(f"`{t}`" for t in sorted(verification_tools)) or "(none)"
+        sections.append(
+            "## Deterministic Gate Tools Active In This Workspace\n"
+            f"The gate runs: {tools_str}. Do NOT raise Blockers demanding any tool outside this list, "
+            "and do NOT raise Blockers for single-file syntax/type details that these tools automatically catch."
+        )
     if repo_map:
         sections.append(f"## Global Repo Map\n```\n{repo_map.strip()}\n```")
+    if cached_explorations.strip():
+        sections.append(
+            "## Already-Read Source Slices (from Architect exploration — reuse before calling `read_file`)\n"
+            + cached_explorations.strip()
+        )
     if prior_findings:
         prev_lines = [
-            f"- [{f.severity}] ({f.node_id or 'global'}) {f.claim} -> {f.recommendation}"
+            f"- [{f.severity}] ({f.node_id or 'global'}) {f.claim}"
+            + (f" | counterexample: {f.counterexample}" if f.counterexample else "")
             for f in prior_findings
         ]
         sections.append(
-            "## Prior Debate Round Findings (verify whether addressed)\n" + "\n".join(prev_lines)
+            "## Prior Debate Round Findings (verify whether addressed; do NOT invent new findings on unchanged nodes)\n"
+            + "\n".join(prev_lines)
         )
     sections.append(
         "## Output Requirement\n"
-        "Verify key facts using read tools as needed, then return ONLY valid JSON matching `CriticReview`."
+        "Verify key facts using read tools as needed. For every `Blocker`, populate `category` "
+        "(one of the 5 allowed categories), `location` (`path:start-end`), `counterexample` "
+        "(concrete failing call/scenario), and `verified_evidence`. Do NOT prescribe code or extra "
+        "scope. Return ONLY valid JSON matching `CriticReview`."
     )
     return "\n\n".join(sections)
 
@@ -229,6 +283,8 @@ class CriticAgent:
         repo_map: str = "",
         debate_round: int = 1,
         prior_findings: list[CriticFinding] | None = None,
+        cached_explorations: str = "",
+        verification_tools: list[str] | None = None,
         max_validation_retries: int = 2,
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
         step_callback: Callable[[dict[str, Any]], None] | None = None,
@@ -239,11 +295,13 @@ class CriticAgent:
             repo_map=repo_map,
             debate_round=debate_round,
             prior_findings=prior_findings,
+            cached_explorations=cached_explorations,
+            verification_tools=verification_tools,
         )
         if "简体中文" in self._global_rules_prompt:
             prompt += (
                 "\n\n【工作台语言硬约束】请务必使用简体中文填写 `summary` 以及每条 finding 的 "
-                "`claim`、`recommendation` 和 `verified_evidence` 说明（文件路径与代码符号原样保留）。"
+                "`claim`、`counterexample`、`recommendation` 和 `verified_evidence` 说明（文件路径与代码符号原样保留）。"
             )
         return self._agent.run(
             prompt,

@@ -8,7 +8,8 @@
 
 ## 特性概览
 
-- **层级决策**：Architect 输出强类型任务 DAG（`target_files`、`must_reuse`、`context_refs`），先过确定性校验（判环、文件存在性、依赖冲突、验收条件可验证性），再由 Critic 只读红队审查。问题按 Blocker / Major / Minor 分级，只有 Blocker 会打回。
+- **层级决策与反妥协辩论**：Architect 输出强类型任务 DAG（`target_files`、`must_reuse`、`context_refs`），先过确定性校验（判环、文件存在性、依赖冲突、验收条件可验证性），再按任务难度进入单轮反例审查。Critic 只报可证伪反例与行号、不开代码处方；Architect 通过 `accept_patch` / `accept_note` / `rebut` 做节点级增量修订，争议项交由零工具中立 Arbiter 依源码切片一次性裁决，防止决策者向超纲要求妥协与多轮重写空转。
+- **L0–L3 按难度选拓扑**：入口结合确定性安全下限与轻量评估自动分流——`L0` 单文件微修直通 Coder 与门禁（纯内部修改且既有测试非空通过时自动免跑 Tester），`L1` 走轻量规划免辩论，`L2` 标准跨模块审查与选择性终审，`L3` 高风险/核心架构走完整前沿对抗与异构裁决；执行期受阻时自动单向升档。
 - **测试权责分离**：Coder 只写产品代码，Tester 只写节点声明的测试文件。契约测试锁定后只允许追加；需要修改既有测试时走 `amendment_request` 审批。
 - **确定性门禁**：AST 语法、pytest（JUnit XML）、Ruff、mypy、pyright（项目声明时）以及测试完整性检查。验收以门禁证据（`verified_passed`）为准，模型自述另存为 `reported_passed`，不作为证据。
 - **防死循环**：双重步数上限、归一化错误指纹与 A→B→A 震荡检测、预算与时限熔断，Git 绑定检查点可回滚到最后一次良好状态。
@@ -136,7 +137,7 @@ mypy              # 类型检查（配置见 pyproject.toml）
 | v0.2 | 最小多 Agent 串行流水线：Architect → Coder ↔ Tester、ContextRefs、Git 检查点、审计门禁、熔断 |
 | v0.3 | 看板与热干预、tree-sitter Repo Map、Wiki / Librarian、Critic 只读审查、worktree 并行 DAG |
 | v1.0 | DockerExecutor、向量 RAG、Eval Harness、GCE/GCS 上云 |
-| 1.1a | 依据真实运行逐批修复：锁定测试只允许追加、格式确定性修复、结构化失败反馈、统一的保留现场规则、会员 CLI 时间预算、依赖审批、pyright 门禁、终审去重与模型额度暂停、计划阶段校验验收条件、通用仓库布局与 SWE-bench 模式 |
+| 1.1a | 依据真实运行逐批修复：锁定测试只允许追加、格式确定性修复、结构化失败反馈、统一的保留现场规则、会员 CLI 时间预算、依赖审批、pyright 门禁、终审去重与模型额度暂停、计划阶段校验验收条件、通用仓库布局与 SWE-bench 模式、反妥协辩论治理与 L0–L3 按难度选拓扑 |
 
 每一批修复的起因、提交与细节见 [CHANGELOG.md](CHANGELOG.md)。
 

@@ -56,6 +56,7 @@ from agentic_swe.core.state import (
     ProjectState,
     ReplanRecord,
     TaskNode,
+    TopologyMode,
 )
 from agentic_swe.knowledge.context_packer import ContextPacker
 from agentic_swe.orchestrator.audit_service import ReadOnlyAuditService
@@ -73,6 +74,17 @@ from agentic_swe.orchestrator.gates import (
 from agentic_swe.orchestrator.planning_service import PlanningService, build_plan_allocation
 from agentic_swe.orchestrator.recovery_service import RecoveryService
 from agentic_swe.orchestrator.run_context import ExecutorBackend, RunContext, build_role_executor
+from agentic_swe.orchestrator.topology import (
+    TopologyProfile,
+    annotate_plan_node_risk_metadata,
+    assess_task_difficulty,
+    build_l0_single_node_plan,
+    escalate_state_topology,
+    has_public_signature_addition_or_change,
+    select_fast_model_override,
+    should_review_node_delivery,
+)
+from agentic_swe.orchestrator.validators import validate_task_dag
 from agentic_swe.orchestrator.verification import (
     environment_failure,
     failure_digest,
@@ -126,6 +138,9 @@ class PipelineConfig(BaseModel):
     project_memory_prompt: str = ""
     enforce_chinese_output: bool = False
     review_delivery: bool = False
+    topology_mode: TopologyMode = "off"
+    enable_triage_llm: bool = True
+    max_planning_budget_ratio: float = Field(default=0.25, ge=0.0, le=1.0)
     # Unattended runs: when the gate passed, a Tester failure that is only its own environment
     # error (wrong test runner, unconfigured settings) does not stop the node. Off by default:
     # interactively, the user is better placed to fix the environment.
@@ -859,6 +874,7 @@ class SerialPipeline:
                 )
 
             while True:
+                self._ensure_topology_selected(state, event_bus, state_path)
                 # Phase A: Planning (skip if resuming with an already validated plan)
                 need_plan = (not state.execution_order) or (state.status == "replanning")
                 if need_plan:
@@ -969,6 +985,14 @@ class SerialPipeline:
                     if node_outcome is not None:
                         return node_outcome
                     if next_replan_feedback is not None:
+                        self._maybe_escalate_topology(
+                            state,
+                            event_bus,
+                            state_path,
+                            trigger="circuit_breaker_replan",
+                            reason=next_replan_feedback,
+                            node_id=node_id,
+                        )
                         replan_feedback = next_replan_feedback
                         triggered_replan = True
                         break
@@ -1004,6 +1028,162 @@ class SerialPipeline:
         finally:
             detach_cost()
 
+    # === Topology Selection & Dynamic Escalation Helpers ===
+
+    def _active_topology_profile(self, state: ProjectState | None) -> TopologyProfile | None:
+        if state is None or state.active_tier is None:
+            return None
+        return TopologyProfile.for_tier(
+            state.active_tier,
+            assessment=state.difficulty_assessment,
+        )
+
+    def _ensure_topology_selected(
+        self,
+        state: ProjectState,
+        event_bus: EventBus,
+        state_path: Path,
+    ) -> TopologyProfile | None:
+        if self.config.topology_mode == "off":
+            return self._active_topology_profile(state)
+        if state.active_tier is not None:
+            return self._active_topology_profile(state)
+        if state.execution_order and state.status != "replanning":
+            # Resuming an already-planned run: preserve its existing plan without re-triaging.
+            return self._active_topology_profile(state)
+
+        assessment = assess_task_difficulty(
+            goal=state.goal,
+            workspace_root=self.workspace_root,
+            router=self.router,
+            mode=self.config.topology_mode,
+            enable_llm_triage=self.config.enable_triage_llm,
+            layout=self.layout,
+            project_memory_prompt=self.config.project_memory_prompt,
+        )
+        state.topology_mode = self.config.topology_mode
+        state.difficulty_assessment = assessment
+        state.active_tier = assessment.tier
+        self._sync_cost_summary(state)
+        state.save(state_path)
+        event_bus.emit(
+            "TOPOLOGY_SELECTED",
+            summary=(
+                f"难度分级完成：选定拓扑档位 {assessment.tier}"
+                f"（安全下限={assessment.deterministic_floor}，原因：{assessment.rationale[:120]}）。"
+            ),
+            data=assessment.model_dump(),
+        )
+        return self._active_topology_profile(state)
+
+    def _maybe_escalate_topology(
+        self,
+        state: ProjectState,
+        event_bus: EventBus,
+        state_path: Path,
+        *,
+        trigger: str,
+        reason: str,
+        node_id: str | None = None,
+    ) -> TopologyProfile | None:
+        rec = escalate_state_topology(
+            state,
+            trigger=trigger,
+            reason=reason,
+            node_id=node_id,
+        )
+        if rec is None:
+            return self._active_topology_profile(state)
+        state.save(state_path)
+        event_bus.emit(
+            "TOPOLOGY_ESCALATED",
+            node_id=node_id,
+            summary=f"运行时受阻自动升档：{rec.from_tier} ➔ {rec.to_tier}（触发源：{trigger}）。",
+            data=rec.model_dump(),
+        )
+        return self._active_topology_profile(state)
+
+    def _planning_budget_exceeded(
+        self, profile: TopologyProfile | None
+    ) -> tuple[bool, float, float]:
+        tracker = self.router.cost_tracker
+        if tracker is None or tracker.budget_usd is None or tracker.budget_usd <= 0:
+            return False, 0.0, 0.0
+        ratio = (
+            profile.max_planning_budget_ratio
+            if profile is not None
+            else self.config.max_planning_budget_ratio
+        )
+        if ratio <= 0.0:
+            return False, tracker.planning_cost_usd, 0.0
+        cap = round(tracker.budget_usd * ratio, 6)
+        spent = tracker.planning_cost_usd
+        return spent >= cap, spent, cap
+
+    def _try_apply_l0_direct_plan(
+        self,
+        *,
+        state: ProjectState,
+        event_bus: EventBus,
+        state_path: Path,
+    ) -> bool:
+        if state.difficulty_assessment is None:
+            return False
+        plan = build_l0_single_node_plan(
+            state.goal,
+            state.difficulty_assessment,
+            self.workspace_root,
+        )
+        if plan is None:
+            return False
+        completed_map = {
+            nid: state.nodes[nid]
+            for nid in state.completed_node_ids()
+            if nid in state.nodes
+        }
+        dag_res = validate_task_dag(
+            plan,
+            workspace_root=self.workspace_root,
+            existing_completed_nodes=completed_map,
+        )
+        if not dag_res.valid:
+            return False
+        gaps = self._plan_evidence_gaps(plan, event_bus)
+        if gaps:
+            return False
+        if self.config.enforce_chinese_output:
+            plan, _ = self._chinese_guard().ensure_chinese_plan(plan)
+        alloc_items, alloc_text = self._build_plan_allocation(plan)
+        event_bus.emit(
+            "ARCHITECT_PLAN_CREATED",
+            role="architect",
+            summary=f"[L0 极速直通] 确定性生成单节点方案：{plan.summary[:100]}",
+            data={
+                "node_ids": [n.id for n in plan.nodes],
+                "summary": plan.summary,
+                "allocation": alloc_items,
+                "allocation_text": alloc_text,
+                "l0_direct": True,
+                "worker_id": "station_architect",
+            },
+        )
+        state.apply_plan(
+            summary=plan.summary,
+            nodes=[spec.to_task_node() for spec in plan.nodes],
+            execution_order=dag_res.execution_order,
+            keep_completed=True,
+        )
+        state.plan_approved = False
+        self._sync_cost_summary(state)
+        state.save(state_path)
+        event_bus.emit(
+            "DAG_VALIDATED",
+            role="architect",
+            summary=f"DAG 依赖校验通过：执行顺序={state.execution_order}",
+            data={"execution_order": state.execution_order, "l0_direct": True},
+        )
+        return True
+
     # === Phase A: Architect Planning + Deterministic DAG Validation ===
 
     def _run_architect_and_validate(
@@ -1015,11 +1195,35 @@ class SerialPipeline:
         state_path: Path,
         replan_feedback: str,
     ) -> PipelineResult | None:
+        profile = self._active_topology_profile(state)
+        if profile is not None and profile.skip_architect and state.replan_count == 0:
+            if self._try_apply_l0_direct_plan(
+                state=state, event_bus=event_bus, state_path=state_path
+            ):
+                return None
+            profile = self._maybe_escalate_topology(
+                state,
+                event_bus,
+                state_path,
+                trigger="l0_localization_ambiguous",
+                reason="L0 无法唯一定位目标文件，自动升级至 L1 调用轻量规划。",
+            )
+
+        arch_steps = (
+            min(self.config.architect_max_steps, profile.architect_max_steps)
+            if (profile is not None and profile.architect_max_steps > 0)
+            else self.config.architect_max_steps
+        )
+        arch_override = (
+            select_fast_model_override(self.router, for_role="architect")
+            if (profile is not None and profile.architect_prefer_fast_model)
+            else None
+        )
         planner = PlanningService(
             workspace_root=self.workspace_root,
             router=self.router,
             context_packer=self.context_packer,
-            architect_max_steps=self.config.architect_max_steps,
+            architect_max_steps=arch_steps,
             max_plan_validation_retries=self.config.max_plan_validation_retries,
             global_rules_prompt=self.config.global_rules_prompt,
             project_memory_prompt=self.config.project_memory_prompt,
@@ -1029,14 +1233,185 @@ class SerialPipeline:
             step_emitter_factory=self._make_step_emitter,
             verification_tools=self._gate_verification_tools(),
             evidence_check=self._plan_evidence_gaps,
+            architect_model_override=arch_override,
         )
-        return planner.run_architect_and_validate(
+        res = planner.run_architect_and_validate(
             state=state,
             admin_exec=admin_exec,
             event_bus=event_bus,
             state_path=state_path,
             replan_feedback=replan_feedback,
         )
+        if res is None and state.difficulty_assessment is not None:
+            for node in state.nodes.values():
+                if node.status == "completed":
+                    continue
+                tagged = annotate_plan_node_risk_metadata(
+                    ArchitectPlan(
+                        summary=state.plan_summary or state.goal,
+                        nodes=[
+                            # Project current node spec fields for tagging
+                            self._node_to_spec_for_tagging(node)
+                        ],
+                    ),
+                    state.difficulty_assessment,
+                ).nodes[0]
+                node.touches_public_api = tagged.touches_public_api
+                node.risk_tagged = tagged.risk_tagged
+            state.save(state_path)
+        return res
+
+    @staticmethod
+    def _node_to_spec_for_tagging(node: TaskNode) -> Any:
+        from agentic_swe.agents.architect import TaskNodeSpec
+
+        return TaskNodeSpec(
+            id=node.id,
+            title=node.title,
+            description=node.description,
+            depends_on=list(node.depends_on),
+            target_files=list(node.target_files),
+            test_files=list(node.test_files),
+            must_reuse=list(node.must_reuse),
+            context_refs=node.context_refs,
+            interface_contracts=list(node.interface_contracts),
+            acceptance_criteria=list(node.acceptance_criteria),
+            execution_notes=list(node.execution_notes),
+            touches_public_api=node.touches_public_api,
+            risk_tagged=node.risk_tagged,
+        )
+
+    def _maybe_fast_track_l0_gate(self, run: _NodeRun) -> _PhaseResult:
+        """L0 Choice 2A: skip Tester when existing tests run non-empty and no public signature was added."""
+        state = run.state
+        node = run.node
+        profile = self._active_topology_profile(state)
+        if profile is None or not profile.skip_tester_on_covered_internal_fix:
+            return None
+        if node.external_repair_validation or state.approved_amendment_files(node.id):
+            return None
+        has_existing_test = any(
+            (self.workspace_root / tf.replace("\\", "/")).is_file() for tf in node.test_files
+        )
+        if not has_existing_test:
+            return None
+
+        before_sources: dict[str, str] = {}
+        after_sources: dict[str, str] = {}
+        for raw_tf in node.target_files:
+            rel = raw_tf.replace("\\", "/")
+            fpath = self.workspace_root / rel
+            if fpath.is_file():
+                try:
+                    after_sources[rel] = fpath.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    return None
+            cat = self._run_git(["show", f"{run.node_base_sha}:{rel}"])
+            if cat.returncode == 0:
+                before_sources[rel] = cat.stdout
+
+        if has_public_signature_addition_or_change(
+            before_sources=before_sources, after_sources=after_sources
+        ):
+            return None
+
+        gate_report = self._run_gate_with_repairs(run)
+        if gate_report.passed and gate_report.passed_test_count == 0:
+            # Gate ran zero tests -> fall through to Tester so tests are written/executed.
+            return None
+
+        node.verification_evidence = gate_report.model_dump()
+        if gate_report.passed:
+            run.event_bus.emit(
+                "INTEGRATION_GATE_PASSED",
+                node_id=node.id,
+                summary=(
+                    f"[L0 直通门禁] 确定性门禁通过（通过既有测试 {gate_report.passed_test_count} 个，"
+                    "纯内部修改无需额外唤醒 Tester）。"
+                ),
+                data={"checks": [c.name for c in gate_report.checks], "l0_fast_track": True},
+            )
+            ckpt_res = run.admin_exec.git_squash_checkpoint(
+                base_sha=node.retry_checkpoint_base_sha or run.node_base_sha,
+                message=f"checkpoint({node.id}): {node.title}",
+            )
+            if not ckpt_res.ok:
+                return (
+                    self._abort_or_escalate_node(
+                        state=state,
+                        node=node,
+                        admin_exec=run.admin_exec,
+                        event_bus=run.event_bus,
+                        state_path=run.state_path,
+                        events_path=run.events_path,
+                        rollback_sha=run.node_base_sha,
+                        role="coder",
+                        agent_status="budget_exceeded",
+                        reason=f"Git checkpoint commit failed: {ckpt_res.error}",
+                    ),
+                    None,
+                )
+            ckpt_sha = str(ckpt_res.metadata["commit_sha"])
+            state.record_checkpoint(
+                git_commit_sha=ckpt_sha, label=f"node:{node.id}", node_id=node.id
+            )
+            node.status = "completed"
+            node.resume_stage = "coder"
+            node.next_role = "coder"
+            node.retry_active = False
+            node.retry_checkpoint_base_sha = None
+            node.commit_sha = ckpt_sha
+            node.verification_evidence["verified_commit_sha"] = ckpt_sha
+            node.verification_evidence["l0_tester_skipped"] = True
+            node.last_failure = None
+            self._sync_cost_summary(state)
+            state.save(run.state_path)
+            run.event_bus.emit(
+                "CHECKPOINT_SAVED",
+                node_id=node.id,
+                summary=f"已提交 L0 节点验证检查点：{ckpt_sha[:10]}",
+                data={"git_commit_sha": ckpt_sha, "label": f"node:{node.id}"},
+            )
+            run.event_bus.emit(
+                "NODE_COMPLETED",
+                node_id=node.id,
+                summary=f"任务节点「{node.id}」通过 L0 直通门禁完成验收。",
+                data={"commit_sha": ckpt_sha, "rounds": run.round_num, "l0_tester_skipped": True},
+            )
+            return None
+
+        run.event_bus.emit(
+            "INTEGRATION_GATE_FAILED",
+            node_id=node.id,
+            summary=f"节点「{node.id}」L0 直通门禁未通过，反馈回核心开发修复。",
+            data={
+                "failed_checks": [c.name for c in gate_report.checks if not c.passed],
+                "failed_test_count": gate_report.failed_test_count,
+            },
+        )
+        node.next_role = "coder"
+        node.resume_stage = "coder"
+        raw_err = gate_feedback(gate_report)
+        node.last_tester_summary = "验证未通过：" + raw_err[:600]
+        terminal, replan_fb = self._handle_round_failure(
+            state=state,
+            node=node,
+            breaker=run.breaker,
+            admin_exec=run.admin_exec,
+            event_bus=run.event_bus,
+            state_path=run.state_path,
+            events_path=run.events_path,
+            node_base_sha=run.node_base_sha,
+            round_num=run.round_num,
+            source="integration_gate",
+            raw_error=raw_err,
+            diff_hash=manifest_digest(workspace_manifest(self.workspace_root)),
+            failed_count=gate_report.failed_test_count,
+            preserve_work=self._only_static_checks_failed(gate_report),
+        )
+        if terminal is not None or replan_fb is not None:
+            return terminal, replan_fb
+        return _NEXT_ROUND
 
     def _run_api_coder_turn(
         self,
@@ -1437,6 +1812,13 @@ class SerialPipeline:
                     continue
                 if coder_outcome is not None:
                     return coder_outcome
+                l0_outcome = self._maybe_fast_track_l0_gate(run)
+                if l0_outcome == _NEXT_ROUND:
+                    continue
+                if l0_outcome is not None:
+                    return l0_outcome
+                if node.status == "completed":
+                    return None, None
             turn = self._tester_phase(run)
             if turn == _NEXT_ROUND:
                 continue
@@ -1687,6 +2069,13 @@ class SerialPipeline:
 
         # Layer 4: Deterministic post-Coder file audit (catches any bypass outside src/ or target_files)
         coder_audit = coder_executor.git_audit_changed_files(enforce_restore_forbidden=True)
+        out_of_scope_blocked = bool(
+            coder_res is not None
+            and any(
+                not t.ok and "outside node target_files" in (t.error or "")
+                for t in coder_res.tool_traces
+            )
+        )
         if not coder_audit.ok and coder_audit.metadata.get("violations"):
             event_bus.emit(
                 "AUDIT_VIOLATION",
@@ -1694,6 +2083,22 @@ class SerialPipeline:
                 role="coder",
                 summary=coder_audit.error or "核心开发尝试修改越权文件，已自动拦截还原。",
                 data=coder_audit.metadata,
+            )
+            violated = [str(v) for v in (coder_audit.metadata.get("violations") or [])]
+            if any(
+                self.layout.is_source(v.replace("\\", "/"))
+                and v.replace("\\", "/") not in node.target_files
+                for v in violated
+            ):
+                out_of_scope_blocked = True
+        if out_of_scope_blocked:
+            self._maybe_escalate_topology(
+                state,
+                event_bus,
+                state_path,
+                trigger="out_of_scope_file_touch",
+                reason=f"Coder attempted edit outside node target_files ({node.target_files}).",
+                node_id=node.id,
             )
 
         if coder_res is not None and coder_res.status in (
@@ -2001,10 +2406,16 @@ class SerialPipeline:
                 "model_alias": tester_model_override,
             },
         )
+        profile = self._active_topology_profile(state)
+        eff_tester_steps = (
+            min(self.config.tester_max_steps, profile.tester_max_steps)
+            if (profile is not None and profile.tester_max_steps > 0)
+            else self.config.tester_max_steps
+        )
         tester = TesterAgent(
             router=self.router,
             executor=tester_executor,
-            max_steps=self.config.tester_max_steps,
+            max_steps=eff_tester_steps,
             global_rules_prompt=self.config.global_rules_prompt,
             model_override=tester_model_override,
         )
@@ -2341,7 +2752,7 @@ class SerialPipeline:
             critic_started = active_clock()
             delivery_ok, delivery_failure, repair_role, review_stop = self._review_delivery(
                 node=node, gate_report=gate_report, admin_exec=admin_exec,
-                node_base_sha=node_base_sha, event_bus=event_bus,
+                node_base_sha=node_base_sha, event_bus=event_bus, state=state,
             )
             if review_stop == "unchanged":
                 return self._stop_review_unchanged(
@@ -2751,7 +3162,7 @@ class SerialPipeline:
         started = active_clock()
         delivery_ok, failure, role, review_stop = self._review_delivery(
             node=node, gate_report=report, admin_exec=admin_exec,
-            node_base_sha=node_base_sha, event_bus=event_bus,
+            node_base_sha=node_base_sha, event_bus=event_bus, state=state,
         )
         if review_stop == "unchanged":
             return self._stop_review_unchanged(
@@ -2918,6 +3329,14 @@ class SerialPipeline:
             decision = ApprovalDecision(decision="rejected", decided_by="scope_guard",
                                         note="Only declared contract test files may be amended; test infrastructure is protected.")
         else:
+            self._maybe_escalate_topology(
+                state,
+                event_bus,
+                state_path,
+                trigger="contract_amendment",
+                reason=request.reason,
+                node_id=node.id,
+            )
             decision = (self.amendment_callback(request, state) if self.amendment_callback
                         else ApprovalDecision(decision="pending", note="Awaiting independent test review."))
         request.status = "pending" if decision.decision == "pending" else decision.decision
@@ -2940,10 +3359,15 @@ class SerialPipeline:
 
     def _review_delivery(
         self, *, node: TaskNode, gate_report: IntegrationGateReport, admin_exec: LocalExecutor,
-        node_base_sha: str, event_bus: EventBus,
+        node_base_sha: str, event_bus: EventBus, state: ProjectState | None = None,
     ) -> tuple[bool, str, str, str | None]:
         """Review actual code/tests after execution, before the verified checkpoint."""
         if not self.config.review_delivery or not getattr(self.config, "enable_critic_review", True):
+            return True, "", "coder", None
+        profile = self._active_topology_profile(state)
+        if profile is not None and not should_review_node_delivery(
+            node, delivery_mode=profile.delivery_review_mode
+        ):
             return True, "", "coder", None
         diff = admin_exec.git_diff(base_ref=node_base_sha, paths=self.layout.scan_roots())
         if not diff.ok:

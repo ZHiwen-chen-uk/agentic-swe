@@ -1195,6 +1195,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
             <span class="pill" id="runStatePill">空闲</span>
+            <span class="pill mono" id="topologyPill" style="display:none;" title="当前激活的难度拓扑档位（运行受阻时自动单向升档）">🧭 --</span>
             <span class="pill mono budget-live-pill" id="liveBudgetPill" title="本次任务实时花费 / 最大花费上限（点击聚焦调整上限）">💰 上限 $2.00</span>
             <span class="pill mono" id="ckptPill" style="display:none;">SHA --</span>
             <button class="mini-btn danger" id="headerAbortBtn" style="display:none;" title="立即中止当前任务并原子回滚未完成变更">⏹ 强制中止</button>
@@ -1234,6 +1235,16 @@
             ></textarea>
             <div class="composer-toolbar">
               <div class="composer-left">
+                <label title="按任务规模与风险自动匹配 L0-L3 协作拓扑，也可手动指定档位">
+                  <select id="optTopologyMode" style="background:#0f172a;color:#e2e8f0;border:1px solid var(--border);border-radius:6px;padding:2px 6px;font-size:11.5px;">
+                    <option value="auto" selected>🧭 自动分级 (L0-L3)</option>
+                    <option value="L0">⚡ L0 极速直通</option>
+                    <option value="L1">🪶 L1 轻量单模块</option>
+                    <option value="L2">⚖ L2 标准跨模块</option>
+                    <option value="L3">🛡 L3 重型全审</option>
+                    <option value="off">🔧 固定开关模式</option>
+                  </select>
+                </label>
                 <label><input type="checkbox" id="optParallel" checked /> Worktree 并行</label>
                 <label><input type="checkbox" id="optCritic" checked /> Critic 红队</label>
                 <label><input type="checkbox" id="optApproval" /> 人工审批</label>
@@ -5578,6 +5589,7 @@
           goal: text,
           workspace_root: targetWs,
           budget_usd: selectedBudgetUsd,
+          topology_mode: (document.getElementById("optTopologyMode")?.value || "auto"),
           enable_parallel: document.getElementById("optParallel").checked,
           enable_critic: document.getElementById("optCritic").checked,
           require_approval: document.getElementById("optApproval").checked,
@@ -5761,6 +5773,21 @@
         currentGlobalSettings = data.global_settings;
       }
 
+      const topoPill = document.getElementById("topologyPill");
+      if (topoPill) {
+        if (st && st.active_tier) {
+          const escList = st.topology_escalations || [];
+          const chainTxt = escList.length
+            ? `${escList[0].from_tier}➔${st.active_tier}`
+            : st.active_tier;
+          topoPill.style.display = "inline-flex";
+          topoPill.textContent = `🧭 ${chainTxt}`;
+          topoPill.title = st.difficulty_assessment?.rationale || `当前激活拓扑档位：${st.active_tier}`;
+        } else {
+          topoPill.style.display = "none";
+        }
+      }
+
       const ckptPill = document.getElementById("ckptPill");
       if (st && st.last_good_commit_sha) {
         ckptPill.style.display = "inline-flex";
@@ -5785,10 +5812,15 @@
         if (liveBudgetPill) {
           const displayLim = (data.running || spent > 0) ? limit : getSelectedBudgetUsd();
           const pillCls = pct >= 100 ? "critical" : (pct >= 80 ? "warning" : (data.running ? "healthy" : ""));
+          const planShare = Number(lb.planning_share_pct || 0);
+          const planUsd = Number(lb.planning_cost_usd || 0);
           liveBudgetPill.className = "pill mono budget-live-pill " + pillCls;
           liveBudgetPill.textContent = (data.running || spent > 0)
             ? `💰 $${spent.toFixed(3)} / $${displayLim.toFixed(2)} (${pct.toFixed(0)}%)`
             : `💰 上限 $${displayLim.toFixed(2)}`;
+          if (spent > 0) {
+            liveBudgetPill.title = `总花费 $${spent.toFixed(4)}（其中规划与辩论 $${planUsd.toFixed(4)}，占比 ${planShare.toFixed(1)}%）`;
+          }
         }
       }
 
@@ -5885,11 +5917,21 @@
           if (steer.waiting_plan_approval || pendingAmends.length || pendingDeps.length) {
             html += '<div class="approval-inline">';
             if (steer.waiting_plan_approval) {
+              const disputes = st?.pending_disputes || [];
+              const disputeCards = disputes.map((dp) => `
+                <div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#0b1220;border:1px solid rgba(245,158,11,0.35);font-size:11.5px;line-height:1.45;">
+                  <div style="font-weight:600;color:#fcd34d;">⚖ 争议项 ${escapeHtml(dp.finding_id || "")} · 节点 <code class="mono">${escapeHtml(dp.node_id || "全局")}</code> (${escapeHtml(dp.location || "N/A")})</div>
+                  <div style="margin-top:4px;color:#fca5a5;"><strong>红队反例：</strong>${escapeHtml(dp.critic_claim || "")}${dp.critic_counterexample ? ` · 反例：${escapeHtml(dp.critic_counterexample)}` : ""}</div>
+                  <div style="margin-top:3px;color:#93c5fd;"><strong>决策官处置 (${escapeHtml(dp.architect_disposition || "")})：</strong>${escapeHtml(dp.architect_rationale || "未附说明")}</div>
+                  <div style="margin-top:3px;color:#cbd5e1;"><strong>中立 Arbiter 意见 (${escapeHtml(dp.arbiter_ruling || "")})：</strong>${escapeHtml(dp.arbiter_rationale || "")}</div>
+                </div>
+              `).join("");
               html += `
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-                  <div>
+                  <div style="flex:1;min-width:240px;">
                     <strong>⚠ 等待方案审批 (WAIT_FOR_APPROVAL)</strong>
-                    <div style="font-size:12px;color:var(--muted);margin-top:3px;">${escapeHtml(st?.plan_summary || st?.escalation_summary || "请确认当前 DAG 方案")}</div>
+                    <div style="font-size:12px;color:var(--muted);margin-top:3px;white-space:pre-wrap;">${escapeHtml(st?.plan_summary || st?.escalation_summary || "请确认当前 DAG 方案")}</div>
+                    ${disputeCards}
                   </div>
                   <div style="display:flex;gap:6px;">
                     <button class="success" onclick="decidePlan('approved')">✓ 批准执行</button>

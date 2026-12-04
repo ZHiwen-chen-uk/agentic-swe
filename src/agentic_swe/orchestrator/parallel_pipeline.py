@@ -20,7 +20,12 @@ from pathlib import Path
 
 from pydantic import Field
 
-from agentic_swe.agents.architect import ArchitectAgent, ArchitectPlan
+from agentic_swe.agents.architect import (
+    ArchitectAgent,
+    ArchitectPlan,
+    PlanRevision,
+    apply_plan_revision,
+)
 from agentic_swe.agents.critic import (
     CriticAgent,
     CriticAmendmentVerdict,
@@ -35,6 +40,7 @@ from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import (
     ApprovalDecision,
     ContractAmendmentRequest,
+    DebateDisputeItem,
     DebateRoundRecord,
     PipelineStatus,
     ProjectState,
@@ -44,6 +50,14 @@ from agentic_swe.core.state import (
 from agentic_swe.knowledge.context_packer import ContextPacker
 from agentic_swe.knowledge.repo_map import RepoMapBuilder
 from agentic_swe.knowledge.wiki_manager import WikiManager
+from agentic_swe.orchestrator.debate_arbiter import (
+    CachingReadExecutor,
+    DebateArbiter,
+    ExplorationCache,
+    attach_advisory_notes,
+    filter_critic_findings,
+    validate_plan_revision,
+)
 from agentic_swe.orchestrator.dependency_service import DependencyApprovalCallback
 from agentic_swe.orchestrator.gates import IntegrationGate
 from agentic_swe.orchestrator.pipeline import (
@@ -56,9 +70,13 @@ from agentic_swe.orchestrator.pipeline import (
     gate_feedback,
 )
 from agentic_swe.orchestrator.recovery_service import preserves_work, preserving_failure_origin
+from agentic_swe.orchestrator.topology import (
+    annotate_plan_node_risk_metadata,
+    select_fast_model_override,
+)
 from agentic_swe.orchestrator.validators import validate_task_dag
 from agentic_swe.orchestrator.worktree import WorktreeHandle, WorktreeManager
-from agentic_swe.tools.executor import LocalExecutor
+from agentic_swe.tools.executor import BaseExecutor, LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy
 
 
@@ -194,7 +212,118 @@ class ParallelDAGPipeline(SerialPipeline):
             repo_map=repo_map,
         )
 
-    # === Phase A Override: RepoMap + DAG Validation + Bounded Architect vs Critic Debate ===
+    # === Phase A Override: Triage + RepoMap + Anti-Capitulation Debate + Stateless Arbiter ===
+
+    def _finalize_plan_into_state(
+        self,
+        *,
+        plan: ArchitectPlan,
+        exec_order: list[str],
+        state: ProjectState,
+        state_path: Path,
+    ) -> None:
+        tagged = (
+            annotate_plan_node_risk_metadata(plan, state.difficulty_assessment)
+            if state.difficulty_assessment is not None
+            else plan
+        )
+        task_nodes = [spec.to_task_node() for spec in tagged.nodes]
+        state.apply_plan(
+            summary=tagged.summary,
+            nodes=task_nodes,
+            execution_order=exec_order,
+            keep_completed=True,
+        )
+        state.pending_disputes = []
+        state.plan_approved = False
+        self._sync_cost_summary(state)
+        state.save(state_path)
+
+    def _escalate_debate_to_human(
+        self,
+        *,
+        plan: ArchitectPlan,
+        exec_order: list[str],
+        state: ProjectState,
+        state_path: Path,
+        events_path: Path,
+        event_bus: EventBus,
+        blocker_lines: list[str],
+        disputes: list[DebateDisputeItem] | None = None,
+    ) -> PipelineResult | None:
+        tagged = (
+            annotate_plan_node_risk_metadata(plan, state.difficulty_assessment)
+            if state.difficulty_assessment is not None
+            else plan
+        )
+        state.apply_plan(
+            summary=tagged.summary,
+            nodes=[spec.to_task_node() for spec in tagged.nodes],
+            execution_order=exec_order,
+            keep_completed=True,
+        )
+        state.plan_approved = False
+        state.pending_disputes = list(disputes or [])
+        divergence_msg = (
+            f"方案决策官与红队反方经反妥协审查与中立裁决后仍有 {len(blocker_lines)} 项分歧待人工拍板：\n"
+            + "\n".join(blocker_lines)
+        )
+        state.escalation_summary = divergence_msg
+        event_bus.emit(
+            "DEBATE_ESCALATED",
+            role="critic",
+            summary="红蓝结构化辩论与中立裁决后仍存核心契约分歧，已转交人工拍板。",
+            data={
+                "blockers": blocker_lines,
+                "disputes": [d.model_dump() for d in state.pending_disputes],
+            },
+        )
+
+        if self.approval_callback is not None:
+            dec = self.approval_callback(state)
+            if dec.decision == "approved":
+                state.plan_approved = True
+                state.pending_disputes = []
+                state.escalation_summary = None
+                state.save(state_path)
+                event_bus.emit(
+                    "APPROVAL_DECISION",
+                    summary=f"人工已裁决并批准当前方案：{dec.note}",
+                    data=dec.model_dump(),
+                )
+                return None
+            if dec.decision == "rejected":
+                state.status = "aborted"
+                state.save(state_path)
+                event_bus.emit("PIPELINE_ABORTED", summary=divergence_msg)
+                return PipelineResult(
+                    status="aborted",
+                    state=state,
+                    state_path=str(state_path),
+                    events_path=str(events_path),
+                    completed_nodes=state.completed_node_ids(),
+                    message=divergence_msg,
+                )
+
+        state.status = "waiting_for_approval"
+        self._sync_cost_summary(state)
+        state.save(state_path)
+        event_bus.emit(
+            "WAIT_FOR_APPROVAL",
+            summary="等待人工裁决方案决策官与红队反方的分歧。",
+            data={
+                "divergence": divergence_msg,
+                "disputes": [d.model_dump() for d in state.pending_disputes],
+            },
+        )
+        return PipelineResult(
+            status="waiting_for_approval",
+            state=state,
+            state_path=str(state_path),
+            events_path=str(events_path),
+            completed_nodes=state.completed_node_ids(),
+            message=divergence_msg,
+        )
 
     def _run_architect_and_validate(
         self,
@@ -209,6 +338,22 @@ class ParallelDAGPipeline(SerialPipeline):
         state.save(state_path)
 
         events_path = state_path.parent / "events.jsonl"
+        profile = self._active_topology_profile(state)
+
+        # L0 Direct Fast-Track: skip Architect & Critic completely when localized cleanly
+        if profile is not None and profile.skip_architect and state.replan_count == 0:
+            if self._try_apply_l0_direct_plan(
+                state=state, event_bus=event_bus, state_path=state_path
+            ):
+                return None
+            profile = self._maybe_escalate_topology(
+                state,
+                event_bus,
+                state_path,
+                trigger="l0_localization_ambiguous",
+                reason="L0 无法唯一定位目标文件，自动升级至 L1 调用轻量规划。",
+            )
+
         list_res = admin_exec.list_dir(".", max_depth=3)
         repo_overview = list_res.output if list_res.ok else ""
         repo_map_text = ""
@@ -222,232 +367,650 @@ class ParallelDAGPipeline(SerialPipeline):
         ]
         completed_map = {n.id: n for n in completed_nodes}
 
-        max_debate = self.p3_config.max_debate_rounds if self.p3_config.enable_critic_review else 1
-        critic_feedback = ""
-        prior_findings: list[CriticFinding] = []
-        last_valid_plan: ArchitectPlan | None = None
-        last_exec_order: list[str] = []
+        exp_cache = ExplorationCache()
+        cached_arch_exec = CachingReadExecutor(admin_exec, exp_cache)
 
-        for debate_round in range(1, max_debate + 1):
-            plan, exec_order, terminal = self._draft_and_hard_validate(
-                state=state,
-                admin_exec=admin_exec,
-                event_bus=event_bus,
-                state_path=state_path,
-                events_path=events_path,
-                repo_overview=repo_overview,
-                repo_map=repo_map_text,
-                wiki_index=wiki_index,
-                completed_nodes=completed_nodes,
-                completed_map=completed_map,
-                replan_feedback=replan_feedback,
-                critic_feedback=critic_feedback,
+        arch_steps = (
+            min(self.config.architect_max_steps, profile.architect_max_steps)
+            if (profile is not None and profile.architect_max_steps > 0)
+            else self.config.architect_max_steps
+        )
+        arch_override = (
+            select_fast_model_override(self.router, for_role="architect")
+            if (profile is not None and profile.architect_prefer_fast_model)
+            else None
+        )
+        seq_hint = (
+            "\n\n[Topology Guidance] This task involves tight sequential reasoning: keep the DAG "
+            "compact (1-2 sequential nodes) rather than splitting across many tiny nodes."
+            if (profile is not None and profile.compact_sequential_dag)
+            else ""
+        )
+
+        # 1. Draft v1 + Hard Deterministic DAG & Evidence Validation
+        plan, exec_order, terminal = self._draft_and_hard_validate(
+            state=state,
+            admin_exec=cached_arch_exec,
+            event_bus=event_bus,
+            state_path=state_path,
+            events_path=events_path,
+            repo_overview=repo_overview,
+            repo_map=repo_map_text,
+            wiki_index=wiki_index,
+            completed_nodes=completed_nodes,
+            completed_map=completed_map,
+            replan_feedback=(replan_feedback + seq_hint).strip(),
+            critic_feedback="",
+            architect_max_steps=arch_steps,
+            architect_model_override=arch_override,
+        )
+        if terminal is not None:
+            return terminal
+        assert plan is not None
+
+        enable_debate = self.p3_config.enable_critic_review and (
+            profile.enable_plan_debate if profile is not None else True
+        )
+        if not enable_debate:
+            self._finalize_plan_into_state(
+                plan=plan, exec_order=exec_order, state=state, state_path=state_path
             )
-            if terminal is not None:
-                return terminal
-            assert plan is not None
-            last_valid_plan = plan
-            last_exec_order = exec_order
+            return None
 
-            if not self.p3_config.enable_critic_review:
-                break
-
-            # Red-Team Critic Read-Only Review
+        # Planning Budget Guard before launching Critic debate
+        capped, spent_plan, cap_plan = self._planning_budget_exceeded(profile)
+        if capped:
             event_bus.emit(
-                "CRITIC_REVIEW_STARTED",
-                role="critic",
-                summary=f"红队反方开始第 {debate_round}/{max_debate} 轮源码查证与评审。",
+                "PLANNING_BUDGET_CAPPED",
+                role="architect",
+                summary=f"规划阶段花费 (${spent_plan:.4f}) 已达规划预算上限 (${cap_plan:.4f})，跳过后续辩论直接进入执行。",
+                data={"planning_spent_usd": spent_plan, "planning_cap_usd": cap_plan},
             )
-            critic_exec = LocalExecutor(
-                self.workspace_root,
-                policy=ExecutorPolicy.for_role("critic"),
-                log_dir=admin_exec.log_dir,
+            self._finalize_plan_into_state(
+                plan=plan, exec_order=exec_order, state=state, state_path=state_path
             )
-            critic = CriticAgent(
-                router=self.router,
-                executor=critic_exec,
-                max_steps=self.p3_config.critic_max_steps,
-                global_rules_prompt=self.config.global_rules_prompt,
+            return None
+
+        # 2. Single-Pass Critic Counterexample Review + Deterministic Blocker Admission Gate
+        max_debate = self.p3_config.max_debate_rounds
+        event_bus.emit(
+            "CRITIC_REVIEW_STARTED",
+            role="critic",
+            summary="红队反方开始反例查证与契约边界评审。",
+        )
+        raw_critic_exec = LocalExecutor(
+            self.workspace_root,
+            policy=ExecutorPolicy.for_role("critic"),
+            log_dir=admin_exec.log_dir,
+        )
+        cached_critic_exec = CachingReadExecutor(raw_critic_exec, exp_cache)
+        critic_steps = (
+            min(self.p3_config.critic_max_steps, profile.critic_max_steps)
+            if (profile is not None and profile.critic_max_steps > 0)
+            else self.p3_config.critic_max_steps
+        )
+        verification_tools = self._gate_verification_tools()
+        critic = CriticAgent(
+            router=self.router,
+            executor=cached_critic_exec,
+            max_steps=critic_steps,
+            global_rules_prompt=self.config.global_rules_prompt,
+        )
+        c_res = critic.review_plan(
+            goal=state.goal,
+            plan=plan,
+            repo_map=repo_map_text,
+            debate_round=1,
+            cached_explorations=exp_cache.render_prompt_digest(),
+            verification_tools=verification_tools,
+            steering_callback=self.steering_callback,
+            step_callback=self._make_step_emitter(
+                event_bus, role="critic", worker_id="station_critic"
+            ),
+        )
+
+        if c_res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
+            term_status: PipelineStatus = (
+                "paused"
+                if c_res.status == "paused"
+                else ("aborted" if c_res.status == "aborted" else "escalated")
             )
-            c_res = critic.review_plan(
-                goal=state.goal,
-                plan=plan,
-                repo_map=repo_map_text,
-                debate_round=debate_round,
-                prior_findings=prior_findings or None,
-                steering_callback=self.steering_callback,
-                step_callback=self._make_step_emitter(
-                    event_bus, role="critic", worker_id="station_critic"
-                ),
+            state.status = term_status
+            state.escalation_summary = (
+                c_res.error
+                or f"红队反方异常中止（状态：{localize_status_label(c_res.status)}）。"
+            )
+            self._sync_cost_summary(state)
+            state.save(state_path)
+            ev_type = terminal_event_type(term_status)
+            event_bus.emit(ev_type, role="critic", summary=state.escalation_summary)
+            return PipelineResult(
+                status=term_status,
+                state=state,
+                state_path=str(state_path),
+                events_path=str(events_path),
+                completed_nodes=state.completed_node_ids(),
+                message=state.escalation_summary,
             )
 
-            if c_res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
-                term_status: PipelineStatus = (
-                    "paused"
-                    if c_res.status == "paused"
-                    else ("aborted" if c_res.status == "aborted" else "escalated")
-                )
-                state.status = term_status
-                state.escalation_summary = (
-                    c_res.error
-                    or f"红队反方异常中止（状态：{localize_status_label(c_res.status)}）。"
-                )
-                self._sync_cost_summary(state)
-                state.save(state_path)
-                ev_type = terminal_event_type(term_status)
-                event_bus.emit(ev_type, role="critic", summary=state.escalation_summary)
-                return PipelineResult(
-                    status=term_status,
-                    state=state,
-                    state_path=str(state_path),
-                    events_path=str(events_path),
-                    completed_nodes=state.completed_node_ids(),
-                    message=state.escalation_summary,
-                )
-
-            if c_res.status != "completed" or not isinstance(c_res.parsed, CriticReview):
-                # Graceful fallback: if Critic output schema fails, do not silently break validated DAG
-                event_bus.emit(
-                    "CRITIC_REVIEW_FINISHED",
-                    role="critic",
-                    summary=f"红队反方未返回标准评审结论（{localize_status_label(c_res.status)}），继续沿用已通过校验的 DAG 方案。",
-                )
-                break
-
-            review: CriticReview = c_res.parsed
-            critic_reasoning = "\n\n".join(c_res.reasoning_trace[-3:])[:2000]
-            if self.config.enforce_chinese_output:
-                review, critic_reasoning = self._chinese_guard().ensure_chinese_critic_review(
-                    review, reasoning_preview=critic_reasoning
-                )
-            blockers = review.blockers
-            majors = [f for f in review.findings if f.severity == "Major"]
-            minors = [f for f in review.findings if f.severity == "Minor"]
-
-            # Enforce invariant: ONLY Blocker findings reject the plan!
-            effectively_approved = len(blockers) == 0
-            rec = DebateRoundRecord(
-                round_num=debate_round,
-                approved=effectively_approved,
-                blocker_count=len(blockers),
-                major_count=len(majors),
-                minor_count=len(minors),
-                summary=review.summary,
-                blocker_details=[
-                    f"[{f.node_id or '全局'}] {f.claim}（查证依据：{f.verified_evidence}）"
-                    for f in blockers
-                ],
-            )
-            state.debate_history.append(rec)
+        if c_res.status != "completed" or not isinstance(c_res.parsed, CriticReview):
             event_bus.emit(
                 "CRITIC_REVIEW_FINISHED",
                 role="critic",
-                summary=(
-                    f"红队反方第 {debate_round} 轮评审：{'批准放行' if effectively_approved else '发现阻塞项驳回'} "
-                    f"(Blocker={len(blockers)}, Major={len(majors)}, Minor={len(minors)})"
-                ),
-                data={
-                    **rec.model_dump(),
-                    "worker_id": "station_critic",
-                    "reasoning_preview": critic_reasoning,
-                    "findings": [f.model_dump() for f in review.findings[:8]],
-                    "tool_traces": [t.model_dump() for t in c_res.tool_traces[-10:]],
-                },
+                summary=f"红队反方未返回标准评审结论（{localize_status_label(c_res.status)}），继续沿用已通过校验的 DAG 方案。",
+            )
+            self._finalize_plan_into_state(
+                plan=plan, exec_order=exec_order, state=state, state_path=state_path
+            )
+            return None
+
+        review: CriticReview = c_res.parsed
+        critic_reasoning = "\n\n".join(c_res.reasoning_trace[-3:])[:2000]
+        if self.config.enforce_chinese_output:
+            review, critic_reasoning = self._chinese_guard().ensure_chinese_critic_review(
+                review, reasoning_preview=critic_reasoning
             )
 
-            if effectively_approved:
-                break
+        filtered = filter_critic_findings(
+            review,
+            goal=state.goal,
+            plan=plan,
+            workspace_root=self.workspace_root,
+            verification_tools=verification_tools,
+        )
+        blockers = filtered.surviving_blockers
+        effectively_approved = len(blockers) == 0
+        blocker_lines = [
+            f"[{f.node_id or '全局'}] {f.claim}"
+            + (f" | 反例：{f.counterexample}" if f.counterexample else "")
+            + f"（查证依据：{f.verified_evidence}）"
+            for f in blockers
+        ]
+        rec_r1 = DebateRoundRecord(
+            round_num=1,
+            approved=effectively_approved,
+            blocker_count=len(blockers),
+            major_count=len(filtered.majors),
+            minor_count=len(filtered.minors),
+            downgraded_blocker_count=len(filtered.downgraded_blockers),
+            summary=review.summary,
+            blocker_details=blocker_lines,
+        )
+        state.debate_history.append(rec_r1)
+        event_bus.emit(
+            "CRITIC_REVIEW_FINISHED",
+            role="critic",
+            summary=(
+                f"红队反方首轮评审：{'批准放行' if effectively_approved else '提出待核实阻塞项'} "
+                f"(存活Blocker={len(blockers)}, 自动降级={len(filtered.downgraded_blockers)}, "
+                f"Major={len(filtered.majors)}, Minor={len(filtered.minors)})"
+            ),
+            data={
+                **rec_r1.model_dump(),
+                "worker_id": "station_critic",
+                "reasoning_preview": critic_reasoning,
+                "findings": [f.model_dump() for f in (blockers + filtered.majors)[:8]],
+                "downgraded_reasons": [
+                    {"finding_id": df.finding_id, "claim": df.claim, "reason": rsn}
+                    for df, rsn in filtered.downgraded_blockers
+                ],
+                "tool_traces": [t.model_dump() for t in c_res.tool_traces[-10:]],
+            },
+        )
 
-            prior_findings = list(review.findings)
-            critic_feedback = "\n".join(
-                f"- [Blocker] 节点={f.node_id or '全局'} ({f.location}): {f.claim}\n"
-                f"  查证依据: {f.verified_evidence}\n"
-                f"  修改建议: {f.recommendation}"
-                for f in blockers
+        if effectively_approved:
+            enriched_plan = attach_advisory_notes(
+                plan,
+                node_notes=filtered.node_notes,
+                global_notes=filtered.global_notes,
+            )
+            self._finalize_plan_into_state(
+                plan=enriched_plan, exec_order=exec_order, state=state, state_path=state_path
+            )
+            return None
+
+        if max_debate <= 1:
+            return self._escalate_debate_to_human(
+                plan=plan,
+                exec_order=exec_order,
+                state=state,
+                state_path=state_path,
+                events_path=events_path,
+                event_bus=event_bus,
+                blocker_lines=blocker_lines,
             )
 
-            if debate_round >= max_debate:
-                # Unresolved Blockers after max_debate_rounds -> install latest plan & escalate divergence to human!
-                task_nodes = [spec.to_task_node() for spec in plan.nodes]
-                state.apply_plan(
-                    summary=plan.summary,
-                    nodes=task_nodes,
-                    execution_order=exec_order,
-                    keep_completed=True,
+        # Planning Budget Guard before revision & arbitration
+        capped, spent_plan, cap_plan = self._planning_budget_exceeded(profile)
+        if capped:
+            event_bus.emit(
+                "PLANNING_BUDGET_CAPPED",
+                role="architect",
+                summary=f"规划阶段花费 (${spent_plan:.4f}) 触及上限 (${cap_plan:.4f})，停止继续拉锯。",
+                data={"planning_spent_usd": spent_plan, "planning_cap_usd": cap_plan},
+            )
+            if profile is not None and profile.tier == "L3":
+                return self._escalate_debate_to_human(
+                    plan=plan,
+                    exec_order=exec_order,
+                    state=state,
+                    state_path=state_path,
+                    events_path=events_path,
+                    event_bus=event_bus,
+                    blocker_lines=blocker_lines,
                 )
-                state.plan_approved = False
-                divergence_msg = (
-                    f"方案决策官与红队反方经过 {max_debate} 轮辩论后仍有 {len(blockers)} 项未解决的阻塞项（Blocker）：\n"
-                    f"{critic_feedback}"
+            fallback_notes = dict(filtered.node_notes)
+            for b in blockers:
+                target_nid = b.node_id or plan.nodes[0].id
+                fallback_notes.setdefault(target_nid, []).append(f"[Budget-Capped Note] {b.claim}")
+            enriched_plan = attach_advisory_notes(
+                plan, node_notes=fallback_notes, global_notes=filtered.global_notes
+            )
+            self._finalize_plan_into_state(
+                plan=enriched_plan, exec_order=exec_order, state=state, state_path=state_path
+            )
+            return None
+
+        # 3. Architect Anti-Capitulation Structured Disposition + Incremental Node Patch
+        revised_plan, revised_order, revision_obj, unchanged_stubborn, rev_terminal = (
+            self._revise_and_hard_validate(
+                state=state,
+                base_plan=plan,
+                blockers=blockers,
+                cached_exec=cached_arch_exec,
+                exp_cache=exp_cache,
+                event_bus=event_bus,
+                state_path=state_path,
+                events_path=events_path,
+                completed_map=completed_map,
+                verification_tools=verification_tools,
+                max_steps=4,
+            )
+        )
+        if rev_terminal is not None:
+            return rev_terminal
+
+        if unchanged_stubborn or revised_plan is None or revision_obj is None:
+            rec_stubborn = DebateRoundRecord(
+                round_num=2,
+                approved=False,
+                blocker_count=len(blockers),
+                summary="方案未发生变化且未提供结构化反驳证据，转交人工裁决。",
+                blocker_details=blocker_lines,
+            )
+            state.debate_history.append(rec_stubborn)
+            return self._escalate_debate_to_human(
+                plan=plan,
+                exec_order=exec_order,
+                state=state,
+                state_path=state_path,
+                events_path=events_path,
+                event_bus=event_bus,
+                blocker_lines=blocker_lines,
+            )
+
+        dispositions = revision_obj.dispositions
+        patch_cnt = sum(1 for d in dispositions if d.disposition == "accept_patch")
+        note_cnt = sum(1 for d in dispositions if d.disposition == "accept_note")
+        rebut_cnt = sum(1 for d in dispositions if d.disposition == "rebut")
+        blockers_by_id = {b.finding_id: b for b in blockers}
+
+        needs_arbiter = (
+            rebut_cnt > 0
+            or note_cnt > 0
+            or not dispositions
+            or (profile is None)
+            or profile.always_invoke_arbiter
+        )
+
+        # In L2 when all blockers were explicitly resolved via `accept_patch` & validated, skip Arbiter!
+        if not needs_arbiter:
+            enriched_plan = attach_advisory_notes(
+                revised_plan,
+                node_notes=filtered.node_notes,
+                global_notes=filtered.global_notes,
+                dispositions=dispositions,
+                blockers_by_id=blockers_by_id,
+            )
+            rec_r2 = DebateRoundRecord(
+                round_num=2,
+                approved=True,
+                blocker_count=0,
+                accepted_patch_count=patch_cnt,
+                arbiter_invoked=False,
+                summary="方案决策官已对全部阻塞反例完成节点级增量补丁并通过确定性校验。",
+            )
+            state.debate_history.append(rec_r2)
+            event_bus.emit(
+                "CRITIC_REVIEW_FINISHED",
+                role="critic",
+                summary=rec_r2.summary,
+                data={**rec_r2.model_dump(), "worker_id": "station_critic"},
+            )
+            self._finalize_plan_into_state(
+                plan=enriched_plan, exec_order=revised_order, state=state, state_path=state_path
+            )
+            return None
+
+        # 4. Zero-Tool Stateless Neutral Arbiter
+        arbiter = DebateArbiter(self.router, self.workspace_root)
+        verdict, disputes = arbiter.adjudicate(
+            goal=state.goal,
+            prev_plan=plan,
+            merged_plan=revised_plan,
+            blockers=blockers,
+            dispositions=dispositions,
+        )
+        sustained_critic = [d for d in disputes if d.arbiter_ruling == "sustain_critic"]
+        event_bus.emit(
+            "DEBATE_ARBITER_RULED",
+            role="critic",
+            summary=(
+                f"中立裁决完成：支持决策官 {len(disputes) - len(sustained_critic)} 项，"
+                f"支持反方 {len(sustained_critic)} 项。"
+            ),
+            data={
+                "summary": verdict.summary,
+                "sustained_critic_count": len(sustained_critic),
+                "disputes": [d.model_dump() for d in disputes],
+                "worker_id": "station_critic",
+            },
+        )
+
+        if not sustained_critic:
+            enriched_plan = attach_advisory_notes(
+                revised_plan,
+                node_notes=filtered.node_notes,
+                global_notes=filtered.global_notes,
+                dispositions=dispositions,
+                blockers_by_id=blockers_by_id,
+            )
+            rec_ok = DebateRoundRecord(
+                round_num=2,
+                approved=True,
+                blocker_count=0,
+                accepted_patch_count=patch_cnt,
+                accepted_note_count=note_cnt,
+                rebutted_count=rebut_cnt,
+                arbiter_invoked=True,
+                arbiter_sustained_critic_count=0,
+                summary=verdict.summary,
+                disputes=disputes,
+            )
+            state.debate_history.append(rec_ok)
+            event_bus.emit(
+                "CRITIC_REVIEW_FINISHED",
+                role="critic",
+                summary=f"中立裁决批准放行：{verdict.summary[:120]}",
+                data={**rec_ok.model_dump(), "worker_id": "station_critic"},
+            )
+            self._finalize_plan_into_state(
+                plan=enriched_plan, exec_order=revised_order, state=state, state_path=state_path
+            )
+            return None
+
+        # Choice 1A: On L2, grant Architect 1 final <=2-step minimal node patch on sustained items
+        allow_final_patch = (
+            profile.allow_final_patch_on_sustain_critic if profile is not None else False
+        )
+        if allow_final_patch:
+            sustained_ids = {d.finding_id for d in sustained_critic}
+            sustained_blockers = [b for b in blockers if b.finding_id in sustained_ids]
+            directive = "\n".join(
+                f"- `{d.finding_id}` (node={d.node_id or 'global'}): {d.arbiter_rationale}"
+                for d in sustained_critic
+            )
+            final_plan, final_order, _, final_stubborn, final_term = self._revise_and_hard_validate(
+                state=state,
+                base_plan=revised_plan,
+                blockers=sustained_blockers,
+                cached_exec=cached_arch_exec,
+                exp_cache=exp_cache,
+                event_bus=event_bus,
+                state_path=state_path,
+                events_path=events_path,
+                completed_map=completed_map,
+                verification_tools=verification_tools,
+                arbiter_directive=directive,
+                max_steps=2,
+                max_attempts=1,
+            )
+            if final_term is not None:
+                return final_term
+            if (
+                not final_stubborn
+                and final_plan is not None
+                and final_plan.model_dump() != revised_plan.model_dump()
+            ):
+                enriched_final = attach_advisory_notes(
+                    final_plan,
+                    node_notes=filtered.node_notes,
+                    global_notes=filtered.global_notes,
+                    dispositions=dispositions,
+                    blockers_by_id=blockers_by_id,
                 )
-                state.escalation_summary = divergence_msg
+                rec_patched = DebateRoundRecord(
+                    round_num=2,
+                    approved=True,
+                    blocker_count=0,
+                    accepted_patch_count=patch_cnt + len(sustained_critic),
+                    accepted_note_count=note_cnt,
+                    rebutted_count=rebut_cnt,
+                    arbiter_invoked=True,
+                    arbiter_sustained_critic_count=len(sustained_critic),
+                    summary=f"中立裁决确认 {len(sustained_critic)} 项反例成立，方案决策官已完成最小节点补丁并通过校验。",
+                    disputes=disputes,
+                )
+                state.debate_history.append(rec_patched)
                 event_bus.emit(
-                    "DEBATE_ESCALATED",
+                    "CRITIC_REVIEW_FINISHED",
                     role="critic",
-                    summary=f"经 {max_debate} 轮红蓝辩论仍存在分歧，已转交人工裁决。",
-                    data={"blockers": rec.blocker_details},
+                    summary=rec_patched.summary,
+                    data={**rec_patched.model_dump(), "worker_id": "station_critic"},
                 )
+                self._finalize_plan_into_state(
+                    plan=enriched_final,
+                    exec_order=final_order,
+                    state=state,
+                    state_path=state_path,
+                )
+                return None
 
-                if self.approval_callback is not None:
-                    dec = self.approval_callback(state)
-                    if dec.decision == "approved":
-                        state.plan_approved = True
-                        state.escalation_summary = None
-                        state.save(state_path)
-                        event_bus.emit(
-                            "APPROVAL_DECISION",
-                            summary=f"人工已裁决并批准当前方案：{dec.note}",
-                            data=dec.model_dump(),
-                        )
-                        return None
-                    if dec.decision == "rejected":
-                        state.status = "aborted"
-                        state.save(state_path)
-                        event_bus.emit("PIPELINE_ABORTED", summary=divergence_msg)
-                        return PipelineResult(
-                            status="aborted",
-                            state=state,
-                            state_path=str(state_path),
-                            events_path=str(events_path),
-                            completed_nodes=state.completed_node_ids(),
-                            message=divergence_msg,
-                        )
+        unresolved_lines = [
+            f"[{d.node_id or '全局'}] {d.critic_claim}（裁决意见：{d.arbiter_rationale}）"
+            for d in sustained_critic
+        ]
+        rec_escalated = DebateRoundRecord(
+            round_num=2,
+            approved=False,
+            blocker_count=len(sustained_critic),
+            accepted_patch_count=patch_cnt,
+            accepted_note_count=note_cnt,
+            rebutted_count=rebut_cnt,
+            arbiter_invoked=True,
+            arbiter_sustained_critic_count=len(sustained_critic),
+            summary=verdict.summary,
+            blocker_details=unresolved_lines,
+            disputes=disputes,
+        )
+        state.debate_history.append(rec_escalated)
+        return self._escalate_debate_to_human(
+            plan=revised_plan,
+            exec_order=revised_order,
+            state=state,
+            state_path=state_path,
+            events_path=events_path,
+            event_bus=event_bus,
+            blocker_lines=unresolved_lines,
+            disputes=sustained_critic,
+        )
 
-                state.status = "waiting_for_approval"
+    def _revise_and_hard_validate(
+        self,
+        *,
+        state: ProjectState,
+        base_plan: ArchitectPlan,
+        blockers: list[CriticFinding],
+        cached_exec: BaseExecutor,
+        exp_cache: ExplorationCache,
+        event_bus: EventBus,
+        state_path: Path,
+        events_path: Path,
+        completed_map: dict[str, TaskNode],
+        verification_tools: list[str],
+        arbiter_directive: str = "",
+        max_steps: int = 4,
+        max_attempts: int | None = None,
+    ) -> tuple[ArchitectPlan | None, list[str], PlanRevision | None, bool, PipelineResult | None]:
+        validation_errors: list[str] | None = None
+        attempts = (
+            max_attempts
+            if max_attempts is not None
+            else (self.config.max_plan_validation_retries + 1)
+        )
+
+        for attempt in range(1, attempts + 1):
+            event_bus.emit(
+                "ARCHITECT_STARTED",
+                role="architect",
+                summary=f"方案决策官开始第 {attempt}/{attempts} 次结构化增量修订（工具步数上限={max_steps}）。",
+            )
+            architect = ArchitectAgent(
+                router=self.router,
+                executor=cached_exec,
+                max_steps=max_steps,
+                global_rules_prompt=self.config.global_rules_prompt,
+            )
+            res = architect.revise_plan(
+                goal=state.goal,
+                current_plan=base_plan,
+                blockers=blockers,
+                cached_explorations=exp_cache.render_prompt_digest(),
+                verification_tools=verification_tools,
+                validation_errors=validation_errors,
+                arbiter_directive=arbiter_directive,
+                max_steps_override=max_steps,
+                steering_callback=self.steering_callback,
+                step_callback=self._make_step_emitter(
+                    event_bus, role="architect", worker_id="station_architect"
+                ),
+            )
+            if res.status in ("paused", "aborted", "budget_exceeded", "llm_error", "self_exited"):
+                terminal: PipelineStatus = (
+                    "paused"
+                    if res.status == "paused"
+                    else ("aborted" if res.status == "aborted" else "escalated")
+                )
+                state.status = terminal
+                state.escalation_summary = (
+                    res.error
+                    or f"方案决策官增量修订异常中止（状态：{localize_status_label(res.status)}）。"
+                )
                 self._sync_cost_summary(state)
                 state.save(state_path)
-                event_bus.emit(
-                    "WAIT_FOR_APPROVAL",
-                    summary="等待人工裁决方案决策官与红队反方的分歧。",
-                    data={"divergence": divergence_msg},
-                )
-                return PipelineResult(
-                    status="waiting_for_approval",
-                    state=state,
-                    state_path=str(state_path),
-                    events_path=str(events_path),
-                    completed_nodes=state.completed_node_ids(),
-                    message=divergence_msg,
+                ev_type = terminal_event_type(terminal)
+                event_bus.emit(ev_type, role="architect", summary=state.escalation_summary)
+                return (
+                    None,
+                    [],
+                    None,
+                    False,
+                    PipelineResult(
+                        status=terminal,
+                        state=state,
+                        state_path=str(state_path),
+                        events_path=str(events_path),
+                        completed_nodes=state.completed_node_ids(),
+                        message=state.escalation_summary,
+                    ),
                 )
 
-        assert last_valid_plan is not None
-        task_nodes = [spec.to_task_node() for spec in last_valid_plan.nodes]
-        state.apply_plan(
-            summary=last_valid_plan.summary,
-            nodes=task_nodes,
-            execution_order=last_exec_order,
-            keep_completed=True,
-        )
-        state.plan_approved = False
-        self._sync_cost_summary(state)
-        state.save(state_path)
-        return None
+            if res.status != "completed" or not isinstance(res.parsed, PlanRevision):
+                validation_errors = [
+                    res.error
+                    or f"方案决策官未输出合法的 PlanRevision（状态：{localize_status_label(res.status)}）。"
+                ]
+                event_bus.emit(
+                    "DAG_VALIDATION_FAILED",
+                    role="architect",
+                    summary=validation_errors[0],
+                    data={"attempt": attempt, "errors": validation_errors},
+                )
+                continue
+
+            revision: PlanRevision = res.parsed
+            merged_plan = apply_plan_revision(base_plan, revision)
+            hygiene = validate_plan_revision(
+                prev_plan=base_plan,
+                merged_plan=merged_plan,
+                revision=revision,
+                surviving_blockers=blockers,
+            )
+            if hygiene.unchanged_without_rebuttal:
+                return None, [], revision, True, None
+            if not hygiene.valid:
+                validation_errors = hygiene.errors
+                event_bus.emit(
+                    "DAG_VALIDATION_FAILED",
+                    role="architect",
+                    summary=f"防膨胀/反妥协护栏拦截该修订（{len(hygiene.errors)} 项问题）。",
+                    data={"attempt": attempt, "errors": hygiene.errors},
+                )
+                continue
+
+            if self.config.enforce_chinese_output:
+                merged_plan, _ = self._chinese_guard().ensure_chinese_plan(merged_plan)
+
+            dag_res = validate_task_dag(
+                merged_plan,
+                workspace_root=self.workspace_root,
+                existing_completed_nodes=completed_map,
+            )
+            if dag_res.valid:
+                gaps = self._plan_evidence_gaps(merged_plan, event_bus)
+                if gaps:
+                    dag_res = dag_res.model_copy(update={"valid": False, "errors": gaps})
+            if dag_res.valid:
+                alloc_items, alloc_text = self._build_plan_allocation(merged_plan)
+                event_bus.emit(
+                    "PLAN_REVISION_APPLIED",
+                    role="architect",
+                    summary=(
+                        f"增量方案修订通过确定性校验（处置项={len(revision.dispositions)}，"
+                        f"局部更新节点={[n.id for n in revision.upsert_nodes]}）。"
+                    ),
+                    data={
+                        "dispositions": [d.model_dump() for d in revision.dispositions],
+                        "upserted_node_ids": [n.id for n in revision.upsert_nodes],
+                        "removed_node_ids": list(revision.remove_node_ids),
+                        "allocation": alloc_items,
+                        "allocation_text": alloc_text,
+                        "worker_id": "station_architect",
+                    },
+                )
+                event_bus.emit(
+                    "DAG_VALIDATED",
+                    role="architect",
+                    summary=f"DAG 依赖校验通过：执行顺序={dag_res.execution_order}",
+                    data={"execution_order": dag_res.execution_order},
+                )
+                return merged_plan, dag_res.execution_order, revision, False, None
+
+            validation_errors = dag_res.errors
+            event_bus.emit(
+                "DAG_VALIDATION_FAILED",
+                role="architect",
+                summary=f"DAG 确定性校验驳回增量方案（发现 {len(dag_res.errors)} 项问题）。",
+                data={"attempt": attempt, "errors": dag_res.errors},
+            )
+
+        return None, [], None, False, None
 
     def _draft_and_hard_validate(
         self,
         *,
         state: ProjectState,
-        admin_exec: LocalExecutor,
+        admin_exec: BaseExecutor,
         event_bus: EventBus,
         state_path: Path,
         events_path: Path,
@@ -458,10 +1021,13 @@ class ParallelDAGPipeline(SerialPipeline):
         completed_map: dict[str, TaskNode],
         replan_feedback: str,
         critic_feedback: str,
+        architect_max_steps: int | None = None,
+        architect_model_override: str | None = None,
     ) -> tuple[ArchitectPlan | None, list[str], PipelineResult | None]:
         validation_errors: list[str] | None = None
         max_attempts = self.config.max_plan_validation_retries + 1
         verification_tools = self._gate_verification_tools()
+        eff_steps = architect_max_steps or self.config.architect_max_steps
 
         for attempt in range(1, max_attempts + 1):
             event_bus.emit(
@@ -472,8 +1038,9 @@ class ParallelDAGPipeline(SerialPipeline):
             architect = ArchitectAgent(
                 router=self.router,
                 executor=admin_exec,
-                max_steps=self.config.architect_max_steps,
+                max_steps=eff_steps,
                 global_rules_prompt=self.config.global_rules_prompt,
+                model_override=architect_model_override,
             )
             res = architect.plan(
                 goal=state.goal,
@@ -710,6 +1277,7 @@ class ParallelDAGPipeline(SerialPipeline):
             wt_manager = WorktreeManager(self.workspace_root, worktrees_root=worktrees_dir)
 
             while True:
+                self._ensure_topology_selected(state, event_bus, state_path)
                 need_plan = (not state.execution_order) or (state.status == "replanning")
                 if need_plan:
                     plan_outcome = self._run_architect_and_validate(
@@ -772,11 +1340,17 @@ class ParallelDAGPipeline(SerialPipeline):
 
                 triggered_replan = False
                 while True:
+                    active_profile = self._active_topology_profile(state)
+                    allow_parallel = self.p3_config.enable_parallel_worktrees and (
+                        active_profile.enable_parallel_worktrees
+                        if active_profile is not None
+                        else True
+                    )
                     wave = select_conflict_free_wave(
                         state,
                         max_workers=(
                             self._effective_max_workers()
-                            if self.p3_config.enable_parallel_worktrees
+                            if allow_parallel
                             else 1
                         ),
                     )
@@ -786,7 +1360,7 @@ class ParallelDAGPipeline(SerialPipeline):
                     has_retained_workspace = any(
                         state.nodes[nid].verification_evidence.get("retained_worktree") for nid in wave
                     )
-                    if (len(wave) == 1 or not self.p3_config.enable_parallel_worktrees) and not has_retained_workspace:
+                    if (len(wave) == 1 or not allow_parallel) and not has_retained_workspace:
                         # Single ready node -> dispatch to next worker in role pool
                         slot_idx = self._dispatch_cursor
                         self._dispatch_cursor += 1
@@ -817,6 +1391,14 @@ class ParallelDAGPipeline(SerialPipeline):
                         if outcome is not None:
                             return outcome
                         if next_fb is not None:
+                            self._maybe_escalate_topology(
+                                state,
+                                event_bus,
+                                state_path,
+                                trigger="circuit_breaker_replan",
+                                reason=next_fb,
+                                node_id=wave[0],
+                            )
                             replan_feedback = next_fb
                             triggered_replan = True
                             break
@@ -835,6 +1417,14 @@ class ParallelDAGPipeline(SerialPipeline):
                         if wave_outcome is not None:
                             return wave_outcome
                         if next_fb is not None:
+                            self._maybe_escalate_topology(
+                                state,
+                                event_bus,
+                                state_path,
+                                trigger="circuit_breaker_replan",
+                                reason=next_fb,
+                                node_id=wave[0],
+                            )
                             replan_feedback = next_fb
                             triggered_replan = True
                             break
@@ -944,6 +1534,9 @@ class ParallelDAGPipeline(SerialPipeline):
                 workspace_root=str(wt_path),
                 baseline_commit_sha=handle.base_sha,
                 last_good_commit_sha=handle.base_sha,
+                topology_mode=state.topology_mode,
+                active_tier=state.active_tier,
+                difficulty_assessment=state.difficulty_assessment,
                 max_replans=0,
                 nodes={nid: worker_node},
                 execution_order=[nid],

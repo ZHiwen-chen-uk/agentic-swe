@@ -64,6 +64,7 @@ class CostRecord(BaseModel):
     run_id: str
     node_id: str | None = None
     role: str
+    phase: str = ""
     model_alias: str
     provider: str
     model_id: str
@@ -72,6 +73,35 @@ class CostRecord(BaseModel):
     cost_usd: float = Field(default=0.0, ge=0.0)
     success: bool = True
     error: str | None = None
+
+
+def infer_cost_phase(role: str, node_id: str | None, explicit_phase: str = "") -> str:
+    """Classify an LLM call into a pipeline cost phase for planning/debate governance."""
+    if explicit_phase.strip():
+        return explicit_phase.strip()
+    rk = (role or "").strip().lower()
+    nid = (node_id or "").strip().lower()
+    if rk == "triage" or nid.startswith("topology_triage"):
+        return "triage"
+    if rk == "arbiter" or nid.startswith("debate_arbiter"):
+        return "plan_debate"
+    if rk == "architect":
+        if nid.startswith("architect_audit"):
+            return "audit"
+        return "planning"
+    if rk == "critic":
+        if nid.startswith("critic_delivery"):
+            return "delivery_review"
+        if nid.startswith("critic_arbitrate"):
+            return "amendment"
+        if nid.startswith("critic_audit"):
+            return "audit"
+        return "plan_debate"
+    if rk in ("coder", "tester"):
+        return "execution"
+    if rk == "librarian":
+        return "distillation"
+    return "general"
 
 
 def compute_cost_usd(usage: TokenUsage, pricing: ModelPricing) -> float:
@@ -96,6 +126,7 @@ class BudgetWarningContext(BaseModel):
     exceeded: bool = False
     calls: int = 0
     by_role_usd: dict[str, float] = Field(default_factory=dict)
+    by_phase_usd: dict[str, float] = Field(default_factory=dict)
 
 
 class CostTracker:
@@ -119,8 +150,28 @@ class CostTracker:
         self._lock = threading.Lock()
         self._approval_lock = threading.Lock()
         self._records: list[CostRecord] = []
+        self._active_phase: str = ""
         self._warned_budget_level: float = 0.0
         self._budget_declined_at: float | None = None
+
+    def set_phase(self, phase: str) -> None:
+        """Set default active pipeline phase for subsequent cost records."""
+        with self._lock:
+            self._active_phase = phase.strip()
+
+    @property
+    def planning_cost_usd(self) -> float:
+        """Total USD spent across triage, planning, and plan-debate phases."""
+        with self._lock:
+            return round(
+                sum(
+                    r.cost_usd
+                    for r in self._records
+                    if (r.phase or infer_cost_phase(r.role, r.node_id))
+                    in ("triage", "planning", "plan_debate")
+                ),
+                8,
+            )
 
     @property
     def records(self) -> list[CostRecord]:
@@ -167,6 +218,13 @@ class CostTracker:
             by_role[r.role] = round(by_role.get(r.role, 0.0) + r.cost_usd, 6)
         return by_role
 
+    def _by_phase_unlocked(self) -> dict[str, float]:
+        by_phase: dict[str, float] = {}
+        for r in self._records:
+            ph = r.phase or infer_cost_phase(r.role, r.node_id)
+            by_phase[ph] = round(by_phase.get(ph, 0.0) + r.cost_usd, 6)
+        return by_phase
+
     def check_budget(self) -> None:
         with self._lock:
             limit = self.budget_usd
@@ -209,6 +267,7 @@ class CostTracker:
                             exceeded=(spent >= limit),
                             calls=len(self._records),
                             by_role_usd=self._by_role_unlocked(),
+                            by_phase_usd=self._by_phase_unlocked(),
                         )
 
                 if ctx is not None and self._budget_approval_callback is not None:
@@ -237,15 +296,20 @@ class CostTracker:
         usage: TokenUsage,
         latency_ms: int,
         node_id: str | None = None,
+        phase: str = "",
         success: bool = True,
         error: str | None = None,
         enforce_budget: bool = True,
     ) -> CostRecord:
         cost = compute_cost_usd(usage, model.pricing_per_1m)
+        with self._lock:
+            active_ph = self._active_phase
+        resolved_phase = infer_cost_phase(role, node_id, phase or active_ph)
         rec = CostRecord(
             run_id=self.run_id,
             node_id=node_id,
             role=role,
+            phase=resolved_phase,
             model_alias=model.alias or model.model_id,
             provider=model.provider,
             model_id=model.model_id,
@@ -286,17 +350,32 @@ class CostTracker:
 
             by_role: dict[str, float] = {}
             by_model: dict[str, float] = {}
+            by_phase: dict[str, float] = {}
             for r in self._records:
                 by_role[r.role] = round(by_role.get(r.role, 0.0) + r.cost_usd, 6)
                 by_model[r.model_alias] = round(
                     by_model.get(r.model_alias, 0.0) + r.cost_usd, 6
                 )
+                ph = r.phase or infer_cost_phase(r.role, r.node_id)
+                by_phase[ph] = round(by_phase.get(ph, 0.0) + r.cost_usd, 6)
+
+            planning_cost = round(
+                by_phase.get("triage", 0.0)
+                + by_phase.get("planning", 0.0)
+                + by_phase.get("plan_debate", 0.0),
+                6,
+            )
+            planning_share_pct = (
+                round((planning_cost / total_cost) * 100.0, 1) if total_cost > 0 else 0.0
+            )
 
             return {
                 "run_id": self.run_id,
                 "calls": len(self._records),
                 "total_cost_usd": total_cost,
                 "budget_usd": self.budget_usd,
+                "planning_cost_usd": planning_cost,
+                "planning_share_pct": planning_share_pct,
                 "cache_hit_rate": cache_hit_rate,
                 "tokens": {
                     "input": total_input,
@@ -307,4 +386,5 @@ class CostTracker:
                 },
                 "by_role_usd": by_role,
                 "by_model_usd": by_model,
+                "by_phase_usd": by_phase,
             }

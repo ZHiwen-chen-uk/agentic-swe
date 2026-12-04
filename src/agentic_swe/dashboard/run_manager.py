@@ -30,7 +30,7 @@ from agentic_swe.core.event_bus import EventBus, PipelineEvent
 from agentic_swe.core.global_settings import GlobalSettingsStore
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.model_health import ModelHealthRegistry
-from agentic_swe.core.state import ApprovalDecision, ProjectState
+from agentic_swe.core.state import ApprovalDecision, ProjectState, TopologyMode
 from agentic_swe.core.steering import BudgetDecision, SteeringController
 from agentic_swe.knowledge.context_packer import ContextPacker, JsonlRAGStore
 from agentic_swe.knowledge.repo_map import RepoMapBuilder
@@ -1164,9 +1164,11 @@ class CockpitRuntime:
             ):
                 entry["status"] = "working"
                 entry["action_summary"] = ev.summary
-            elif et == "ARCHITECT_PLAN_CREATED":
+            elif et in ("ARCHITECT_PLAN_CREATED", "PLAN_REVISION_APPLIED"):
                 entry["status"] = "done"
-                entry["action_summary"] = "方案规划完成"
+                entry["action_summary"] = (
+                    "节点增量修订完成" if et == "PLAN_REVISION_APPLIED" else "方案规划完成"
+                )
                 if data.get("summary"):
                     entry["output_summary"] = str(data["summary"])
                 if data.get("allocation_text"):
@@ -1177,6 +1179,12 @@ class CockpitRuntime:
                     entry["reasoning"] = str(data["reasoning_preview"])
                 if isinstance(data.get("tool_traces"), list):
                     entry["tool_traces"] = list(data["tool_traces"])
+            elif et == "DEBATE_ARBITER_RULED":
+                sustained = int(data.get("sustained_critic_count") or 0)
+                entry["status"] = "done" if sustained == 0 else "alert"
+                entry["action_summary"] = ev.summary
+                if data.get("summary"):
+                    entry["output_summary"] = str(data["summary"])
             elif et == "CRITIC_REVIEW_FINISHED":
                 approved = data.get("approved") is not False
                 entry["status"] = "done" if approved else "alert"
@@ -1372,6 +1380,7 @@ class CockpitRuntime:
         *,
         goal: str,
         workspace_root: str,
+        topology_mode: TopologyMode = "auto",
         enable_parallel: bool = True,
         enable_critic: bool = True,
         require_approval: bool = False,
@@ -1601,6 +1610,7 @@ class CockpitRuntime:
             max_critic_phase_sec=self.app_config.orchestrator.max_critic_phase_sec,
             max_arbitration_phase_sec=self.app_config.orchestrator.max_arbitration_phase_sec,
             require_plan_approval=require_approval,
+            topology_mode=topology_mode,
             enable_critic_review=enable_critic,
             enable_critic_arbitration=enable_critic,
             enable_parallel_worktrees=enable_parallel,
@@ -1749,7 +1759,8 @@ class CockpitRuntime:
         retry_mode: Literal["repair", "verify"] = "verify" if mode == "verify" else "repair"
         # Continue sequentially so uncommitted manual fixes are present in the
         # selected node's workspace, rather than lost in a fresh parallel worktree.
-        return self.start_run(goal=state.goal, workspace_root=workspace, enable_parallel=False,
+        return self.start_run(goal=state.goal, workspace_root=workspace,
+                              topology_mode=state.topology_mode, enable_parallel=False,
                               _resume_state_path=path, _retry_node_id=node_id,
                               _retry_mode=retry_mode)
 
@@ -1778,6 +1789,16 @@ class CockpitRuntime:
 
         default_budget = float(self.app_config.safety.default_budget_usd)
         spent_usd = round(tracker.total_cost_usd, 6) if tracker is not None else 0.0
+        planning_spent_usd = (
+            round(tracker.planning_cost_usd, 6)
+            if tracker is not None
+            else float((state_dict or {}).get("cost_summary", {}).get("planning_cost_usd") or 0.0)
+        )
+        planning_share_pct = (
+            round((planning_spent_usd / spent_usd) * 100.0, 1)
+            if spent_usd > 0
+            else float((state_dict or {}).get("cost_summary", {}).get("planning_share_pct") or 0.0)
+        )
         active_limit = (
             float(tracker.budget_usd)
             if (tracker is not None and tracker.budget_usd is not None)
@@ -1809,6 +1830,8 @@ class CockpitRuntime:
                 "default_budget_usd": default_budget,
                 "active": tracker is not None,
                 "spent_usd": spent_usd,
+                "planning_cost_usd": planning_spent_usd,
+                "planning_share_pct": planning_share_pct,
                 "budget_usd": active_limit,
                 "remaining_usd": max(0.0, round(active_limit - spent_usd, 6)),
                 "pct_used": pct_used,

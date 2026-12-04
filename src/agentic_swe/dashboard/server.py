@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field, ValidationError
 from agentic_swe import __version__
 from agentic_swe.config import AppConfig, ProviderType
 from agentic_swe.core.billing import BillingService
+from agentic_swe.core.state import TopologyMode
 from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.knowledge.workspace_memory import WorkspaceConfirmationRequiredError
 
@@ -63,6 +64,7 @@ class CalibrateRequest(BaseModel):
 class StartRunRequest(BaseModel):
     goal: str = Field(..., min_length=1)
     workspace_root: str = Field(..., min_length=1)
+    topology_mode: TopologyMode = "auto"
     enable_parallel: bool = True
     enable_critic: bool = True
     require_approval: bool = False
@@ -603,6 +605,7 @@ class DashboardApp:
                     info = self.runtime.start_run(
                         goal=req.goal,
                         workspace_root=req.workspace_root,
+                        topology_mode=req.topology_mode,
                         enable_parallel=req.enable_parallel,
                         enable_critic=req.enable_critic,
                         require_approval=req.require_approval,

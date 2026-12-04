@@ -126,6 +126,12 @@ def build_tester_task_prompt(
             "## Acceptance Criteria\n" + "\n".join(f"- {ac}" for ac in node.acceptance_criteria)
         )
 
+    if node.execution_notes:
+        sections.append(
+            "## Implementation & Edge-Case Notes (Advisory — Do NOT override Interface Contracts or expand scope)\n"
+            + "\n".join(f"- {note}" for note in node.execution_notes)
+        )
+
     sections.append(context_packet.render_prompt_block())
 
     if amendment_notes:

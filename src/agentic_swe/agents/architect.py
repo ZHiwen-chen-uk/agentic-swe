@@ -9,7 +9,13 @@ from pydantic import BaseModel, Field
 
 from agentic_swe.agents.base_agent import AgentRunResult, BaseAgent, SteeringSignal
 from agentic_swe.core.llm_router import LLMRouter
-from agentic_swe.core.state import ContextRefs, InterfaceContract, TaskNode
+from agentic_swe.core.state import (
+    ContextRefs,
+    DispositionAction,
+    InterfaceContract,
+    RebuttalReason,
+    TaskNode,
+)
 from agentic_swe.tools.executor import BaseExecutor
 
 ARCHITECT_SYSTEM_PROMPT = """\
@@ -57,6 +63,9 @@ class TaskNodeSpec(BaseModel):
     context_refs: ContextRefs = Field(default_factory=ContextRefs)
     interface_contracts: list[InterfaceContract] = Field(default_factory=list)
     acceptance_criteria: list[str] = Field(default_factory=list)
+    execution_notes: list[str] = Field(default_factory=list)
+    touches_public_api: bool = False
+    risk_tagged: bool = False
 
     def to_task_node(self) -> TaskNode:
         return TaskNode(
@@ -70,6 +79,9 @@ class TaskNodeSpec(BaseModel):
             context_refs=self.context_refs.model_copy(deep=True),
             interface_contracts=[c.model_copy(deep=True) for c in self.interface_contracts],
             acceptance_criteria=list(self.acceptance_criteria),
+            execution_notes=list(self.execution_notes),
+            touches_public_api=self.touches_public_api,
+            risk_tagged=self.risk_tagged,
         )
 
 
@@ -78,6 +90,65 @@ class ArchitectPlan(BaseModel):
 
     summary: str = Field(..., min_length=1)
     nodes: list[TaskNodeSpec] = Field(..., min_length=1)
+
+
+class BlockerDisposition(BaseModel):
+    """Explicit anti-capitulation stance emitted by Architect for a single Critic Blocker."""
+
+    finding_id: str
+    disposition: DispositionAction
+    rebuttal_reason: RebuttalReason = "none"
+    rationale: str = ""
+    cited_evidence: str = ""
+    execution_note: str = ""
+
+
+class PlanRevision(BaseModel):
+    """Node-level incremental patch + structured dispositions (avoids full-plan rewrites)."""
+
+    dispositions: list[BlockerDisposition] = Field(default_factory=list)
+    summary: str | None = None
+    upsert_nodes: list[TaskNodeSpec] = Field(default_factory=list)
+    remove_node_ids: list[str] = Field(default_factory=list)
+    # Optional backward-compatible fallback when a mock/legacy model returns a full `nodes` list:
+    nodes: list[TaskNodeSpec] | None = None
+
+
+def apply_plan_revision(base_plan: ArchitectPlan, revision: PlanRevision) -> ArchitectPlan:
+    """Deterministically merge a node-level `PlanRevision` onto `base_plan` without drifting untouched nodes."""
+    if revision.nodes is not None and not revision.upsert_nodes and not revision.remove_node_ids:
+        return ArchitectPlan(
+            summary=(revision.summary or base_plan.summary).strip() or base_plan.summary,
+            nodes=[n.model_copy(deep=True) for n in revision.nodes],
+        )
+
+    removed = set(revision.remove_node_ids)
+    upserts = {n.id: n.model_copy(deep=True) for n in revision.upsert_nodes}
+    merged: list[TaskNodeSpec] = []
+    seen: set[str] = set()
+
+    for orig in base_plan.nodes:
+        if orig.id in removed:
+            continue
+        if orig.id in upserts:
+            merged.append(upserts[orig.id])
+            seen.add(orig.id)
+        else:
+            merged.append(orig.model_copy(deep=True))
+            seen.add(orig.id)
+
+    for nid, spec in upserts.items():
+        if nid not in seen and nid not in removed:
+            merged.append(spec)
+            seen.add(nid)
+
+    if not merged:
+        merged = [n.model_copy(deep=True) for n in base_plan.nodes]
+
+    return ArchitectPlan(
+        summary=(revision.summary or base_plan.summary).strip() or base_plan.summary,
+        nodes=merged,
+    )
 
 
 def build_architect_task_prompt(
@@ -137,7 +208,14 @@ def build_architect_task_prompt(
         sections.append(f"## REPLAN Context (Previous Attempt Tripped Circuit Breaker)\n{replan_feedback.strip()}")
 
     if critic_feedback:
-        sections.append(f"## Red-Team Critic Blocker Findings (MUST ADDRESS)\n{critic_feedback.strip()}")
+        sections.append(
+            "## Red-Team Critic Blocker Findings — Candidate Claims (Verify Critically, Guard Against Scope Creep)\n"
+            "Treat each claim below as a hypothesis to verify against the repository and the "
+            "Engineering Goal above. Fix genuine public-contract, file-boundary, or compatibility "
+            "defects with minimal changes, but DO NOT capitulate to out-of-scope feature requests, "
+            "unlisted verification tools, or internal implementation dictation:\n"
+            f"{critic_feedback.strip()}"
+        )
 
     if validation_errors:
         sections.append(
@@ -232,6 +310,117 @@ class ArchitectAgent:
             prompt,
             node_id="architect_plan",
             output_model=ArchitectPlan,
+            max_validation_retries=max_validation_retries,
+            steering_callback=steering_callback,
+            step_callback=step_callback,
+        )
+
+    def revise_plan(
+        self,
+        *,
+        goal: str,
+        current_plan: ArchitectPlan,
+        blockers: list[Any],
+        cached_explorations: str = "",
+        verification_tools: list[str] | None = None,
+        validation_errors: list[str] | None = None,
+        arbiter_directive: str = "",
+        max_steps_override: int | None = 4,
+        max_validation_retries: int = 2,
+        steering_callback: Callable[[int], SteeringSignal | None] | None = None,
+        step_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AgentRunResult[PlanRevision]:
+        """Evaluate Critic Blocker hypotheses critically and emit minimal node-level `PlanRevision`."""
+        revision_sys_prompt = (
+            "You are the Architect Agent performing an incremental, anti-capitulation plan review.\n"
+            "You have READ-ONLY access to the repository.\n\n"
+            "Symmetric Evaluation Mandate (CRITICAL):\n"
+            "- You are penalized EQUALLY for ignoring a genuine fatal contract defect AND for "
+            "capitulating to scope creep, unnecessary complexity, or implementation micro-management.\n"
+            "- The User's Engineering Goal is the STRICT scope ceiling. Reject any demand that adds "
+            "features, tools, or refactors beyond the Engineering Goal and existing test compatibility.\n"
+            "- For EVERY Critic Blocker `finding_id`, output a `BlockerDisposition` in `dispositions`:\n"
+            "  * `accept_patch`: Verified fatal flaw in public contract, file ownership, or dependency. "
+            "Emit ONLY the modified/added node(s) in `upsert_nodes` (untouched nodes are preserved automatically).\n"
+            "  * `accept_note`: Useful implementation/edge-case reminder that does NOT require changing "
+            "public contracts or acceptance criteria. Provide a concise `execution_note` for Coder/Tester.\n"
+            "  * `rebut`: False positive, out-of-scope demand (`scope_creep`), single-file detail already "
+            "caught by deterministic gate (`gate_covered`), or internal code dictation (`implementation_detail`). "
+            "Cite concrete `path:line` or Goal text in `cited_evidence`.\n"
+            "- NEVER stuff local variable assignments, control-flow pseudocode, or private helper names "
+            "into `interface_contracts`. State observable input/output/exception invariants only.\n"
+            "- Return ONLY valid JSON matching `PlanRevision`."
+        )
+        if self._global_rules_prompt:
+            revision_sys_prompt = f"{revision_sys_prompt}\n\n{self._global_rules_prompt}"
+
+        sections: list[str] = [
+            f"# Engineering Goal (Immutable Scope Ceiling)\n{goal.strip()}",
+            f"## Current Validated ArchitectPlan\n```json\n{current_plan.model_dump_json(indent=2)}\n```",
+        ]
+        if verification_tools is not None:
+            tools_str = ", ".join(f"`{t}`" for t in sorted(verification_tools)) or "(none)"
+            sections.append(
+                f"## Deterministic Gate Tools\nActive checks: {tools_str}. Never add unlisted tools to criteria."
+            )
+        if cached_explorations.strip():
+            sections.append(
+                "## Cached Source Slices (already read — avoid redundant `read_file` calls)\n"
+                + cached_explorations.strip()
+            )
+        blocker_lines: list[str] = []
+        for idx, b in enumerate(blockers, start=1):
+            fid = getattr(b, "finding_id", "") or f"B{idx}"
+            nid = getattr(b, "node_id", None) or "global"
+            cat = getattr(b, "category", "other")
+            loc = getattr(b, "location", "")
+            claim = getattr(b, "claim", "")
+            ce = getattr(b, "counterexample", "")
+            ev = getattr(b, "verified_evidence", "")
+            blocker_lines.append(
+                f"- `finding_id`: `{fid}` | node=`{nid}` | category=`{cat}` | location=`{loc}`\n"
+                f"  Claim: {claim}\n"
+                + (f"  Counterexample: {ce}\n" if ce else "")
+                + f"  Critic Evidence: {ev}"
+            )
+        sections.append(
+            "## Red-Team Critic Blocker Findings — Candidate Claims to Dispose (`accept_patch` / `accept_note` / `rebut`)\n"
+            + "\n".join(blocker_lines)
+        )
+        if arbiter_directive.strip():
+            sections.append(
+                "## Neutral Arbiter Binding Ruling (Apply Minimal Contract Patch Only)\n"
+                + arbiter_directive.strip()
+            )
+        if validation_errors:
+            sections.append(
+                "## Previous Revision Failed Deterministic Checks (Fix ALL)\n"
+                + "\n".join(f"- {e}" for e in validation_errors)
+            )
+        sections.append(
+            "## Output Requirement\n"
+            "Emit ONLY valid JSON matching `PlanRevision` (`dispositions` + `upsert_nodes` ONLY for changed nodes)."
+        )
+        prompt = "\n\n".join(sections)
+        if "简体中文" in self._global_rules_prompt:
+            prompt += (
+                "\n\n【工作台语言硬约束】请使用简体中文填写 `rationale`、`execution_note` 及修改节点的描述字段"
+                "（代码标识符、文件路径、函数签名原样保留）。"
+            )
+
+        rev_agent = BaseAgent(
+            role="architect",
+            system_prompt=revision_sys_prompt,
+            router=self._agent.router,
+            executor=self._agent.executor,
+            max_steps=max_steps_override if max_steps_override is not None else min(4, self._agent.max_steps),
+            audit_after_shell=False,
+            model_override=self._agent.model_override,
+        )
+        return rev_agent.run(
+            prompt,
+            node_id="architect_plan_revision",
+            output_model=PlanRevision,
             max_validation_retries=max_validation_retries,
             steering_callback=steering_callback,
             step_callback=step_callback,

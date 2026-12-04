@@ -106,7 +106,7 @@
 - 计划通过 DAG 校验后再做证据校验：验收条件点名了门禁不会运行的工具（pyright、pylint、flake8、black 等）时，先自动安装项目已声明的对应工具；仍无法提供证据的，作为校验错误逐条反馈给 Architect 重新规划，在写任何代码之前解决。串行与并行流水线一致。
 - 以本次运行的实际计划复核：在当时环境下三个节点都会被拦截；由于项目已声明 pyright，新流程会在规划阶段直接装好并让门禁运行它，计划一次通过。
 
-### 第 10 批（2026-12-01）：通用仓库布局与 SWE-bench 基准模式
+### 第 10 批（2026-12-01 · f79a377）：通用仓库布局与 SWE-bench 基准模式
 
 起因：要在 SWE-bench 等公开基准上打分，但系统在约 50 处把项目布局写死为 `src/` + `tests/`。SWE-bench 的仓库（django/、sympy/ 包内测试、pytest 的 testing/、matplotlib 的 lib/）都不是这种布局，Architect 的计划会直接被路径校验拒绝。
 
@@ -121,6 +121,24 @@
   - `--model` 让所有角色使用同一个模型，便于和单 agent 基线做同模型对比。支持断点续跑，`metrics.jsonl` 记录每题的花费、调用次数、耗时和状态。
 - 新增 `PipelineConfig.gate_overrides_tester_environment`（仅基准模式开启）：门禁通过，而 Tester 只是自己跑测试遇到环境错误（例如用裸 pytest 跑 Django 测试）且没有真的缺少工具时，以门禁结果为准，节点不再被当作环境故障停止。产品代码失败和确实缺少的工具不受影响。与之配套，基准门禁在没有新增或修改的测试时直接失败，不会空跑通过。冒烟验证：django__django-11099 由停止变为一轮通过，门禁用 `runtests.py` 跑了 23 个测试，全部通过，花费 $0.07。
 - 评分不在本地进行：本机没有 Docker/WSL，`predictions.jsonl` 交给 SWE-bench 官方云评测 `sb-cli`，或在 Linux 上用官方 harness 评测，再用 `report --results` 汇总。
+
+### 第 11 批（2026-12-03）：反妥协结构化辩论治理与 L0–L3 按难度选拓扑
+
+起因：汇总全部 9 次历史运行账单（共 $17.22）发现，规划与方案辩论占总花费的 57.8%，Coder 与 Tester 合计只占 11.3%。同时原辩论结构让 Critic 同时充当“检察官 + 法官”，而 Architect 提示词写死 `MUST ADDRESS` 且没有反驳通道，导致重型任务中频繁向超纲要求与边缘假设妥协（如 `run_594e5c5229` 被迫把未要求的 `pyright` 写进全部节点验收条件并写死冲突的 `@t.overload`；`run_c8831ace63` 把内部局部变量写法塞进接口契约）。此外，单文件小修与高风险跨模块改造此前走同一套重型流程。
+
+- **反妥协结构化辩论与检审分离（`orchestrator/debate_arbiter.py`、`agents/critic.py`、`agents/architect.py`）**：
+  - Critic 改为单轮反例审查：Blocker 仅限 5 类白名单（跨节点契约冲突、破坏公开 API、错误文件/符号、违背核心目标、安全边界漏洞），必须附 `location`（`path:line`）与具体可证伪反例 `counterexample`，禁止替决策者编写签名处方或要求门禁未运行的工具。
+  - 新增确定性 Blocker 准入闸门（`filter_critic_findings`）：在进入 Architect 之前，自动将点名门禁外检查工具、引用不存在路径或越界行号、以及执行期门禁可直接捕获的单文件标注/格式细节降级为非阻塞 `Major`，转为节点 `execution_notes` 供实现期参考，不污染契约。
+  - 废除 `MUST ADDRESS`，改为对称反讨好提示与三态处置协议（`PlanRevision`）：Architect 对每条存活 Blocker 显式选择 `accept_patch`（仅通过 `upsert_nodes` 局部更新受影响节点，不再整表重写，步数上限 4 步）、`accept_note`（转为实现期边缘提示）或 `rebut`（附源码行号或目标边界正式反驳）。防膨胀护栏（`validate_plan_revision`）拦截无故修改无关节点及往 `interface_contracts` 塞局部变量赋值代码的过度妥协行为。
+  - 新增零工具无状态中立裁决器（`DebateArbiter`）：取消 Critic 第 2 轮开放式重审；存在反驳/提示降级或处于 L3 严格档位时，由 Python 自动切出双方引用的真实磁盘源码行与邻居契约，单次零工具调用中立 Arbiter（优先跨模型家族，`temperature=0.0`，举证责任在反方）。超纲要求与门禁可检细节一律判 `sustain_architect`。L2 下若判 `sustain_critic`，给予 Architect 最后一次 ≤2 步的最小节点补丁机会，仍未闭环再转人工；L3 直接生成正反证据对照卡转人工拍板。
+  - 新增共享探索缓存（`ExplorationCache` / `CachingReadExecutor`）：Architect 初稿阶段读取的文件切片直接复用给 Critic 与增量修订轮，减少重复读盘与输入开销。
+- **规划预算护栏与分阶段成本账本（`core/cost_tracker.py`）**：
+  - `CostRecord` 与 `CostTracker.summary()` 新增按阶段归因（`triage`、`planning`、`plan_debate`、`execution`、`delivery_review`、`amendment`、`distillation`），输出 `planning_cost_usd` 与 `planning_share_pct`；规划与辩论花费触及档位预算上限（默认最高 25%）时自动停止拉锯。
+- **L0–L3 按难度选拓扑与单向动态升档（`orchestrator/topology.py`、`pipeline.py`、`parallel_pipeline.py`）**：
+  - 入口难度分级（`assess_task_difficulty`）：先用零成本确定性信号（定位文件数、是否触碰公开接口、安全/签名/鉴权/沙箱/并发等高风险词、项目历史熔断记录）建立安全下限，再可选调用一次零工具轻量模型评估，最终档位取 `max(确定性下限, 模型建议)`，防止乐观漏审。
+  - 四档差异化路由：`L0` 跳过 Architect 与所有 Critic，确定性生成单节点，且在目标已有测试、门禁实跑非空且 AST 校验未新增/修改公开函数签名时直接跳过 Tester 落盘检查点；`L1` 采用 ≤5 步轻量 Architect，关闭方案辩论与交付终审；`L2` 启用标准 Architect、反妥协审查与按需并行 worktree，交付终审仅对触碰公开接口或带风险标记的节点开启；`L3` 启用前沿强模型、必经异构 Arbiter 复核与全节点交付终审。强顺序推理且不可并行的任务自动收敛为紧凑串行节点。
+  - 运行时单向动态升档（`escalate_state_topology`）：触发熔断重规划、Coder 越界触碰其他源码文件或发起契约修订时，对剩余未完成部分自动升 1 级（只升不降），已完成检查点保留。
+- **Cockpit 看板支持（`dashboard/`）**：底部任务栏新增拓扑档位下拉框（默认“自动分级 L0–L3”，支持手动指定档位），顶部状态栏显示实时拓扑徽章（含升档轨迹）与规划花费占比，审批横幅支持并排展示红队反例、决策官反驳与中立 Arbiter 裁决意见。
 
 ### 已知限制
 

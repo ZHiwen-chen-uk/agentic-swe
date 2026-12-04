@@ -30,6 +30,13 @@ def _replace_state_atomically(source: str, target: Path) -> None:
 
 NodeStatus = Literal["pending", "in_progress", "completed", "failed", "blocked", "skipped"]
 
+TopologyTier = Literal["L0", "L1", "L2", "L3"]
+TopologyMode = Literal["off", "auto", "L0", "L1", "L2", "L3"]
+DispositionAction = Literal["accept_patch", "accept_note", "rebut"]
+RebuttalReason = Literal[
+    "scope_creep", "false_positive", "gate_covered", "implementation_detail", "none"
+]
+
 PipelineStatus = Literal[
     "initialized",
     "planning",
@@ -153,6 +160,9 @@ class TaskNode(BaseModel):
     context_refs: ContextRefs = Field(default_factory=ContextRefs)
     interface_contracts: list[InterfaceContract] = Field(default_factory=list)
     acceptance_criteria: list[str] = Field(default_factory=list)
+    execution_notes: list[str] = Field(default_factory=list)
+    touches_public_api: bool = False
+    risk_tagged: bool = False
 
     # Orchestrator-managed runtime state
     status: NodeStatus = "pending"
@@ -207,6 +217,53 @@ class ApprovalDecision(BaseModel):
     decided_by: str = "human"
 
 
+class DifficultyAssessment(BaseModel):
+    """Structured triage assessment selecting the execution & review topology tier."""
+
+    mode: TopologyMode = "auto"
+    deterministic_floor: TopologyTier = "L1"
+    llm_suggested_tier: TopologyTier | None = None
+    tier: TopologyTier = "L2"
+    estimated_files: int = Field(default=1, ge=0)
+    parallelizable_parts: int = Field(default=1, ge=1)
+    sequential_reasoning: bool = False
+    ambiguity: Literal["low", "medium", "high"] = "low"
+    touches_public_api: bool = False
+    risk_flags: list[str] = Field(default_factory=list)
+    localized_files: list[str] = Field(default_factory=list)
+    localized_test_files: list[str] = Field(default_factory=list)
+    rationale: str = ""
+
+
+class TopologyEscalationRecord(BaseModel):
+    """Audit record when runtime friction upgrades remaining nodes to a stricter tier."""
+
+    timestamp: str = Field(default_factory=_utc_now)
+    from_tier: TopologyTier
+    to_tier: TopologyTier
+    trigger: str
+    node_id: str | None = None
+    reason: str = ""
+
+
+class DebateDisputeItem(BaseModel):
+    """Side-by-side record of a Critic Blocker, Architect disposition, and Arbiter ruling."""
+
+    finding_id: str
+    node_id: str | None = None
+    category: str = ""
+    location: str = ""
+    critic_claim: str
+    critic_counterexample: str = ""
+    critic_evidence: str = ""
+    architect_disposition: DispositionAction
+    rebuttal_reason: RebuttalReason = "none"
+    architect_rationale: str = ""
+    architect_evidence: str = ""
+    arbiter_ruling: Literal["sustain_architect", "sustain_critic", "not_invoked"] = "not_invoked"
+    arbiter_rationale: str = ""
+
+
 class DebateRoundRecord(BaseModel):
     """Record of one Architect vs Critic red-team review round."""
 
@@ -216,8 +273,15 @@ class DebateRoundRecord(BaseModel):
     blocker_count: int = 0
     major_count: int = 0
     minor_count: int = 0
+    downgraded_blocker_count: int = 0
+    accepted_patch_count: int = 0
+    accepted_note_count: int = 0
+    rebutted_count: int = 0
+    arbiter_invoked: bool = False
+    arbiter_sustained_critic_count: int = 0
     summary: str = ""
     blocker_details: list[str] = Field(default_factory=list)
+    disputes: list[DebateDisputeItem] = Field(default_factory=list)
 
 
 class ProjectState(BaseModel):
@@ -236,6 +300,12 @@ class ProjectState(BaseModel):
     last_good_commit_sha: str | None = None
     checkpoints: list[CheckpointRecord] = Field(default_factory=list)
 
+    # Topology & triage metadata
+    topology_mode: TopologyMode = "auto"
+    active_tier: TopologyTier | None = None
+    difficulty_assessment: DifficultyAssessment | None = None
+    topology_escalations: list[TopologyEscalationRecord] = Field(default_factory=list)
+
     # Plan & DAG execution state
     plan_summary: str = ""
     plan_approved: bool = False
@@ -245,6 +315,7 @@ class ProjectState(BaseModel):
 
     # Debate, replan, amendment, librarian, escalation & cost metadata
     debate_history: list[DebateRoundRecord] = Field(default_factory=list)
+    pending_disputes: list[DebateDisputeItem] = Field(default_factory=list)
     replan_count: int = 0
     max_replans: int = 2
     replan_history: list[ReplanRecord] = Field(default_factory=list)

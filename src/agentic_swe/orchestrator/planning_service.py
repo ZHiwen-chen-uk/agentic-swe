@@ -69,9 +69,11 @@ class PlanningService:
         step_emitter_factory: StepEmitterFactory | None = None,
         verification_tools: list[str] | None = None,
         evidence_check: Callable[[ArchitectPlan, EventBus], list[str]] | None = None,
+        architect_model_override: str | None = None,
     ) -> None:
         self.verification_tools = verification_tools
         self.evidence_check = evidence_check
+        self.architect_model_override = architect_model_override
         self.workspace_root = workspace_root
         self.router = router
         self.context_packer = context_packer
@@ -121,6 +123,7 @@ class PlanningService:
                 executor=admin_exec,
                 max_steps=self.architect_max_steps,
                 global_rules_prompt=self.global_rules_prompt,
+                model_override=self.architect_model_override,
             )
             step_cb = (
                 self._step_emitter_factory(
