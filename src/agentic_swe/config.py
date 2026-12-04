@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -11,6 +12,9 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field, model_validator
 
 ProviderType = Literal["openai", "anthropic", "gemini", "openai_compatible"]
+MCPTransport = Literal["stdio", "http"]
+MCPAllowedRole = Literal["architect", "critic", "coder", "tester", "librarian"]
+_MCP_ALIAS_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
 
 
 _DEFAULT_BILLING_URLS: dict[str, str] = {
@@ -278,6 +282,82 @@ class OrchestratorSettings(BaseModel):
     tester_context_budget_chars: int = Field(default=16_000, gt=500)
 
 
+def _default_mcp_roles() -> list[MCPAllowedRole]:
+    return ["architect", "critic", "coder"]
+
+
+class MCPServerConfig(BaseModel):
+    """Configuration for a single external MCP Server (Direction A client target)."""
+
+    alias: str = ""
+    transport: MCPTransport = "stdio"
+    enabled: bool = True
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    cwd: str | None = None
+    env: dict[str, str] = Field(default_factory=dict)
+    env_allowlist: list[str] = Field(default_factory=list)
+    url: str | None = None
+    headers_env: dict[str, str] = Field(default_factory=dict)
+    allowed_roles: list[MCPAllowedRole] = Field(default_factory=_default_mcp_roles)
+    tool_allowlist: list[str] = Field(default_factory=list)
+    tool_denylist: list[str] = Field(default_factory=list)
+    timeout_sec: float = Field(default=30.0, gt=0.0, le=300.0)
+
+    @model_validator(mode="after")
+    def _validate_transport_fields(self) -> MCPServerConfig:
+        if self.transport == "stdio" and self.enabled and not self.command.strip():
+            raise ValueError(
+                f"MCP server '{self.alias or '<unnamed>'}' uses transport='stdio' "
+                "and must specify a non-empty 'command'."
+            )
+        if self.transport == "http" and self.enabled and not (self.url and self.url.strip()):
+            raise ValueError(
+                f"MCP server '{self.alias or '<unnamed>'}' uses transport='http' "
+                "and must specify a non-empty 'url'."
+            )
+        return self
+
+
+class MCPRegistry(BaseModel):
+    """Validated view of optional `mcp_servers.yaml`."""
+
+    servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_aliases(self) -> MCPRegistry:
+        for alias, cfg in self.servers.items():
+            if not _MCP_ALIAS_RE.fullmatch(alias):
+                raise ValueError(
+                    f"Invalid MCP server alias '{alias}': must match ^[a-zA-Z0-9_-]{{1,32}}$."
+                )
+            if "__" in alias:
+                raise ValueError(
+                    f"Invalid MCP server alias '{alias}': double underscore '__' is reserved."
+                )
+            cfg.alias = alias
+        return self
+
+    def servers_for_role(self, role: str) -> list[MCPServerConfig]:
+        """Return deterministically sorted enabled MCP servers permitted for `role`."""
+        return [
+            cfg
+            for _alias, cfg in sorted(self.servers.items(), key=lambda item: item[0])
+            if cfg.enabled and role in cfg.allowed_roles
+        ]
+
+    @classmethod
+    def load_yaml(cls, path: str | Path) -> MCPRegistry:
+        target = Path(path).resolve()
+        if not target.is_file():
+            raise FileNotFoundError(f"mcp_servers.yaml not found at: {target}")
+        with target.open("r", encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh) or {}
+        if not isinstance(raw, dict):
+            raise TypeError(f"Invalid MCP configuration root in {target} (expected mapping).")
+        return cls.model_validate(raw)
+
+
 class AppConfig(BaseModel):
     """Top-level application configuration."""
 
@@ -285,7 +365,9 @@ class AppConfig(BaseModel):
     safety: SafetySettings
     registry: ModelsRegistry
     orchestrator: OrchestratorSettings = Field(default_factory=OrchestratorSettings)
+    mcp_registry: MCPRegistry = Field(default_factory=MCPRegistry)
     models_yaml_path: Path | None = None
+    mcp_yaml_path: Path | None = None
 
     @classmethod
     def load(
@@ -293,6 +375,7 @@ class AppConfig(BaseModel):
         project_root: str | Path | None = None,
         models_yaml: str | Path | None = None,
         env_file: str | Path | None = None,
+        mcp_yaml: str | Path | None = None,
     ) -> AppConfig:
         root = (
             Path(project_root).resolve()
@@ -343,9 +426,27 @@ class AppConfig(BaseModel):
             raw_yaml = yaml.safe_load(fh) or {}
 
         registry = ModelsRegistry.model_validate(raw_yaml)
+
+        env_mcp = os.environ.get("AGENT_MCP_YAML", "").strip()
+        resolved_mcp_path: Path | None = None
+        mcp_reg = MCPRegistry()
+        if mcp_yaml is not None:
+            resolved_mcp_path = Path(mcp_yaml).resolve()
+            mcp_reg = MCPRegistry.load_yaml(resolved_mcp_path)
+        elif env_mcp:
+            resolved_mcp_path = Path(env_mcp).resolve()
+            mcp_reg = MCPRegistry.load_yaml(resolved_mcp_path)
+        else:
+            default_mcp = (root / "mcp_servers.yaml").resolve()
+            if default_mcp.is_file():
+                resolved_mcp_path = default_mcp
+                mcp_reg = MCPRegistry.load_yaml(default_mcp)
+
         return cls(
             paths=paths,
             safety=safety,
             registry=registry,
+            mcp_registry=mcp_reg,
             models_yaml_path=yaml_path,
+            mcp_yaml_path=resolved_mcp_path,
         )

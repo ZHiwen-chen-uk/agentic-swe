@@ -104,6 +104,8 @@ class PlanningService:
         list_res = admin_exec.list_dir(".", max_depth=3)
         repo_overview = list_res.output if list_res.ok else ""
         wiki_index = self.context_packer.wiki_repo.list_index()
+        mcp_resource_index = self.context_packer.list_mcp_resources_index(role="architect")
+        known_mcp = self.context_packer.known_mcp_server_aliases()
         completed_nodes = [
             state.nodes[nid] for nid in state.completed_node_ids() if nid in state.nodes
         ]
@@ -136,6 +138,7 @@ class PlanningService:
                 goal=state.goal,
                 repo_overview=repo_overview,
                 wiki_index=wiki_index,
+                mcp_resource_index=mcp_resource_index or None,
                 project_memory=self.project_memory_prompt,
                 completed_nodes=completed_nodes or None,
                 replan_feedback=replan_feedback,
@@ -208,6 +211,7 @@ class PlanningService:
                 plan,
                 workspace_root=self.workspace_root,
                 existing_completed_nodes=completed_map,
+                known_mcp_servers=known_mcp,
             )
             if dag_res.valid and self.evidence_check is not None:
                 # Criteria the gate can never prove are a planning defect: fix them now.

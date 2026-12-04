@@ -1,0 +1,37 @@
+# Agentic SWE External MCP Servers Configuration (Direction A — Optional)
+# Copy to `mcp_servers.yaml` in the project root (or point `AGENT_MCP_YAML` to your file).
+#
+# Security guarantees:
+# - `stdio` servers start in a scrubbed, minimal environment (host OPENAI/ANTHROPIC/GEMINI API keys
+#   are NEVER inherited unless explicitly named in `env_allowlist`).
+# - External tools are exposed as `mcp__<server_alias>__<tool_name>` only to `allowed_roles`.
+# - Local repository edits and tests remain protected by post-turn deterministic `git diff` audits.
+# - Architect may reference external verbatim slices in `context_refs.mcp_resources` using
+#   `<server_alias>::<resource_uri>` (e.g. `team_knowledge::wiki://architecture/auth`).
+
+servers:
+  team_knowledge:
+    enabled: false
+    transport: stdio
+    command: python
+    args: ["-m", "your_rag_or_wiki_mcp_server"]
+    env_allowlist:
+      - RAG_INDEX_PATH
+    allowed_roles:
+      - architect
+      - critic
+      - coder
+    tool_denylist: []
+    timeout_sec: 30.0
+
+  docs_http:
+    enabled: false
+    transport: http
+    url: "http://127.0.0.1:9100/mcp"
+    headers_env:
+      Authorization: DOCS_MCP_TOKEN
+    allowed_roles:
+      - architect
+      - critic
+      - coder
+    timeout_sec: 30.0

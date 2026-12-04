@@ -53,7 +53,8 @@ src/agentic_swe/
 ├── orchestrator/  # 串行/并行流水线、门禁、验证、计划/恢复/依赖/审计服务、worktree
 ├── knowledge/     # Repo Map、向量 RAG、Wiki、上下文打包、工作区记忆
 ├── tools/         # 安全执行器、Docker 执行器、环境引导、依赖、密钥脱敏、仓库布局
-├── dashboard/     # Cockpit 本地看板（HTTP + SSE）与运行管理
+├── mcp/           # 双向 MCP 协议支持：MCP Server（外部 AI IDE 接力）+ MCP Client（外部知识/工具桥接）
+├── dashboard/     # Cockpit 本地看板（HTTP + SSE + POST /mcp）与运行管理
 ├── eval/          # 黄金任务评测、回放、SWE-bench 适配
 ├── cloud/         # GCS 轻量同步
 └── desktop.py     # 原生桌面窗口启动器
@@ -104,6 +105,32 @@ Windows 下也可以直接双击 `launch_app.bat`。
 
 > [!WARNING]
 > 看板只应监听本机。部署到云端时，请通过 SSH / IAP 隧道访问，不要把 8765 端口暴露到公网，详见 [deploy/CLOUD_DEPLOY.md](deploy/CLOUD_DEPLOY.md)。
+
+## MCP 双向互通（Server + Client）
+
+### 1. 作为 MCP Server（供 Antigravity / Codex / Claude Code 接力开发）
+
+支持通过 `stdio`（无需提前打开网页看板，直读 `.agent_workspace` 磁盘状态并自动探测联动本地看板）或看板 `POST /mcp` 端点接入外部 AI IDE：
+
+```powershell
+# 启动 stdio MCP Server（可配置到外部 AI IDE 的 mcpServers 中）
+python -m agentic_swe.mcp --default-workspace D:\your_project
+# 或在重新 pip install -e . 后直接调用脚本入口：
+agentic-swe-mcp --default-workspace D:\your_project
+```
+
+暴露的核心工具与资源：
+- `swe_get_handoff_context`：一键拉取最近一次运行的 DAG 进度、当前失败/保留节点的契约、报错摘要、`retained_worktree` 现场路径及 Wiki/RAG 切片。
+- `swe_query_knowledge`：查询项目/全局 Wiki、检索历史踩坑 RAG 及生成 AST Repo Map。
+- `swe_run_verification_gate`：在外部 AI IDE 改完代码后直接运行确定性门禁（AST + pytest JUnit + Ruff + mypy + 测试完整性校验），支持 `mark_verified=True` 回写节点完成状态。
+- `swe_control_pipeline`：查询实时状态、启动新任务、节点软重启修复/验证及实时热干预。
+- 资源 URI：`swe://projects`、`swe://state`、`swe://wiki/index`、`swe://wiki/section`、`swe://repomap`、`swe://pitfalls`。
+
+### 2. 作为 MCP Client（接入外部文档、RAG 与团队 Wiki）
+
+复制 `mcp_servers.example.yaml` 为 `mcp_servers.yaml`（或设置 `AGENT_MCP_YAML`），即可为指定角色按白名单挂载外部 `stdio` / `http` MCP 服务：
+- **受控工具调用**：外部工具自动映射为 `mcp__<server>__<tool>`（固定排序以保护 3 层 Prompt 缓存，子进程默认隔离宿主 LLM API Key，输出统一脱敏截断）。
+- **`ContextRefs` 原文切片**：Architect 可在 `context_refs.mcp_resources` 中声明 `"<server_alias>::<resource_uri>"`，由 `ContextPacker` 拉取外部原文切片注入下游上下文。
 
 ## SWE-bench 基准模式
 

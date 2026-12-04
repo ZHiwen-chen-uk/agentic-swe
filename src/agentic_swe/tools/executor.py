@@ -66,11 +66,22 @@ _SKIP_DIRS = DEFAULT_SKIP_DIRS
 class BaseExecutor(ABC):
     """Abstract tool execution backend (LocalExecutor in Phase 1 -> DockerExecutor in Phase 4)."""
 
-    def __init__(self, policy: ExecutorPolicy | None = None) -> None:
+    def __init__(
+        self,
+        policy: ExecutorPolicy | None = None,
+        *,
+        mcp_bridge: Any = None,
+    ) -> None:
         self.policy = policy or ExecutorPolicy()
+        self.mcp_bridge = mcp_bridge
 
     def get_tool_definitions(self) -> list[ToolDefinition]:
-        return get_tool_definitions_for_policy(self.policy)
+        base_defs = get_tool_definitions_for_policy(self.policy)
+        if self.mcp_bridge is not None:
+            mcp_defs: list[ToolDefinition] = self.mcp_bridge.get_tool_definitions(self.policy)
+            if mcp_defs:
+                return [*base_defs, *mcp_defs]
+        return base_defs
 
     @abstractmethod
     def read_file(self, path: str, start_line: int = 1, end_line: int = 200) -> ToolResult:
@@ -143,6 +154,18 @@ class BaseExecutor(ABC):
 
     def dispatch(self, tool_name: str, arguments: dict[str, Any]) -> ToolResult:
         """Validate arguments against Pydantic schema and invoke the target tool."""
+        if tool_name.startswith("mcp__"):
+            if self.mcp_bridge is None:
+                return ToolResult(
+                    ok=False,
+                    tool=tool_name,
+                    error=f"External MCP tool '{tool_name}' unavailable (no MCP bridge configured).",
+                )
+            res: ToolResult = self.mcp_bridge.dispatch_tool(
+                tool_name, arguments, policy=self.policy
+            )
+            return res
+
         arg_model = ALL_TOOL_ARG_MODELS.get(tool_name)
         if arg_model is None:
             return ToolResult(
@@ -357,8 +380,9 @@ class LocalExecutor(BaseExecutor):
         venv_path: str | Path | None = None,
         extra_secrets: list[str] | None = None,
         extra_env: dict[str, str] | None = None,
+        mcp_bridge: Any = None,
     ) -> None:
-        super().__init__(policy=policy)
+        super().__init__(policy=policy, mcp_bridge=mcp_bridge)
         self.workspace_root = Path(workspace_root).resolve()
         if not self.workspace_root.exists():
             raise FileNotFoundError(f"Workspace root does not exist: {self.workspace_root}")

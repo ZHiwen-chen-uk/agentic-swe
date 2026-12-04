@@ -80,6 +80,7 @@ class DockerExecutor(LocalExecutor):
         venv_path: str | Path | None = None,
         extra_secrets: list[str] | None = None,
         extra_env: dict[str, str] | None = None,
+        mcp_bridge: Any = None,
     ) -> None:
         super().__init__(
             workspace_root,
@@ -88,6 +89,7 @@ class DockerExecutor(LocalExecutor):
             venv_path=venv_path,
             extra_secrets=extra_secrets,
             extra_env=extra_env,
+            mcp_bridge=mcp_bridge,
         )
         self.sandbox_config = sandbox_config or DockerSandboxConfig()
 

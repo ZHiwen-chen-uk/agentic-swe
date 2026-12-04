@@ -21,6 +21,7 @@ dev = [
     "pytest-asyncio>=0.23.0",
     "ruff>=0.5.0",
     "mypy>=1.10",
+    "hypothesis>=6.100",
     "types-PyYAML>=6.0",
 ]
 providers = [
@@ -39,6 +40,7 @@ desktop = [
 [project.scripts]
 agentic-swe-dashboard = "agentic_swe.dashboard.server:main"
 agentic-swe-app = "agentic_swe.desktop:main"
+agentic-swe-mcp = "agentic_swe.mcp.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -241,6 +241,20 @@ class DashboardApp:
             if b"</head>" in raw_html:
                 raw_html = raw_html.replace(b"</head>", meta_tag, 1)
         self._html_bytes = raw_html
+        self._mcp_server: Any = None
+
+    def _get_mcp_server(self) -> Any:
+        if self._mcp_server is None and self.runtime is not None:
+            from agentic_swe.mcp.server import AgenticSWEMCPServer
+            from agentic_swe.mcp.workbench import MCPWorkbenchService
+
+            wb = MCPWorkbenchService(
+                self.runtime.app_config,
+                live_runtime=self.runtime,
+                probe_cockpit=False,
+            )
+            self._mcp_server = AgenticSWEMCPServer(wb)
+        return self._mcp_server
 
     def _is_authorized(self, headers: dict[str, str] | None) -> bool:
         if not self.auth_token:
@@ -450,10 +464,22 @@ class DashboardApp:
                 "/api/settings/global",
                 "/api/workspace/pick",
                 "/api/workspace/select",
+                "/mcp",
             ):
                 return self._json_resp(
                     HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Cockpit runtime not configured."}
                 )
+
+            if path == "/mcp" and self.runtime is not None:
+                mcp_srv = self._get_mcp_server()
+                mcp_reply = mcp_srv.handle_message(raw_data)
+                if mcp_reply is None:
+                    return DashboardResponse(
+                        status=int(HTTPStatus.ACCEPTED),
+                        content_type="application/json; charset=utf-8",
+                        body=b"",
+                    )
+                return self._json_resp(HTTPStatus.OK, mcp_reply)
 
             if path == "/api/cli_workers/mode" and self.runtime is not None:
                 try:

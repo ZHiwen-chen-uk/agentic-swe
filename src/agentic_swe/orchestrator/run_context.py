@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.core.state import ProjectState
@@ -47,6 +47,7 @@ def build_role_executor(
     log_dir: Path | None = None,
     venv_path: Path | None = None,
     extra_env: dict[str, str] | None = None,
+    mcp_bridge: Any = None,
 ) -> LocalExecutor:
     """Instantiate a LocalExecutor or container-hardened DockerExecutor for a role turn.
 
@@ -71,6 +72,7 @@ def build_role_executor(
             log_dir=log_dir,
             venv_path=venv_path,
             extra_env=extra_env,
+            mcp_bridge=mcp_bridge,
         )
 
     return LocalExecutor(
@@ -79,4 +81,5 @@ def build_role_executor(
         log_dir=log_dir,
         venv_path=venv_path,
         extra_env=extra_env,
+        mcp_bridge=mcp_bridge,
     )

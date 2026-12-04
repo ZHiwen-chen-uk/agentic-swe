@@ -248,6 +248,7 @@ class ExecutorPolicy(BaseModel):
     tail_chars: int = Field(default=6_000, gt=50)
     small_file_overwrite_max_lines: int = Field(default=150, gt=0)
     failed_replace_unlock_threshold: int = Field(default=2, gt=0)
+    allowed_mcp_servers: list[str] | None = None
 
     @classmethod
     def for_role(
@@ -260,6 +261,7 @@ class ExecutorPolicy(BaseModel):
         shell_timeout_sec: float = 60.0,
         shell_allowlist_mode: bool = False,
         allowed_shell_prefixes: list[str] | None = None,
+        allowed_mcp_servers: list[str] | None = None,
     ) -> ExecutorPolicy:
         deny = list(DEFAULT_READ_DENYLIST)
         if extra_read_denylist:
@@ -270,6 +272,7 @@ class ExecutorPolicy(BaseModel):
             if allowed_shell_prefixes is not None
             else list(DEFAULT_ALLOWED_SHELL_PREFIXES)
         )
+        mcp_allow = list(allowed_mcp_servers) if allowed_mcp_servers is not None else None
 
         if role in ("architect", "critic"):
             return cls(
@@ -282,6 +285,7 @@ class ExecutorPolicy(BaseModel):
                 shell_allowlist_mode=shell_allowlist_mode,
                 allowed_shell_prefixes=allow_prefixes,
                 shell_timeout_sec=shell_timeout_sec,
+                allowed_mcp_servers=mcp_allow,
             )
         if role == "coder":
             return cls(
@@ -294,6 +298,7 @@ class ExecutorPolicy(BaseModel):
                 shell_allowlist_mode=shell_allowlist_mode,
                 allowed_shell_prefixes=allow_prefixes,
                 shell_timeout_sec=shell_timeout_sec,
+                allowed_mcp_servers=mcp_allow,
             )
         if role == "tester":
             return cls(
@@ -307,6 +312,7 @@ class ExecutorPolicy(BaseModel):
                 shell_allowlist_mode=shell_allowlist_mode,
                 allowed_shell_prefixes=allow_prefixes,
                 shell_timeout_sec=shell_timeout_sec,
+                allowed_mcp_servers=mcp_allow,
             )
         if role == "librarian":
             return cls(
@@ -319,6 +325,7 @@ class ExecutorPolicy(BaseModel):
                 shell_allowlist_mode=shell_allowlist_mode,
                 allowed_shell_prefixes=allow_prefixes,
                 shell_timeout_sec=shell_timeout_sec,
+                allowed_mcp_servers=mcp_allow,
             )
         raise ValueError(f"Unsupported role: {role}")
 

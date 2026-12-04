@@ -17,6 +17,7 @@ import threading
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from pydantic import Field
 
@@ -60,6 +61,14 @@ from agentic_swe.orchestrator.debate_arbiter import (
 )
 from agentic_swe.orchestrator.dependency_service import DependencyApprovalCallback
 from agentic_swe.orchestrator.gates import IntegrationGate
+from agentic_swe.orchestrator.lifecycle import (
+    Checkpointed,
+    MergePending,
+    Started,
+    WaveFailed,
+    WorktreeRetained,
+    advance,
+)
 from agentic_swe.orchestrator.pipeline import (
     AmendmentApprovalCallback,
     PipelineConfig,
@@ -145,6 +154,7 @@ class ParallelDAGPipeline(SerialPipeline):
         steering_callback: SteeringCallback | None = None,
         cli_worker_manager: CLISubscriptionManager | None = None,
         dependency_callback: DependencyApprovalCallback | None = None,
+        mcp_bridge: Any = None,
     ) -> None:
         self.p3_config = config or ParallelPipelineConfig()
         super().__init__(
@@ -160,6 +170,7 @@ class ParallelDAGPipeline(SerialPipeline):
             steering_callback=steering_callback,
             cli_worker_manager=cli_worker_manager,
             dependency_callback=dependency_callback,
+            mcp_bridge=mcp_bridge,
         )
         self.wiki_manager = wiki_manager
         self.rag_jsonl_path = Path(rag_jsonl_path).resolve() if rag_jsonl_path is not None else None
@@ -442,6 +453,7 @@ class ParallelDAGPipeline(SerialPipeline):
             self.workspace_root,
             policy=ExecutorPolicy.for_role("critic"),
             log_dir=admin_exec.log_dir,
+            mcp_bridge=self.mcp_bridge,
         )
         cached_critic_exec = CachingReadExecutor(raw_critic_exec, exp_cache)
         critic_steps = (
@@ -965,6 +977,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 merged_plan,
                 workspace_root=self.workspace_root,
                 existing_completed_nodes=completed_map,
+                known_mcp_servers=self.context_packer.known_mcp_server_aliases(),
             )
             if dag_res.valid:
                 gaps = self._plan_evidence_gaps(merged_plan, event_bus)
@@ -1028,6 +1041,8 @@ class ParallelDAGPipeline(SerialPipeline):
         max_attempts = self.config.max_plan_validation_retries + 1
         verification_tools = self._gate_verification_tools()
         eff_steps = architect_max_steps or self.config.architect_max_steps
+        mcp_resource_index = self.context_packer.list_mcp_resources_index(role="architect")
+        known_mcp = self.context_packer.known_mcp_server_aliases()
 
         for attempt in range(1, max_attempts + 1):
             event_bus.emit(
@@ -1047,6 +1062,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 repo_overview=repo_overview,
                 repo_map=repo_map,
                 wiki_index=wiki_index,
+                mcp_resource_index=mcp_resource_index or None,
                 project_memory=self.config.project_memory_prompt,
                 completed_nodes=completed_nodes or None,
                 replan_feedback=replan_feedback,
@@ -1124,6 +1140,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 plan,
                 workspace_root=self.workspace_root,
                 existing_completed_nodes=completed_map,
+                known_mcp_servers=known_mcp,
             )
             if dag_res.valid:
                 gaps = self._plan_evidence_gaps(plan, event_bus)
@@ -1183,6 +1200,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 workspace,
                 policy=ExecutorPolicy.for_role("critic"),
                 log_dir=tool_log_dir,
+                mcp_bridge=self.mcp_bridge,
             )
             diff_res = critic_exec.git_diff(base_ref=state.last_good_commit_sha, paths=self.layout.scan_roots())
             critic = CriticAgent(
@@ -1505,7 +1523,7 @@ class ParallelDAGPipeline(SerialPipeline):
                     run_id=f"{state.run_id}_{uuid.uuid4().hex[:8]}", node_id=nid, base_sha=wave_base_sha
                 )
             handles[nid] = handle
-            state.nodes[nid].status = "in_progress"
+            advance(state.nodes[nid], Started())
             event_bus.emit(
                 "WORKTREE_CREATED",
                 node_id=nid,
@@ -1552,6 +1570,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 wiki_dirs=self.context_packer.wiki_repo.wiki_dirs,
                 rag_store=self.context_packer.rag_store,
                 role_default_wiki_sections=self.context_packer.role_default_wiki_sections,
+                mcp_bridge=self.mcp_bridge,
             )
             worker_cfg = self.config.model_copy(update={"scoped_node_tests": True})
             worker_pipeline = SerialPipeline(
@@ -1568,6 +1587,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 steering_callback=self.steering_callback,
                 cli_worker_manager=self.cli_worker_manager,
                 dependency_callback=self.dependency_callback,
+                mcp_bridge=self.mcp_bridge,
             )
             wt_admin = worker_pipeline._make_admin_executor(tool_log_dir)
             if worker_node.verification_evidence.get("retained_worktree"):
@@ -1605,8 +1625,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 state.nodes[nid] = worker_state.nodes[nid]
                 if state.nodes[nid].status == "completed":
                     # A worker checkpoint is not yet a completed main-repository node.
-                    state.nodes[nid].status = "in_progress"
-                    state.nodes[nid].next_role = "tester"
+                    advance(state.nodes[nid], MergePending())
                 state.amendment_requests = [r for r in state.amendment_requests if r.node_id != nid]
                 state.amendment_requests.extend(worker_state.amendment_requests)
                 state.dependency_requests = [r for r in state.dependency_requests if r.node_id != nid]
@@ -1744,7 +1763,7 @@ class ParallelDAGPipeline(SerialPipeline):
                         label=f"merge:{nid}",
                         node_id=nid,
                     )
-                    state.nodes[nid].status = "completed"
+                    advance(state.nodes[nid], Checkpointed())
                     state.nodes[nid].commit_sha = merged_sha
                     state.nodes[nid].verification_evidence["verified_commit_sha"] = merged_sha
                     state.nodes[nid].verification_evidence.pop("retained_worktree", None)
@@ -1762,9 +1781,7 @@ class ParallelDAGPipeline(SerialPipeline):
             for nid, handle in handles.items():
                 if preserve_worktrees and nid not in merged_nodes:
                     node = state.nodes[nid]
-                    if node.status == "completed":
-                        node.next_role = "tester"
-                    node.status = "blocked" if state.status == "escalated" else "pending"
+                    advance(node, WorktreeRetained(escalated=state.status == "escalated"))
                     node.commit_sha = None
                     node.verification_evidence["retained_worktree"] = handle.model_dump()
                 else:
@@ -1789,8 +1806,9 @@ class ParallelDAGPipeline(SerialPipeline):
         events_path: Path,
         failure_origin: str = "unknown",
     ) -> tuple[PipelineResult | None, str | None]:
-        if preserves_work(failure_origin, reason):
-            state.nodes[failed_node_id].status = "blocked"
+        stop = advance(state.nodes[failed_node_id],
+                       WaveFailed(preserve=preserves_work(failure_origin, reason)))
+        if not stop.rolls_back:
             state.status = "escalated"
             state.escalation_summary = f"并行节点「{failed_node_id}」停止，已保留工作现场；未触发重规划。\n{reason[:1200]}"
             self._sync_cost_summary(state)
@@ -1802,7 +1820,6 @@ class ParallelDAGPipeline(SerialPipeline):
                                   message=state.escalation_summary), None
         rollback_sha = state.last_good_commit_sha or state.baseline_commit_sha or "HEAD"
         admin_exec.git_rollback(rollback_sha)
-        state.nodes[failed_node_id].status = "failed"
 
         if state.replan_count < state.max_replans:
             state.replan_count += 1

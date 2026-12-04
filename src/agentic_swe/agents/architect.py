@@ -157,6 +157,7 @@ def build_architect_task_prompt(
     repo_overview: str = "",
     repo_map: str = "",
     wiki_index: list[str] | None = None,
+    mcp_resource_index: list[str] | None = None,
     project_memory: str = "",
     completed_nodes: list[TaskNode] | None = None,
     replan_feedback: str = "",
@@ -187,6 +188,12 @@ def build_architect_task_prompt(
         sections.append(
             "## Available Wiki Section IDs (pass in `context_refs.wiki_sections`)\n"
             + "\n".join(f"- {item}" for item in wiki_index)
+        )
+
+    if mcp_resource_index:
+        sections.append(
+            "## Available External MCP Resource IDs (pass `server::uri` in `context_refs.mcp_resources`)\n"
+            + "\n".join(f"- {item}" for item in mcp_resource_index)
         )
 
     if project_memory.strip():
@@ -278,6 +285,7 @@ class ArchitectAgent:
         repo_overview: str = "",
         repo_map: str = "",
         wiki_index: list[str] | None = None,
+        mcp_resource_index: list[str] | None = None,
         project_memory: str = "",
         completed_nodes: list[TaskNode] | None = None,
         replan_feedback: str = "",
@@ -293,6 +301,7 @@ class ArchitectAgent:
             repo_overview=repo_overview,
             repo_map=repo_map,
             wiki_index=wiki_index,
+            mcp_resource_index=mcp_resource_index,
             project_memory=project_memory,
             completed_nodes=completed_nodes,
             replan_feedback=replan_feedback,

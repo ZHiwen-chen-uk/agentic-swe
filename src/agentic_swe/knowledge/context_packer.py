@@ -15,12 +15,13 @@ import os
 import re
 from abc import ABC, abstractmethod
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
 from agentic_swe.core.state import ContextRefs, FileSliceRef, TaskNode
 from agentic_swe.knowledge.repo_map import RepoMapBuilder
+from agentic_swe.mcp.protocol import parse_mcp_resource_ref
 from agentic_swe.tools.schemas import (
     DEFAULT_READ_DENYLIST,
     DEFAULT_SKIP_DIRS,
@@ -32,7 +33,13 @@ from agentic_swe.tools.scrubber import scrub_secrets
 logger = logging.getLogger(__name__)
 
 SliceKind = Literal[
-    "wiki_section", "rag_entry", "reuse_symbol", "file_slice", "error_rag", "repo_map"
+    "wiki_section",
+    "rag_entry",
+    "mcp_resource",
+    "reuse_symbol",
+    "file_slice",
+    "error_rag",
+    "repo_map",
 ]
 
 _SKIP_DIRS = DEFAULT_SKIP_DIRS
@@ -576,6 +583,7 @@ class ContextPacker:
         read_denylist: list[str] | None = None,
         role_default_wiki_sections: dict[str, list[str]] | None = None,
         extra_secrets: list[str] | None = None,
+        mcp_bridge: Any = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         default_wiki_dirs = [self.workspace_root / "wiki", self.workspace_root / "docs"]
@@ -589,6 +597,26 @@ class ContextPacker:
         )
         self.role_default_wiki_sections = role_default_wiki_sections or {}
         self.extra_secrets = list(extra_secrets or [])
+        self.mcp_bridge = mcp_bridge
+
+    def list_mcp_resources_index(
+        self, *, role: str = "architect", max_entries: int = 40
+    ) -> list[str]:
+        """Return addressable `server::uri` entries when an MCPToolBridge is attached."""
+        if self.mcp_bridge is None:
+            return []
+        res: list[str] = self.mcp_bridge.list_resource_index(role=role, max_entries=max_entries)
+        return res
+
+    def known_mcp_server_aliases(self) -> set[str] | None:
+        """Return configured enabled MCP server aliases, or `None` when no bridge is attached."""
+        if self.mcp_bridge is None:
+            return None
+        return {
+            alias
+            for alias, cfg in self.mcp_bridge.registry.servers.items()
+            if cfg.enabled
+        }
 
     def pack(
         self,
@@ -699,6 +727,29 @@ class ContextPacker:
             else:
                 body = f"# {entry.title}\n{entry.content}" if entry.title else entry.content
                 _append_slice("rag_entry", rag_id, entry.source or rag_id, body)
+
+        # 4b. Referenced external MCP resources (`<server_alias>::<resource_uri>`)
+        seen_mcp_refs: set[str] = set()
+        for raw_mcp_ref in context_refs.mcp_resources:
+            cleaned_mcp = raw_mcp_ref.strip()
+            if not cleaned_mcp or cleaned_mcp in seen_mcp_refs:
+                continue
+            seen_mcp_refs.add(cleaned_mcp)
+            parsed_mcp = parse_mcp_resource_ref(cleaned_mcp)
+            if parsed_mcp is None or self.mcp_bridge is None:
+                unresolved.append(f"mcp:{cleaned_mcp}")
+                continue
+            srv_alias, res_uri = parsed_mcp
+            hit_mcp = self.mcp_bridge.read_resource(srv_alias, res_uri, role=role)
+            if hit_mcp is None and " (" in res_uri and res_uri.endswith(")"):
+                # Tolerate Architect copying `server::uri (Human Label)` from resource index
+                stripped_uri = res_uri.rsplit(" (", 1)[0].strip()
+                hit_mcp = self.mcp_bridge.read_resource(srv_alias, stripped_uri, role=role)
+            if hit_mcp is None:
+                unresolved.append(f"mcp:{cleaned_mcp}")
+            else:
+                src_label, mcp_text = hit_mcp
+                _append_slice("mcp_resource", cleaned_mcp, src_label, mcp_text)
 
         # 5. Optional role-scoped 1~2 hop AST Repo Map slice
         if include_repo_map:

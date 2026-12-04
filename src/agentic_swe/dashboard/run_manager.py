@@ -40,7 +40,9 @@ from agentic_swe.knowledge.workspace_memory import (
     WorkspaceMemoryStore,
     inspect_workspace_directory,
 )
+from agentic_swe.mcp.bridge import MCPToolBridge
 from agentic_swe.orchestrator.gates import IntegrationGateConfig
+from agentic_swe.orchestrator.lifecycle import Crashed, advance
 from agentic_swe.orchestrator.parallel_pipeline import ParallelDAGPipeline, ParallelPipelineConfig
 from agentic_swe.orchestrator.pipeline import PipelineResult
 from agentic_swe.tools.scrubber import resolve_console_python, win_subprocess_kwargs
@@ -1587,11 +1589,20 @@ class CockpitRuntime:
             if (active_wm.project_wiki_dir / "workspace_history.md").is_file()
             else {}
         )
+        mcp_bridge = (
+            MCPToolBridge(
+                self.app_config.mcp_registry,
+                log_dir=run_dir / "tool_logs",
+            )
+            if any(s.enabled for s in self.app_config.mcp_registry.servers.values())
+            else None
+        )
         packer = ContextPacker(
             ws_path,
             wiki_dirs=wiki_dirs,
             rag_store=JsonlRAGStore(rag_path),
             role_default_wiki_sections=default_wiki_sections,
+            mcp_bridge=mcp_bridge,
         )
         roster_snap = self.get_roster()
         worker_pools = roster_snap.get("worker_pools") or {}
@@ -1647,12 +1658,15 @@ class CockpitRuntime:
             ),
             steering_callback=self.steering.as_callback(event_bus=event_bus),
             cli_worker_manager=self.cli_workers,
+            mcp_bridge=mcp_bridge,
         )
 
         if _resume_state_path is not None:
             try:
                 pipeline._prepare_node_retry(resume_state.model_copy(deep=True), _retry_node_id or "", _retry_mode)
             except (ValueError, OSError):
+                if mcp_bridge is not None:
+                    mcp_bridge.close()
                 with self._lock:
                     self._running = False
                 raise
@@ -1681,7 +1695,7 @@ class CockpitRuntime:
                             st.escalation_summary = f"流水线运行发生未捕获异常：{err_msg}"
                             for node in st.nodes.values():
                                 if node.status == "in_progress":
-                                    node.status = "failed"
+                                    advance(node, Crashed())
                             st.save(st_path)
                         final_state = st
                     except (OSError, ValueError):
@@ -1724,6 +1738,8 @@ class CockpitRuntime:
                     last_error=err_snap,
                     agent_traces=traces_snap,
                 )
+                if mcp_bridge is not None:
+                    mcp_bridge.close()
 
         t = threading.Thread(target=_worker, daemon=True, name=f"pipeline-{run_id}")
         with self._lock:

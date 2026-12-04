@@ -144,7 +144,7 @@ class CachingReadExecutor(BaseExecutor):
     """Transparent read-caching proxy around a read-only executor."""
 
     def __init__(self, inner: BaseExecutor, cache: ExplorationCache) -> None:
-        super().__init__(policy=inner.policy)
+        super().__init__(policy=inner.policy, mcp_bridge=inner.mcp_bridge)
         self._inner = inner
         self.cache = cache
 

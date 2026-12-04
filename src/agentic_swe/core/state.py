@@ -71,6 +71,7 @@ class ContextRefs(BaseModel):
     rag_ids: list[str] = Field(default_factory=list)
     reuse_symbols: list[str] = Field(default_factory=list)
     file_slices: list[FileSliceRef] = Field(default_factory=list)
+    mcp_resources: list[str] = Field(default_factory=list)
 
 
 class InterfaceContract(BaseModel):

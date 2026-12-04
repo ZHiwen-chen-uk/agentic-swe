@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from agentic_swe.agents.architect import ArchitectPlan, TaskNodeSpec
 from agentic_swe.core.state import TaskNode
+from agentic_swe.mcp.protocol import parse_mcp_resource_ref
 from agentic_swe.tools.layout import ProjectLayout
 from agentic_swe.tools.schemas import DEFAULT_READ_DENYLIST, is_test_infrastructure
 
@@ -92,6 +93,7 @@ def validate_task_dag(
     *,
     workspace_root: Path | None = None,
     existing_completed_nodes: dict[str, TaskNode] | None = None,
+    known_mcp_servers: set[str] | None = None,
 ) -> DAGValidationResult:
     """Deterministically validate an ArchitectPlan and compute topological execution order."""
     errors: list[str] = []
@@ -219,6 +221,21 @@ def validate_task_dag(
                 errors.append(
                     f"Node '{nid}' contract '{contract.name}' has invalid file_path "
                     f"'{contract.file_path}': {err_c}"
+                )
+
+        for raw_mcp_ref in spec.context_refs.mcp_resources:
+            parsed_mcp = parse_mcp_resource_ref(raw_mcp_ref)
+            if parsed_mcp is None:
+                errors.append(
+                    f"Node '{nid}' invalid context_refs.mcp_resources entry '{raw_mcp_ref}': "
+                    "expected format '<server_alias>::<resource_uri>'."
+                )
+                continue
+            srv_alias, _res_uri = parsed_mcp
+            if known_mcp_servers is not None and srv_alias not in known_mcp_servers:
+                errors.append(
+                    f"Node '{nid}' context_refs.mcp_resources references unknown or disabled "
+                    f"MCP server '{srv_alias}'. Available: {sorted(known_mcp_servers)}."
                 )
 
     # 5. File existence verification (relative to workspace + ancestor outputs)

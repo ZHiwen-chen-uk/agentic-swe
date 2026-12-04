@@ -20,17 +20,21 @@ from agentic_swe.core.state import (
     ReplanRecord,
     TaskNode,
 )
+from agentic_swe.orchestrator.lifecycle import (
+    AgentStopped,
+    Blocked,
+    BreakerTripped,
+    EnvironmentFailed,
+    RecoveryPreserved,
+    Role,
+    advance,
+)
 from agentic_swe.orchestrator.verification import environment_failure
 from agentic_swe.tools.executor import LocalExecutor
 
 if TYPE_CHECKING:
     from agentic_swe.orchestrator.pipeline import PipelineResult
 
-RecoveryPreserved = Literal[
-    "timeout", "retry_failure", "external_validation", "static_checks", "test_authoring",
-    "review_unchanged",
-]
-"""Why a stopped node kept its workspace (``verification_evidence["recovery_preserved"]``)."""
 
 PRESERVED_RECOVERY_MARKERS: frozenset[str] = frozenset(get_args(RecoveryPreserved))
 PRESERVING_FAILURE_ORIGINS: frozenset[str] = PRESERVED_RECOVERY_MARKERS | {"environment"}
@@ -83,7 +87,7 @@ class RecoveryService:
 
         if source == "environment" or environment_failure(raw_error):
             # Preserve useful code and tests; an environment outage cannot justify a replan/reset.
-            node.status = "blocked"
+            advance(node, EnvironmentFailed())
             node.last_failure = NodeFailureRecord(round_num=round_num, source="environment",
                                                   category="environment", summary=raw_error[-600:],
                                                   raw_excerpt=raw_error[-4000:], log_path=log_path)
@@ -149,13 +153,10 @@ class RecoveryService:
                 "evidence": decision.evidence,
             },
         )
-        if decision.reason == "timeout" or node.retry_active or preserve_work:
-            node.status = "blocked"
-            preserved: RecoveryPreserved = (
-                "timeout" if decision.reason == "timeout"
-                else "retry_failure" if node.retry_active else "static_checks"
-            )
-            node.verification_evidence["recovery_preserved"] = preserved
+        stop = advance(node, BreakerTripped(timeout=decision.reason == "timeout",
+                                            preserve_work=preserve_work))
+        if not stop.rolls_back:
+            preserved = stop.state.preserved if isinstance(stop.state, Blocked) else None
             state.status = "escalated"
             state.escalation_summary = (
                 f"节点「{node.id}」测试已全部通过，仅剩代码规范/类型检查未通过；已保留当前工作区，"
@@ -178,7 +179,6 @@ class RecoveryService:
             data={"commit_sha": node_base_sha, "ok": rb.ok, "error": rb.error},
         )
 
-        node.status = "failed"
         event_bus.emit(
             "NODE_FAILED",
             node_id=node.id,
@@ -260,7 +260,12 @@ class RecoveryService:
     ) -> PipelineResult:
         from agentic_swe.orchestrator.pipeline import PipelineResult
 
-        if agent_status != "paused" and not node.retry_active and role != "critic":
+        outcome: Literal["paused", "aborted", "escalated"] = (
+            agent_status if agent_status in ("paused", "aborted") else "escalated"  # type: ignore[assignment]
+        )
+        actor: Role = role if role in ("coder", "tester", "critic") else "coder"  # type: ignore[assignment]
+        stop = advance(node, AgentStopped(role=actor, outcome=outcome))
+        if stop.rolls_back:
             rb = admin_exec.git_rollback(rollback_sha)
             event_bus.emit(
                 "ROLLBACK_EXECUTED",
@@ -269,22 +274,15 @@ class RecoveryService:
                 summary=f"因{localize_status_label(agent_status)}已原子回滚工作区至 {rollback_sha[:10]}（{'成功' if rb.ok else '失败'}）。",
                 data={"commit_sha": rollback_sha, "ok": rb.ok},
             )
-        if (node.retry_active or role == "critic") and agent_status != "paused":
-            node.verification_evidence["recovery_preserved"] = "retry_failure"
-
-        if agent_status == "paused":
+        if outcome == "paused":
             terminal: PipelineStatus = "paused"
             ev_type: EventType = "PIPELINE_PAUSED"
-            node.status = "pending"
-            node.next_role = "tester" if role in {"tester", "critic"} else "coder"
-        elif agent_status == "aborted":
+        elif outcome == "aborted":
             terminal = "aborted"
             ev_type = "PIPELINE_ABORTED"
-            node.status = "failed"
         else:
             terminal = "escalated"
             ev_type = "PIPELINE_ESCALATED"
-            node.status = "failed"
 
         state.status = terminal
         state.escalation_summary = reason

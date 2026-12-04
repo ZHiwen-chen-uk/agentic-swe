@@ -71,6 +71,24 @@ from agentic_swe.orchestrator.gates import (
     IntegrationGateConfig,
     IntegrationGateReport,
 )
+from agentic_swe.orchestrator.lifecycle import (
+    AwaitingHuman,
+    Checkpointed,
+    CoderTurnFinished,
+    CoderTurnStarted,
+    DeliveryRejected,
+    DependencyDeclined,
+    FastTrackGateFailed,
+    Requeued,
+    ReverifyRequired,
+    ReviewStarted,
+    SoftRestarted,
+    Started,
+    StoppedPreservingWork,
+    TesterTurnStarted,
+    VerificationFailed,
+    advance,
+)
 from agentic_swe.orchestrator.planning_service import PlanningService, build_plan_allocation
 from agentic_swe.orchestrator.recovery_service import RecoveryService
 from agentic_swe.orchestrator.run_context import ExecutorBackend, RunContext, build_role_executor
@@ -269,6 +287,7 @@ class SerialPipeline:
         steering_callback: SteeringCallback | None = None,
         cli_worker_manager: CLISubscriptionManager | None = None,
         dependency_callback: DependencyApprovalCallback | None = None,
+        mcp_bridge: Any = None,
     ) -> None:
         self.dependency_callback = dependency_callback
         self.workspace_root = Path(workspace_root).resolve()
@@ -281,7 +300,12 @@ class SerialPipeline:
         if not self.layout.is_default and layout_note not in self.config.global_rules_prompt:
             rules = "\n\n".join(p for p in (self.config.global_rules_prompt, layout_note) if p)
             self.config = self.config.model_copy(update={"global_rules_prompt": rules})
-        self.context_packer = context_packer or ContextPacker(self.workspace_root)
+        self.context_packer = context_packer or ContextPacker(
+            self.workspace_root, mcp_bridge=mcp_bridge
+        )
+        self.mcp_bridge = mcp_bridge if mcp_bridge is not None else self.context_packer.mcp_bridge
+        if self.context_packer.mcp_bridge is None and self.mcp_bridge is not None:
+            self.context_packer.mcp_bridge = self.mcp_bridge
         self._explicit_run_dir = Path(run_dir).resolve() if run_dir is not None else None
         self.venv_path = Path(venv_path).resolve() if venv_path is not None else None
         self._explicit_event_bus = event_bus
@@ -404,6 +428,7 @@ class SerialPipeline:
             log_dir=tool_log_dir,
             venv_path=self.venv_path,
             extra_env=extra_env if extra_env is not None else self._pythonpath_env(),
+            mcp_bridge=self.mcp_bridge,
         )
 
     def _make_admin_executor(self, tool_log_dir: Path) -> LocalExecutor:
@@ -417,6 +442,7 @@ class SerialPipeline:
             log_dir=tool_log_dir,
             venv_path=self.venv_path,
             extra_env=self._pythonpath_env(),
+            mcp_bridge=self.mcp_bridge,
         )
 
     def _build_run_context(
@@ -600,8 +626,7 @@ class SerialPipeline:
                     declared_any |= dep.purpose == "runtime" and dep.declared_in_project
                     if dep.status != "installed" and dep.requested_by == "coder":
                         # The Coder must now work without the package.
-                        state.nodes[dep.node_id].next_role = "coder"
-                        state.nodes[dep.node_id].resume_stage = "coder"
+                        advance(state.nodes[dep.node_id], DependencyDeclined())
             if declared_any:
                 self._make_admin_executor(run_dir / "tool_logs").git_snapshot(
                     "[wip] approved dependency declared in pyproject.toml"
@@ -661,17 +686,14 @@ class SerialPipeline:
         if mode == "repair":
             self._restore_empty_legacy_approvals(state, node)
         for item in state.nodes.values():
-            if item.status != "completed":
-                item.status = "pending"
+            if item is not node and item.status not in ("completed", "skipped"):
+                advance(item, Requeued())
         node.fix_rounds = 0
         # Preserve the recorded handoff; an unused approval always goes to Tester.
-        if mode == "verify" or state.approved_amendment_files(node_id):
-            node.next_role = "tester"
-            node.resume_stage = "tester"
-        elif node.resume_stage != "critic":
-            node.resume_stage = node.next_role
-        node.external_repair_validation = mode == "verify"
-        node.retry_active = True
+        advance(node, SoftRestarted(
+            verify=mode == "verify",
+            approved_amendment=bool(state.approved_amendment_files(node_id)),
+        ))
         node.external_test_digests = {}
         if mode == "verify":
             retained = node.verification_evidence.get("retained_worktree") or {}
@@ -769,6 +791,7 @@ class SerialPipeline:
         state_path: Path, events_path: Path,
     ) -> PipelineResult:
         """Park the run until the user decides on an undeclared package (work is kept)."""
+        advance(node, AwaitingHuman("dependency"))
         state.status = "waiting_for_approval"
         state.escalation_summary = (
             f"等待批准安装未声明的依赖「{req.package}」（{req.requested_by} 申请：{req.reason[:300]}）。"
@@ -1355,10 +1378,7 @@ class SerialPipeline:
             state.record_checkpoint(
                 git_commit_sha=ckpt_sha, label=f"node:{node.id}", node_id=node.id
             )
-            node.status = "completed"
-            node.resume_stage = "coder"
-            node.next_role = "coder"
-            node.retry_active = False
+            advance(node, Checkpointed())
             node.retry_checkpoint_base_sha = None
             node.commit_sha = ckpt_sha
             node.verification_evidence["verified_commit_sha"] = ckpt_sha
@@ -1389,8 +1409,7 @@ class SerialPipeline:
                 "failed_test_count": gate_report.failed_test_count,
             },
         )
-        node.next_role = "coder"
-        node.resume_stage = "coder"
+        advance(node, FastTrackGateFailed())
         raw_err = gate_feedback(gate_report)
         node.last_tester_summary = "验证未通过：" + raw_err[:600]
         terminal, replan_fb = self._handle_round_failure(
@@ -1717,7 +1736,7 @@ class SerialPipeline:
         """
         node_base_sha = state.last_good_commit_sha or self._ensure_git_baseline(state, admin_exec)
         state.current_node_id = node.id
-        node.status = "in_progress"
+        advance(node, Started())
         state.save(state_path)
 
         event_bus.emit(
@@ -1997,8 +2016,7 @@ class SerialPipeline:
         breaker = run.breaker
         py_env = run.py_env
         round_num = run.round_num
-        node.next_role = "coder"
-        node.resume_stage = "coder"
+        advance(node, CoderTurnStarted())
         state.save(state_path)
         timing_stop = self._check_node_timing(
             state, node, state_path, events_path, event_bus, breaker,
@@ -2143,8 +2161,7 @@ class SerialPipeline:
             )
 
         if cli_outcome is not None or (coder_res is not None and coder_res.status == "completed"):
-            node.next_role = "tester"
-            node.resume_stage = "tester"
+            advance(node, CoderTurnFinished(produced_work=True))
             state.save(state_path)
         timing_stop = self._check_node_timing(
             state, node, state_path, events_path, event_bus, breaker,
@@ -2267,8 +2284,7 @@ class SerialPipeline:
                 requested_by="coder", event_bus=event_bus,
             )
             if dep.status == "pending":
-                node.next_role = "tester"  # the Coder's edits stand; verify once decided
-                node.resume_stage = "tester"
+                # The Coder's edits stand; Tester verifies once the user decides.
                 return self._pause_for_dependency(state, node, dep, event_bus,
                                                   state_path, events_path), None
             if dep.status == "installed" and dep.purpose == "runtime" and dep.declared_in_project:
@@ -2339,8 +2355,7 @@ class SerialPipeline:
         for req in state.amendment_requests:
             if req.request_id in approved_before and not req.approved_initial_digests:
                 req.approved_initial_digests = dict(approved_before[req.request_id])
-        node.next_role = "tester"
-        node.resume_stage = "tester"
+        advance(node, TesterTurnStarted())
         state.save(state_path)
         if not approved_unlocked:
             timing_stop = self._check_node_timing(
@@ -2564,7 +2579,6 @@ class SerialPipeline:
                     reason="测试修订申请次数已达上限，已保留现场供检查。", category="test_authoring",
                 ), None
             request = tester_report.amendment_request.to_request(node.id, requested_by="tester")
-            node.next_role = "tester"
             arbitration_started = active_clock()
             pending = self._resolve_contract_amendment(
                 request, state=state, node=node, event_bus=event_bus,
@@ -2746,7 +2760,7 @@ class SerialPipeline:
         delivery_ok = True
         delivery_failure = ""
         if tester_claimed_pass and gate_report.passed and not tester_audit_violation:
-            node.resume_stage = "critic"
+            advance(node, ReviewStarted())
             node.verification_evidence["tester_passed_for_review"] = True
             state.save(state_path)
             critic_started = active_clock()
@@ -2775,13 +2789,11 @@ class SerialPipeline:
             if timing_stop is not None:
                 return timing_stop, None
             if not delivery_ok:
-                node.next_role = "tester" if repair_role == "tester" else "coder"
-                node.resume_stage = node.next_role
+                advance(node, DeliveryRejected("tester" if repair_role == "tester" else "coder"))
         if gate_report.passed and manifest_digest(workspace_manifest(self.workspace_root)) != gate_report.output_digest:
             delivery_ok = False
             delivery_failure = "Verification inputs changed after execution; verification must run again."
-            node.next_role = "tester"
-            node.resume_stage = "tester"
+            advance(node, ReverifyRequired())
         if tester_claimed_pass and gate_report.passed and not tester_audit_violation and delivery_ok:
             # Squash WIP commits into one atomic verified checkpoint on node_base_sha!
             ckpt_res = admin_exec.git_squash_checkpoint(
@@ -2811,10 +2823,7 @@ class SerialPipeline:
                 label=f"node:{node.id}",
                 node_id=node.id,
             )
-            node.status = "completed"
-            node.resume_stage = "coder"
-            node.external_repair_validation = False
-            node.retry_active = False
+            advance(node, Checkpointed())
             node.retry_checkpoint_base_sha = None
             node.external_test_digests = {}
             node.commit_sha = ckpt_sha
@@ -2841,16 +2850,27 @@ class SerialPipeline:
         # (avoid mixing LLM free-text summary when deterministic gate output already exists)
         failure_chunks: list[str] = []
         failure_source: str = "tester"
-        node.next_role = (
-            "tester" if (not delivery_ok and node.next_role == "tester")
-            or tester_audit_violation or bool(unapplied_requests)
-            or (tester_report is not None and tester_report.failure_origin == "test")
-            or gate_report.failure_origin == "test"
-            or (gate_report.passed and not tester_claimed_pass
-                and (tester_report is None or tester_report.failure_origin == "unknown"))
-            else "coder"
+        # The gate passed but the Tester could not run a tool the acceptance criteria name
+        # (e.g. pyright not installed): that is an environment gap. Sending it to the Coder
+        # only invites changes to code that already verifies green.
+        tester_text = (
+            f"{tester_report.failure_output}\n{tester_report.summary}" if tester_report else ""
         )
-        node.resume_stage = node.next_role
+        tool_gap = (
+            gate_report.passed and tester_report is not None and not tester_report.passed
+            and (tester_report.failure_origin == "environment"
+                 or missing_command(tester_text) is not None)
+        )
+        advance(node, VerificationFailed(
+            delivery_rejected=not delivery_ok,
+            audit_violation=bool(tester_audit_violation),
+            unapplied_amendments=bool(unapplied_requests),
+            tester_origin=tester_report.failure_origin if tester_report is not None else "none",
+            gate_origin=gate_report.failure_origin,
+            gate_passed=gate_report.passed,
+            tester_claimed_pass=bool(tester_claimed_pass),
+            tool_gap=tool_gap,
+        ))
         if delivery_failure:
             failure_chunks.append(delivery_failure)
         if no_edit_feedback:
@@ -2886,21 +2906,8 @@ class SerialPipeline:
                 state, node, state_path, events_path, event_bus, round_num, raw_failure,
             ), None
 
-        # The gate passed but the Tester could not run a tool the acceptance criteria name
-        # (e.g. pyright not installed): that is an environment gap. Sending it to the Coder
-        # only invites changes to code that already verifies green.
-        tester_text = (
-            f"{tester_report.failure_output}\n{tester_report.summary}" if tester_report else ""
-        )
-        tool_gap = (
-            gate_report.passed and tester_report is not None and not tester_report.passed
-            and (tester_report.failure_origin == "environment"
-                 or missing_command(tester_text) is not None)
-        )
-        if tool_gap:
+        if tool_gap:  # routed to the Tester by the kernel
             tool = missing_command(tester_text)
-            node.next_role = "tester"
-            node.resume_stage = "tester"
             if tool and tool not in run.tried_packages:
                 # Declared -> installed now; otherwise the user is asked, like a permission
                 # prompt. Either way only the Tester re-runs; no repair round is spent.
@@ -3149,8 +3156,7 @@ class SerialPipeline:
         if (not evidence.get("tester_passed_for_review") or report is None or not report.passed
                 or not report.output_digest
                 or manifest_digest(workspace_manifest(self.workspace_root)) != report.output_digest):
-            node.next_role = "tester"
-            node.resume_stage = "tester"
+            advance(node, ReverifyRequired())
             state.save(state_path)
             return None, None, False
         timing_stop = self._check_node_timing(
@@ -3184,8 +3190,7 @@ class SerialPipeline:
             delivery_ok, role = False, "tester"
             failure = "Verification inputs changed during delivery review; recheck is required."
         if not delivery_ok:
-            node.next_role = "tester" if role == "tester" else "coder"
-            node.resume_stage = node.next_role
+            advance(node, DeliveryRejected("tester" if role == "tester" else "coder"))
             diff = admin_exec.git_diff(base_ref=node_base_sha, paths=list(self.layout.source_roots))
             fingerprint = (manifest_digest(workspace_manifest(self.workspace_root))
                            if role == "tester" else compute_diff_hash(diff.output if diff.ok else ""))
@@ -3209,11 +3214,8 @@ class SerialPipeline:
             ), None, True
         sha = str(checkpoint.metadata["commit_sha"])
         state.record_checkpoint(git_commit_sha=sha, label=f"node:{node.id}", node_id=node.id)
-        node.status = "completed"
+        advance(node, Checkpointed())
         node.commit_sha = sha
-        node.resume_stage = "coder"
-        node.external_repair_validation = False
-        node.retry_active = False
         node.retry_checkpoint_base_sha = None
         node.external_test_digests = {}
         node.verification_evidence["verified_commit_sha"] = sha
@@ -3249,8 +3251,7 @@ class SerialPipeline:
         )
         node.last_failure = failure
         node.failure_history.append(failure)
-        node.status = "blocked"
-        node.verification_evidence["recovery_preserved"] = category
+        advance(node, StoppedPreservingWork(category))
         state.status = "escalated"
         state.escalation_summary = reason
         self._sync_cost_summary(state)
@@ -3289,8 +3290,7 @@ class SerialPipeline:
                                     summary=reason[:180], raw_excerpt=reason[:4000])
         node.last_failure = failure
         node.failure_history.append(failure)
-        node.status = "blocked"
-        node.verification_evidence["recovery_preserved"] = "external_validation"
+        advance(node, StoppedPreservingWork("external_validation"))
         state.status = "escalated"
         state.escalation_summary = "手动修复后的验证未通过，现场已保留；请继续修复或选择软重启。\n" + reason[:1200]
         self._sync_cost_summary(state)
@@ -3343,7 +3343,7 @@ class SerialPipeline:
         request.decision_note = decision.note
         request.decided_by = decision.decided_by
         if decision.decision == "pending":
-            node.next_role = "tester"
+            advance(node, AwaitingHuman("amendment"))
             state.status = "waiting_for_approval"
             self._sync_cost_summary(state)
             state.save(state_path)
