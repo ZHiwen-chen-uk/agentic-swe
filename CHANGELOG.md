@@ -171,7 +171,7 @@
 - 审计：每次拦截写入 `tool_logs/network_audit.jsonl`，汇总进 `metrics.jsonl`（`network_blocked`、`network_commands`），报告中给出“记录到 0 次联网尝试”或具体次数，可作为跑分说明的证据。
 - 普通（非基准）运行不受影响：`PipelineConfig.deny_network` 默认关闭。
 
-### 第 14 批（2026-12-05）：Agent HUD——订阅剩余用量与本机用量账本
+### 第 14 批（2026-12-05 · 506898a）：Agent HUD——订阅剩余用量与本机用量账本
 
 新增看板 HUD，集中显示各会员 CLI 的官方剩余额度、API 平台余额和本机 token 用量。
 
