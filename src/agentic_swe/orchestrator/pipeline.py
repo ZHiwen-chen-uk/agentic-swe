@@ -146,6 +146,9 @@ class PipelineConfig(BaseModel):
     # Install packages the target project itself declares (dev extras / dependency groups /
     # requirements files) when they are missing. Anything undeclared always asks the user.
     auto_install_declared_deps: bool = True
+    # Benchmark mode: agent shells may not reach the network (no upstream fixes or packages).
+    # Blocked attempts are audited to <tool_logs>/network_audit.jsonl.
+    deny_network: bool = False
     shell_timeout_sec: float = Field(default=60.0, gt=0.0)
     shell_allowlist_mode: bool = False
     executor_backend: ExecutorBackend = "local"
@@ -420,6 +423,8 @@ class SerialPipeline:
         extra_env: dict[str, str] | None = None,
     ) -> LocalExecutor:
         """Create LocalExecutor or container-hardened DockerExecutor according to PipelineConfig."""
+        if self.config.deny_network and not policy.deny_network:
+            policy = policy.model_copy(update={"deny_network": True})
         return build_role_executor(
             self.workspace_root,
             policy=policy,

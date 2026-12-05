@@ -5,10 +5,12 @@ For every instance it:
    history or remote, so the agents cannot look up the real fix);
 2. best-effort provisions a virtualenv for the agents' own test runs (``uv``);
 3. runs ``ParallelDAGPipeline`` in *benchmark mode*: no human waits (plans auto-approved, test
-   amendments and undeclared dependencies auto-rejected), a hard per-instance budget and
-   gate checks limited to the tests the agents touched;
-4. writes the product-code diff to ``predictions.jsonl`` in the official format, plus
-   per-instance metrics (cost, calls, duration, status) to ``metrics.jsonl``.
+   amendments and undeclared dependencies auto-rejected), a hard per-instance budget, gate
+   checks limited to the tests the agents touched, and no network for agent shells (blocked
+   attempts are audited);
+4. writes the product-code diff to ``predictions.jsonl`` in the official format (preferring a
+   gate-green version over a later unverified one), plus per-instance metrics (cost, calls,
+   duration, status, blocked network attempts) to ``metrics.jsonl``.
 
 Grading is NOT done here. ``predictions.jsonl`` is graded by the official SWE-bench harness
 (Docker, Linux/WSL) or the SWE-bench cloud evaluator ``sb-cli``. Hidden tests
@@ -100,6 +102,9 @@ class InstanceResult(BaseModel):
     cost_usd: float = 0.0
     llm_calls: int = 0
     duration_sec: float = 0.0
+    # Network commands the agents tried and the executor blocked (benchmark integrity evidence).
+    network_blocked: int = 0
+    network_commands: list[str] = Field(default_factory=list)
     error: str | None = None
 
 
@@ -275,6 +280,42 @@ class PatchSnapshots:
                 self.latest_green = (patch, files)
 
 
+def network_attempts(run_dir: Path) -> tuple[int, list[str]]:
+    """Blocked network commands recorded by the agents' executors during one instance."""
+    commands: list[str] = []
+    for audit in sorted(run_dir.rglob("network_audit.jsonl")):
+        try:
+            for line in audit.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    entry = json.loads(line)
+                    commands.append(f"[{entry.get('role', '?')}] {entry.get('command', '')}")
+        except (OSError, ValueError):
+            commands.append(f"[unreadable audit] {audit}")
+    return len(commands), commands[:20]
+
+
+def choose_submission(
+    *, status: str, final: tuple[str, list[str]], snapshots: PatchSnapshots,
+) -> tuple[str, list[str], str]:
+    """Pick the diff to submit: (patch, files, source).
+
+    * completed: the final diff, which the run itself verified;
+    * otherwise, a gate-green diff beats a different final one: the run kept going after green
+      (e.g. the Tester sent it back to the Coder) and stopped on a version its own tests reject;
+    * otherwise the final diff, else the latest snapshot taken before a rollback.
+    """
+    patch, files = final
+    green = snapshots.latest_green
+    if status != "completed" and patch and green is not None and green[0] and green[0] != patch:
+        return green[0], green[1], "green_over_final"
+    if patch:
+        return patch, files, "final"
+    recovered = green or snapshots.latest
+    if recovered is not None:
+        return recovered[0], recovered[1], "green" if recovered is green else "snapshot"
+    return "", [], "none"
+
+
 # --- environment ---------------------------------------------------------------------------
 
 
@@ -394,6 +435,7 @@ def bench_pipeline_config(cfg: BenchConfig, *, gate_test_command: str | None) ->
         max_parallel_workers=1,
         enable_librarian=False,
         shell_timeout_sec=cfg.shell_timeout_sec,
+        deny_network=True,  # no looking up the upstream fix; attempts land in metrics
         gate_overrides_tester_environment=True,
         gate=IntegrationGateConfig(
             test_command=gate_test_command,
@@ -509,16 +551,17 @@ class SWEBenchRunner:
                                  else "error")
                 result.error = f"{type(exc).__name__}: {exc}"[:2000]
                 (run_dir / "exception.txt").write_text(traceback.format_exc(), encoding="utf-8")
-            # Whatever the pipeline's verdict, the diff left in the repo is the submission.
             patch, result.patch_files, result.test_files_written = extract_patch(repo_dir, base_sha)
-            result.patch_source = "final" if patch else "none"
-            recovered = snapshots.latest_green or snapshots.latest
-            if not patch and recovered is not None:
-                patch, result.patch_files = recovered
-                result.patch_source = "green" if recovered is snapshots.latest_green else "snapshot"
+            patch, result.patch_files, result.patch_source = choose_submission(
+                status=result.status, final=(patch, result.patch_files), snapshots=snapshots)
+            if result.patch_source == "green_over_final" and patch:
+                # Keep the discarded red diff next to the submission for inspection.
+                final_patch, _, _ = extract_patch(repo_dir, base_sha)
+                (inst_dir / "final_unverified.patch").write_text(final_patch, encoding="utf-8")
         except Exception as exc:  # noqa: BLE001 - one bad instance must not end the run
             result.error = f"{type(exc).__name__}: {exc}"[:2000]
             (run_dir / "exception.txt").write_text(traceback.format_exc(), encoding="utf-8")
+        result.network_blocked, result.network_commands = network_attempts(run_dir)
         summary = tracker.summary()
         result.cost_usd = float(summary.get("total_cost_usd", 0.0))
         result.llm_calls = int(summary.get("calls", 0))
@@ -549,6 +592,16 @@ def _resolved_ids(results_path: Path | None) -> set[str] | None:
         if isinstance(data.get(key), list):
             return set(data[key])
     raise ValueError(f"No 'resolved_ids' list found in {results_path}")
+
+
+def _network_line(rows: list[InstanceResult]) -> str:
+    blocked = sum(r.network_blocked for r in rows)
+    if not blocked:
+        return ("- Network: agent shells ran with network commands blocked and proxies dead; "
+                "0 network attempts recorded")
+    where = sum(1 for r in rows if r.network_blocked)
+    return (f"- Network: {blocked} blocked network attempt(s) in {where} instance(s); "
+            "see `network_commands` in metrics.jsonl")
 
 
 def build_report(out_dir: Path, *, results_path: Path | None = None,
@@ -585,6 +638,9 @@ def build_report(out_dir: Path, *, results_path: Path | None = None,
         f"- Median wall time: {sorted(r.duration_sec for r in rows)[n // 2] if n else 0:.0f}s",
         "- Patches recovered after rollback: "
         + str(sum(r.patch_source in ("green", "snapshot") for r in rows)),
+        "- Gate-green version submitted instead of a later unverified one: "
+        + str(sum(r.patch_source == "green_over_final" for r in rows)),
+        _network_line(rows),
         "", "| instance | status | resolved | files | patch | cost | env |",
         "|---|---|---|---|---|---|---|",
     ]

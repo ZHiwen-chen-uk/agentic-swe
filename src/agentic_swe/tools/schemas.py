@@ -147,6 +147,32 @@ def _normalize_shell_executable(token: str) -> str:
     return base
 
 
+# Benchmark mode: agents must not fetch anything (an upstream fix, a newer package). These are
+# the common ways; NETWORK_OFF_ENV additionally points every proxy-aware client at a dead port.
+NETWORK_BLOCK_MARKER = "[network-blocked]"
+# A bare URL is not blocked: `requests.Request("GET", "http://x").prepare()` is a legitimate
+# offline reproduction. Requests that really go out fail on NETWORK_OFF_ENV's dead proxy.
+NETWORK_COMMAND_PATTERNS: tuple[str, ...] = (
+    r"\b(?:curl|wget|aria2c|scp|rsync|ssh)\b",
+    r"\b(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer)\b",
+    r"\bgit\b[^\n]*?\b(?:clone|fetch|pull|ls-remote|submodule\s+update)\b",
+    r"\bpip3?\b[^\n]*?\b(?:install|download)\b",
+    r"\buv\s+(?:add|sync|pip\s+install)\b",
+    r"\b(?:conda|mamba|npm|pnpm|yarn)\s+(?:install|add)\b",
+)
+NETWORK_OFF_ENV: dict[str, str] = {
+    "HTTP_PROXY": "http://127.0.0.1:9",
+    "HTTPS_PROXY": "http://127.0.0.1:9",
+    "ALL_PROXY": "http://127.0.0.1:9",
+    "http_proxy": "http://127.0.0.1:9",
+    "https_proxy": "http://127.0.0.1:9",
+    "NO_PROXY": "",
+    "no_proxy": "",
+    "PIP_NO_INDEX": "1",
+    "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+}
+
+
 def validate_shell_command_policy(command: str, policy: ExecutorPolicy) -> str | None:
     """Validate a shell command against role allow_shell, denylist, and optional allowlist mode.
 
@@ -158,6 +184,13 @@ def validate_shell_command_policy(command: str, policy: ExecutorPolicy) -> str |
     for pat in policy.forbidden_shell_patterns:
         if re.search(pat, command):
             return f"Command blocked by safety policy pattern: {pat}"
+
+    if policy.deny_network:
+        for pat in NETWORK_COMMAND_PATTERNS:
+            if re.search(pat, command, re.IGNORECASE):
+                return (f"{NETWORK_BLOCK_MARKER} Network access is disabled here (matched "
+                        f"{pat!r}). Work only with the checked-out repository and the installed "
+                        "environment; do not download code, packages or upstream fixes.")
 
     if not policy.shell_allowlist_mode:
         return None
@@ -249,6 +282,8 @@ class ExecutorPolicy(BaseModel):
     small_file_overwrite_max_lines: int = Field(default=150, gt=0)
     failed_replace_unlock_threshold: int = Field(default=2, gt=0)
     allowed_mcp_servers: list[str] | None = None
+    # Benchmark mode: block network commands and route proxy-aware clients to a dead port.
+    deny_network: bool = False
 
     @classmethod
     def for_role(

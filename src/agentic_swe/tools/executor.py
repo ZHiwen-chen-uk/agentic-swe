@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import uuid
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
@@ -38,6 +39,8 @@ from agentic_swe.tools.layout import ProjectLayout
 from agentic_swe.tools.schemas import (
     ALL_TOOL_ARG_MODELS,
     DEFAULT_SKIP_DIRS,
+    NETWORK_BLOCK_MARKER,
+    NETWORK_OFF_ENV,
     CreateFileArgs,
     ExecutorPolicy,
     ListDirArgs,
@@ -1077,6 +1080,17 @@ class LocalExecutor(BaseExecutor):
             metadata={"path": rel_posix, "reason": reason},
         )
 
+    def _record_network_block(self, command: str) -> None:
+        """Append a blocked network attempt to the run's audit file (benchmark evidence)."""
+        try:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            entry = {"role": self.policy.role, "command": scrub_secrets(command)[:500],
+                     "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            with (self.log_dir / "network_audit.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError:
+            pass  # Auditing must never break the agent's turn.
+
     # === Hardened Shell Execution ===
 
     def run_shell(
@@ -1087,6 +1101,8 @@ class LocalExecutor(BaseExecutor):
     ) -> ToolResult:
         policy_err = validate_shell_command_policy(command, self.policy)
         if policy_err is not None:
+            if policy_err.startswith(NETWORK_BLOCK_MARKER):
+                self._record_network_block(command)
             return ToolResult(ok=False, tool="run_shell", error=policy_err)
 
         run_cwd = self.workspace_root
@@ -1103,6 +1119,8 @@ class LocalExecutor(BaseExecutor):
 
         effective_timeout = timeout_sec if timeout_sec is not None else self.policy.shell_timeout_sec
         safe_env = build_safe_shell_env(venv_path=self.venv_path, extra_env=self.extra_env or None)
+        if self.policy.deny_network:
+            safe_env.update(NETWORK_OFF_ENV)
 
         popen_kwargs: dict[str, Any] = {
             "cwd": str(run_cwd),
