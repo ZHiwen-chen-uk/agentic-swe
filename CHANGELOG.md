@@ -171,6 +171,23 @@
 - 审计：每次拦截写入 `tool_logs/network_audit.jsonl`，汇总进 `metrics.jsonl`（`network_blocked`、`network_commands`），报告中给出“记录到 0 次联网尝试”或具体次数，可作为跑分说明的证据。
 - 普通（非基准）运行不受影响：`PipelineConfig.deny_network` 默认关闭。
 
+### 第 14 批（2026-12-05）：Agent HUD——订阅剩余用量与本机用量账本
+
+新增看板 HUD，集中显示各会员 CLI 的官方剩余额度、API 平台余额和本机 token 用量。
+
+- 官方额度读取（`core/hud_accounts.py`）：Claude Code（`get_usage` 控制请求 / 本地缓存）、Codex（`codex app-server` 的 `account/rateLimits/read`，失败时退回本地会话记录）、Antigravity（仅在手动刷新时运行 `/usage`，平时用缓存）；DeepSeek、OpenRouter、SiliconFlow 及中转站的实时余额。
+- 本机账本（`core/hud_ledger.py`，SQLite）：增量扫描 `~/.claude/projects` 与 `~/.codex/sessions` 的对话记录并去重，记录额度采样，计算消耗速率、预计耗尽时间与节奏（超前/落后），给出 24 小时分时用量和订阅折算价值。
+- 看板：`/api/hud/summary`、`/api/hud/refresh`；HUD 卡片显示每个窗口的用量、重置倒计时和消耗速率；官方额度同步到会员 CLI 席位，额度用尽的席位不再被优先派发。
+
+实机核对后修复的显示偏差（HUD 曾显示 Codex 5 小时已用 17%、7 天已用 7%，官方实际为 0% 与 50%）：
+
+- Codex 官方查询改为保持输入打开的逐条 JSON-RPC 会话；原先一次性写完请求即关闭输入，`codex app-server` 读到结束就退出，从未返回数据。
+- 退回读会话记录时按修改时间在所有日期目录中选文件，并取时间戳最新的记录；恢复旧会话时新数据会追加在旧日期的文件里。
+- 读数早于重置时间、而重置时间已过的窗口作废旧数值，显示“已重置 · 等待新读数”；该推断值不计入消耗速率采样，也不会使席位被判为额度用尽。
+- Claude 账号为 Pro/Max 订阅时，不再提示“可能为 API Key 模式”，改为说明当前无法离线读取并指向 `/usage`。
+
+限制：在未发起过对话的进程中，Claude Code 不提供订阅窗口用量，HUD 目前无法离线读取 Claude 的剩余额度。
+
 ### 已知限制
 
 - 自动格式修复只覆盖 I001、W291、W292、W293、W391 和可安全换行的简单长断言，且仅作用于节点自身的测试文件；其他 Ruff 问题仍由 Tester 处理。

@@ -789,7 +789,22 @@ class CLISubscriptionManager:
         self._now_fn = now_fn or _utc_now
         self._lock = threading.RLock()
         self._rr_cursor = 0
+        self._official_quotas: dict[str, dict[str, Any]] = {}
         self._ledger = self._load_ledger()
+
+    def update_official_quotas(self, quotas_by_seat: dict[str, dict[str, Any]]) -> None:
+        """Attach latest official quota readings from AgentHudService to VIP CLI seats."""
+        with self._lock:
+            self._official_quotas = {k: dict(v) for k, v in quotas_by_seat.items()}
+
+    def get_binary_overrides(self) -> dict[str, str]:
+        """Return user-configured binary overrides per VIP CLI seat."""
+        with self._lock:
+            return {
+                sid: st.binary_override
+                for sid, st in self._ledger.seats.items()
+                if st.binary_override.strip()
+            }
 
     def _default_seat_state(self, spec: CLISeatSpec) -> CLISeatState:
         return CLISeatState(
@@ -1009,6 +1024,22 @@ class CLISubscriptionManager:
                 total_today_calls += today_calls
                 win_pct = round(min(100.0, (win_calls / max(1, st.window_limit)) * 100.0), 1)
 
+                off_q = self._official_quotas.get(spec.seat_id) or {}
+                off_wins = off_q.get("windows") if isinstance(off_q.get("windows"), list) else []
+                off_status = str(off_q.get("status") or "stale")
+                off_used_raw = off_q.get("tightest_used_pct")
+                off_used = (
+                    round(float(off_used_raw), 1)
+                    if isinstance(off_used_raw, (int, float))
+                    else None
+                )
+                live_exhausted = (
+                    status == "ready"
+                    and off_status != "stale"
+                    and off_used is not None
+                    and off_used >= 98.0
+                )
+
                 seats_out.append(
                     {
                         "seat_id": spec.seat_id,
@@ -1040,6 +1071,14 @@ class CLISubscriptionManager:
                         "install_command": spec.install_command,
                         "last_used_at": st.last_used_at,
                         "last_error": st.last_error,
+                        "official_used_pct": off_used,
+                        "official_status": off_status,
+                        "official_plan": off_q.get("plan"),
+                        "official_account": off_q.get("account_label"),
+                        "official_notice": off_q.get("notice") or "",
+                        "official_source": off_q.get("source") or "none",
+                        "official_windows": off_wins,
+                        "official_exhausted": live_exhausted,
                     }
                 )
 
@@ -1057,17 +1096,25 @@ class CLISubscriptionManager:
         """Return currently ready (enabled + installed + non-cooldown) VIP CLI seats in dispatch order."""
         with self._lock:
             snap = self.build_status_snapshot()
-            ready = [s for s in snap["seats"] if s["status"] == "ready"]
+            # Proactively skip seats whose live official quota is >=98% exhausted
+            ready = [
+                s
+                for s in snap["seats"]
+                if s["status"] == "ready" and not s.get("official_exhausted")
+            ]
             if not ready:
                 return []
             if preferred_seat_id:
                 preferred = [s for s in ready if s["seat_id"] == preferred_seat_id]
                 others = [s for s in ready if s["seat_id"] != preferred_seat_id]
                 return preferred + others
-            # Rotate start index for balanced round-robin across enabled VIP memberships
+            # Rotate start index for balanced round-robin, placing >=90% critical seats last
             start = self._rr_cursor % len(ready)
             self._rr_cursor += 1
-            return ready[start:] + ready[:start]
+            rotated = ready[start:] + ready[:start]
+            healthy_first = [s for s in rotated if s.get("official_status") != "critical"]
+            critical_last = [s for s in rotated if s.get("official_status") == "critical"]
+            return healthy_first + critical_last
 
     def mark_empty_diff_failure(
         self,

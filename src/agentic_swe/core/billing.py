@@ -151,7 +151,15 @@ class AccountBillingSummary(BaseModel):
     is_local_free: bool = False
     billing_url: str | None = None
     currency: str = "USD"
-    mode: Literal["local_ledger", "local_free"] = "local_ledger"
+    mode: Literal["local_ledger", "local_free", "live_api"] = "local_ledger"
+
+    # Live vendor/relay API balance & burn-rate forecast (Agent HUD)
+    live_balance: float | None = None
+    live_currency: str | None = None
+    live_source: str | None = None
+    live_checked_at: str | None = None
+    burn_rate_usd_per_day: float | None = None
+    runs_out_at: str | None = None
 
     # Calibration & estimated remaining balance
     baseline_balance_usd: float | None = None
@@ -196,6 +204,7 @@ class BillingDashboardSnapshot(BaseModel):
     roles: list[RoleUsageSummary] = Field(default_factory=list)
     daily_spend: list[DailySpendPoint] = Field(default_factory=list)
     recent_ticks: list[NormalizedCostTick] = Field(default_factory=list)
+    hud: dict[str, Any] | None = None
 
 
 class BillingCalibrationStore:
@@ -491,14 +500,18 @@ class BillingService:
         now: datetime | None = None,
         daily_window_days: int = 14,
         recent_limit: int = 30,
+        live_balances: dict[str, Any] | None = None,
+        hud_payload: dict[str, Any] | None = None,
     ) -> BillingDashboardSnapshot:
         """Assemble full billing dashboard snapshot from models.yaml + baselines + ledgers."""
         now_utc = (now or _utc_now()).astimezone(UTC)
         today_str = now_utc.strftime("%Y-%m-%d")
         month_prefix = now_utc.strftime("%Y-%m-")
+        week_cutoff = now_utc - timedelta(days=7)
 
         baselines = self.calibration_store.load_all()
         ticks, scanned_files = scan_cost_ticks(self.scan_roots)
+        live_map = dict(live_balances or {})
 
         # 1. Seed accounts & models directly from configured models.yaml
         account_models: dict[str, list[ModelConfig]] = {}
@@ -506,10 +519,12 @@ class BillingService:
             acc_id = cfg.resolve_account_id()
             account_models.setdefault(acc_id, []).append(cfg)
 
-        # Also include any historical tick accounts not currently in models.yaml
+        # Also include any historical tick accounts or auto-discovered live API balance accounts
         for tick in ticks:
             acc_id = self._resolve_tick_account(tick)
             account_models.setdefault(acc_id, [])
+        for live_acc_id in live_map:
+            account_models.setdefault(live_acc_id, [])
 
         model_stats: dict[str, dict[str, Any]] = {}
         for alias, cfg in self.registry.models.items():
@@ -540,6 +555,7 @@ class BillingService:
             acc_id: {
                 "calls": 0,
                 "today_spend_usd": 0.0,
+                "week_spend_usd": 0.0,
                 "month_spend_usd": 0.0,
                 "total_spend_usd": 0.0,
                 "spend_since_calibration_usd": 0.0,
@@ -592,6 +608,8 @@ class BillingService:
             agg["total_spend_usd"] += tick.cost_usd
             if is_today:
                 agg["today_spend_usd"] += tick.cost_usd
+            if tick_dt is not None and tick_dt >= week_cutoff:
+                agg["week_spend_usd"] += tick.cost_usd
             if is_month:
                 agg["month_spend_usd"] += tick.cost_usd
             agg["input_tokens"] += tick.input_tokens
@@ -690,6 +708,30 @@ class BillingService:
             rem_pct: float | None = None
             overdrawn = False
             status: AccountStatus = "free" if is_local_free else "uncalibrated"
+            acct_mode: Literal["local_ledger", "local_free", "live_api"] = (
+                "local_free" if is_local_free else "local_ledger"
+            )
+
+            live_obj = live_map.get(acc_id)
+            live_amt: float | None = None
+            live_cur: str | None = None
+            live_src: str | None = None
+            live_chk: str | None = None
+            live_avail = True
+            if live_obj is not None:
+                raw_d = live_obj.model_dump() if hasattr(live_obj, "model_dump") else dict(live_obj)
+                if isinstance(raw_d.get("amount"), (int, float)):
+                    live_amt = round(float(raw_d["amount"]), 4)
+                    live_cur = str(raw_d.get("currency") or "USD")
+                    live_src = str(raw_d.get("source_kind") or "official_api")
+                    live_chk = str(raw_d.get("checked_at") or "") or None
+                    live_avail = bool(raw_d.get("available", True))
+                    key_ready = True
+
+            burn_day: float | None = (
+                round(agg["week_spend_usd"] / 7.0, 4) if agg["week_spend_usd"] > 0 else None
+            )
+            runs_out_iso: str | None = None
 
             if not is_local_free and baseline is not None:
                 calibrated_count += 1
@@ -713,12 +755,30 @@ class BillingService:
                     status = "warning"
                 else:
                     status = "healthy"
+            elif not is_local_free and live_amt is not None and live_cur is not None:
+                acct_mode = "live_api"
+                currency = live_cur
+                warn_line = 10.0 if live_cur == "CNY" else (warn_threshold if warn_threshold is not None else 2.0)
+                if not live_avail or live_amt <= 0.0:
+                    status = "critical"
+                elif live_amt <= warn_line:
+                    status = "warning"
+                else:
+                    status = "healthy"
+                if live_cur == "USD":
+                    est_remaining = max(0.0, live_amt)
+                    calibrated_count += 1
+                    calibrated_remaining_sum += est_remaining
             elif not is_local_free and monthly_budget is not None and monthly_budget > 0:
                 # Even without balance calibration, warn if monthly budget is approaching limit
                 if agg["month_spend_usd"] >= monthly_budget:
                     status = "critical"
                 elif agg["month_spend_usd"] >= monthly_budget * 0.8:
                     status = "warning"
+
+            if burn_day and burn_day > 0 and est_remaining and est_remaining > 0:
+                days_left = min(3650.0, est_remaining / burn_day)
+                runs_out_iso = (now_utc + timedelta(days=days_left)).isoformat()
 
             acc_all_in = agg["input_tokens"] + agg["cache_read_tokens"] + agg["cache_write_tokens"]
             acc_hit_rate = round(agg["cache_read_tokens"] / acc_all_in, 4) if acc_all_in > 0 else 0.0
@@ -734,7 +794,13 @@ class BillingService:
                     is_local_free=is_local_free,
                     billing_url=billing_url,
                     currency=currency,
-                    mode="local_free" if is_local_free else "local_ledger",
+                    mode=acct_mode,
+                    live_balance=live_amt,
+                    live_currency=live_cur,
+                    live_source=live_src,
+                    live_checked_at=live_chk,
+                    burn_rate_usd_per_day=burn_day,
+                    runs_out_at=runs_out_iso,
                     baseline_balance_usd=baseline.balance_usd if baseline else None,
                     calibrated_at=baseline.calibrated_at if baseline else None,
                     calibration_note=baseline.note if baseline else "",
@@ -829,4 +895,5 @@ class BillingService:
             roles=role_summaries,
             daily_spend=daily_points,
             recent_ticks=list(reversed(ticks[-recent_limit:])),
+            hud=hud_payload,
         )

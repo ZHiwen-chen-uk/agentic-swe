@@ -196,6 +196,268 @@
     .vip-cli-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
     .vip-cli-actions { display: flex; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
 
+    /* === Agent HUD Simple Mode Edge Dock & Frosted Hover Panel (1:1 Apple-minimalist style) === */
+    .hud-edge-dock {
+      position: fixed;
+      right: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 960;
+      width: 48px;
+      padding: 11px 6px 11px 9px;
+      border-radius: 16px 0 0 16px;
+      background: rgba(18, 18, 22, 0.88);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      box-shadow:
+        -6px 10px 30px rgba(0, 0, 0, 0.52),
+        inset 1px 0 0 rgba(255, 255, 255, 0.11),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      user-select: none;
+      transition: background 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .hud-edge-dock:hover {
+      background: rgba(24, 24, 30, 0.94);
+    }
+    .hud-edge-rim {
+      position: absolute;
+      left: 0;
+      top: 14px;
+      bottom: 14px;
+      width: 2.5px;
+      border-radius: 999px;
+      opacity: 0.82;
+      filter: blur(0.4px);
+      pointer-events: none;
+      animation: hudEdgeBreath 4.2s ease-in-out infinite;
+    }
+    @keyframes hudEdgeBreath {
+      0%, 100% { opacity: 0.52; }
+      50% { opacity: 0.95; }
+    }
+    .hud-dock-mark {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      cursor: pointer;
+      padding: 2px;
+      border-radius: 10px;
+      transition: transform 0.16s ease, background 0.16s ease;
+    }
+    .hud-dock-mark:hover {
+      background: rgba(255, 255, 255, 0.07);
+      transform: scale(1.05);
+    }
+    .hud-dock-ring-wrap {
+      position: relative;
+      width: 32px;
+      height: 32px;
+      display: grid;
+      place-items: center;
+    }
+    .hud-dock-ring-wrap svg.hud-ring-svg {
+      position: absolute;
+      inset: 0;
+      width: 32px;
+      height: 32px;
+      overflow: visible;
+    }
+    .hud-dock-logo {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      place-items: center;
+      width: 15px;
+      height: 15px;
+    }
+    .hud-dock-num {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      font-size: 9.5px;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: -0.02em;
+      color: rgba(245, 245, 247, 0.72);
+    }
+
+    .hud-hover-popover {
+      position: fixed;
+      right: 56px;
+      top: 50%;
+      width: 344px;
+      max-height: calc(100vh - 36px);
+      overflow-y: auto;
+      background: rgba(20, 20, 24, 0.94);
+      backdrop-filter: blur(26px) saturate(180%);
+      -webkit-backdrop-filter: blur(26px) saturate(180%);
+      border-radius: 16px;
+      padding: 12px;
+      box-shadow:
+        0 24px 60px rgba(0, 0, 0, 0.68),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.11);
+      color: #f5f5f7;
+      font-variant-numeric: tabular-nums;
+      z-index: 955;
+      opacity: 0;
+      transform: translate(10px, -50%) scale(0.975);
+      pointer-events: none;
+      transition:
+        opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+        transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .hud-hover-popover.open {
+      opacity: 1;
+      transform: translate(0, -50%) scale(1);
+      pointer-events: auto;
+    }
+    .hud-bento-card {
+      background: rgba(255, 255, 255, 0.048);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+      border-radius: 10px;
+      padding: 9px 10px;
+      margin-bottom: 8px;
+      transition: background 0.15s ease;
+    }
+    .hud-bento-card.clickable { cursor: pointer; }
+    .hud-bento-card.clickable:hover { background: rgba(255, 255, 255, 0.075); }
+    .hud-bento-hdr {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .hud-bento-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #f5f5f7;
+      letter-spacing: -0.01em;
+    }
+    .hud-plan-tag {
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.08);
+      color: rgba(245, 245, 247, 0.72);
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+    }
+    .hud-bento-acct {
+      font-size: 10.5px;
+      color: #98989d;
+      max-width: 130px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .hud-q-row {
+      display: grid;
+      grid-template-columns: 58px 1fr auto;
+      align-items: center;
+      gap: 8px;
+      padding: 3px 0;
+      font-size: 11.5px;
+    }
+    .hud-q-lbl {
+      color: rgba(245, 245, 247, 0.78);
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .hud-q-track {
+      height: 4px;
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 999px;
+      overflow: hidden;
+      position: relative;
+    }
+    .hud-q-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .hud-q-fill.healthy { background: #3ddc84; }
+    .hud-q-fill.warning { background: #ffd23f; }
+    .hud-q-fill.critical { background: #ff453a; }
+    .hud-q-fill.stale { background: #8e8e93; }
+    .hud-pace-tick {
+      position: absolute;
+      top: -1px;
+      bottom: -1px;
+      width: 1.5px;
+      background: rgba(255, 255, 255, 0.85);
+      pointer-events: none;
+    }
+    .hud-q-right {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      justify-content: flex-end;
+      white-space: nowrap;
+    }
+    .hud-q-val {
+      font-weight: 600;
+      color: #f5f5f7;
+      font-size: 11.5px;
+    }
+    .hud-q-rst {
+      font-size: 10px;
+      color: #98989d;
+    }
+    .hud-bal-line {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      padding: 3px 0;
+      font-size: 11.5px;
+    }
+    .hud-panel-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-top: 6px;
+      margin-top: 2px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 11px;
+    }
+    .hud-foot-btn {
+      background: transparent;
+      border: 0;
+      color: #98989d;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 3px 7px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.14s, color 0.14s;
+    }
+    .hud-foot-btn:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: #f5f5f7;
+    }
+    .hud-foot-btn.active {
+      background: rgba(255, 255, 255, 0.12);
+      color: #f5f5f7;
+    }
+    .hud-ext-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 11px; margin-top: 10px;
+    }
+    .hud-ext-card {
+      background: rgba(16, 23, 38, 0.85); border: 1px solid var(--border);
+      border-radius: 10px; padding: 11px; display: flex; flex-direction: column; gap: 6px;
+    }
+
     /* === Center Main Column (Codex Workspace / Billing / Knowledge) === */
     .main-col {
       display: flex; flex-direction: column; height: 100vh; min-height: 0;
@@ -1154,7 +1416,7 @@
         <div id="recentWsList"></div>
       </div>
 
-      <!-- BOTTOM-LEFT BILLING USAGE DIAL (用量轮盘) -->
+      <!-- BOTTOM-LEFT BILLING USAGE DIAL (轮盘) -->
       <div class="billing-wheel-card" id="billingWheelCard" title="点击查看完整模型计费与校准中心">
         <div class="wheel-header">
           <span>BILLING 用量轮盘</span>
@@ -1180,6 +1442,10 @@
         <div class="wheel-vip-strip" id="wheelVipStrip"></div>
       </div>
     </aside>
+
+    <!-- RIGHT-EDGE AGENT HUD SIMPLE MODE DOCK + EXPANDABLE HOVER PANEL -->
+    <div class="hud-edge-dock" id="agentHudEdgeDock" aria-label="Agent HUD 用量侧边条"></div>
+    <div class="hud-hover-popover" id="hudHoverPopover" aria-hidden="true"></div>
 
     <!-- ==================== CENTER MAIN WORKSPACE ==================== -->
     <main class="main-col">
@@ -1285,11 +1551,23 @@
       <!-- VIEW 2: FULL BILLING CENTER -->
       <section class="main-pane" id="view-billing">
         <header class="codex-header">
-          <strong>💳 模型计费、余额校准与官方控制台直达</strong>
-          <button class="mini-btn" id="refreshBillingBtn">立即刷新</button>
+          <strong>💳 Agent HUD 全机配额、API 实时账本与会员回本中心</strong>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="mini-btn" id="hudDisplayModeBtn" type="button" title="切换配额百分比显示口径（已用% / 剩余%）">显示：已用%</button>
+            <button class="mini-btn" id="refreshAgyQuotaBtn" type="button" title="按需执行一次 agy -p /usage 查询 Google Antigravity 官方配额">⚡ 查 AGY 配额</button>
+            <button class="mini-btn primary" id="refreshBillingBtn">↻ 刷新全机配额与余额</button>
+          </div>
         </header>
         <div class="scroll-pane">
           <section class="kpi-grid" id="kpiGrid"></section>
+          <div class="panel" id="allMachineHudPanel">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+              <strong>🌐 全机 24 小时 Token 消耗分布（SWE + ~/.claude + ~/.codex）与会员回本估算</strong>
+              <span style="font-size:11px;color:var(--muted);" id="allMachineSummaryHint">正在扫描本地会话日志...</span>
+            </div>
+            <div id="hud24hFullChart"></div>
+            <div class="hud-ext-grid" id="hudExternalSourcesGrid"></div>
+          </div>
           <section class="accounts-grid" id="accountsGrid"></section>
           <div class="panel" id="vipBillingPanel">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
@@ -2084,20 +2362,263 @@
       btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
 
-    // === Bottom-Left Billing Usage Wheel (轮盘) ===
+    // === Agent HUD Simple Mode Edge Dock & Frosted Bento Hover Panel ===
+    let currentHud = null;
+    let hudQuotaDisplay = (typeof localStorage !== "undefined" && localStorage.getItem("sweHudQuotaDisplay") === "remaining")
+      ? "remaining"
+      : "used"; // "used" | "remaining"
+    let hudMetricView = "percent"; // "percent" | "burn" | "pace"
+    let hudHoverCloseTimer = null;
+    let hudRefreshing = false;
+
+    function fmtMoney(amount, currency = "USD", digits = 2) {
+      const num = Number(amount || 0);
+      if (currency === "CNY") return `¥${num.toFixed(digits)}`;
+      return fmtUsd(num, digits);
+    }
+
+    function fmtCountdownTo(isoStr) {
+      if (!isoStr) return "";
+      const targetMs = Date.parse(isoStr);
+      if (!Number.isFinite(targetMs)) return "";
+      const diffSec = Math.round((targetMs - Date.now()) / 1000);
+      if (diffSec <= 0) return "即将重置";
+      if (diffSec < 3600) return `${Math.max(1, Math.floor(diffSec / 60))}m`;
+      if (diffSec < 86400) {
+        const h = Math.floor(diffSec / 3600);
+        const m = Math.floor((diffSec % 3600) / 60);
+        return m > 0 ? `${h}h ${m}m` : `${h}h`;
+      }
+      const d = Math.floor(diffSec / 86400);
+      const h = Math.floor((diffSec % 86400) / 3600);
+      return h > 0 ? `${d}d ${h}h` : `${d}d`;
+    }
+
+    function fmtQuotaPctText(usedPct) {
+      const u = Math.max(0, Math.min(100, Number(usedPct || 0)));
+      return hudQuotaDisplay === "remaining" ? `${(100 - u).toFixed(0)}%` : `${u.toFixed(0)}%`;
+    }
+
+    function quotaBarShare(usedPct) {
+      const u = Math.max(0, Math.min(100, Number(usedPct || 0)));
+      return hudQuotaDisplay === "remaining" ? (100 - u) : u;
+    }
+
+    function hudLevelColor(status) {
+      if (status === "critical") return "#ff453a";
+      if (status === "warning") return "#ffd23f";
+      if (status === "healthy") return "#3ddc84";
+      return "#8e8e93";
+    }
+
+    function syncHudDisplayBtn() {
+      const btn = document.getElementById("hudDisplayModeBtn");
+      if (btn) btn.textContent = hudQuotaDisplay === "remaining" ? "显示：剩余%" : "显示：已用%";
+    }
+
+    function toggleHudQuotaDisplay() {
+      hudQuotaDisplay = hudQuotaDisplay === "used" ? "remaining" : "used";
+      try { localStorage.setItem("sweHudQuotaDisplay", hudQuotaDisplay); } catch {}
+      syncHudDisplayBtn();
+      renderAgentHudEdgeDock();
+      renderHudPopover();
+      if (currentCliWorkers) renderCliWorkersWidgets(currentCliWorkers);
+    }
+
+    function cycleHudMetricView() {
+      const order = ["percent", "burn", "pace"];
+      hudMetricView = order[(order.indexOf(hudMetricView) + 1) % order.length];
+      renderHudPopover();
+    }
+
+    function fmtHudWindowMetric(w) {
+      // The reading predates the window's reset: the old percentage no longer applies.
+      if (w.reset_elapsed) return `<span style="color:#98989d;">已重置</span>`;
+      if (hudMetricView === "burn") {
+        if (w.burn_rate_pct_per_hour != null && w.burn_rate_pct_per_hour > 0) {
+          const rateTxt = `${Number(w.burn_rate_pct_per_hour).toFixed(1)}%/h`;
+          if (w.before_reset && w.exhausts_at) {
+            return `<span style="color:#ff453a;">${escapeHtml(rateTxt)}</span>`;
+          }
+          return escapeHtml(rateTxt);
+        }
+        return `<span style="color:#98989d;">--</span>`;
+      }
+      if (hudMetricView === "pace") {
+        if (w.pace_delta_pct != null && w.pace_status !== "unknown") {
+          const d = Number(w.pace_delta_pct);
+          const col = w.pace_status === "ahead" ? "#ffd23f" : (w.pace_status === "behind" ? "#3ddc84" : "#f5f5f7");
+          return `<span style="color:${col};">${d >= 0 ? "+" : ""}${d.toFixed(0)}%</span>`;
+        }
+        return escapeHtml(fmtQuotaPctText(w.used_pct));
+      }
+      return escapeHtml(fmtQuotaPctText(w.used_pct));
+    }
+
+    // Exact agent-hud-open segmented ring SVG path builder (arcs.ts)
+    function hudArcPath(cx, r, startDeg, endDeg) {
+      const span = endDeg - startDeg;
+      if (span < 0.05 || r <= 0) return "";
+      const pt = (deg) => {
+        const rad = (deg * Math.PI) / 180;
+        return `${(cx + r * Math.sin(rad)).toFixed(2)} ${(cx - r * Math.cos(rad)).toFixed(2)}`;
+      };
+      if (span >= 359.95) {
+        return `M${pt(startDeg)}A${r.toFixed(2)} ${r.toFixed(2)} 0 1 1 ${pt(startDeg + 180)}A${r.toFixed(2)} ${r.toFixed(2)} 0 1 1 ${pt(startDeg)}Z`;
+      }
+      return `M${pt(startDeg)}A${r.toFixed(2)} ${r.toFixed(2)} 0 ${span > 180 ? 1 : 0} 1 ${pt(endDeg)}`;
+    }
+
+    function renderSegmentedRingSvg(items, size = 32, strokeWidth = 2.6) {
+      const list = Array.isArray(items) && items.length ? items.slice(0, 4) : [{ percent: 0, color: "#8e8e93", empty: true }];
+      const n = list.length;
+      const cx = size / 2;
+      const r = cx - strokeWidth / 2 - 0.5;
+      const spansByN = {
+        1: [[0, 360]],
+        2: [[-90, 90], [90, 270]],
+        3: [[-60, 60], [60, 180], [180, 300]],
+        4: [[-90, 0], [0, 90], [90, 180], [180, 270]],
+      };
+      const spans = spansByN[n] || spansByN[1];
+      const inset = n === 1 ? 0 : ((2.6 + strokeWidth) / 2 / r) * (180 / Math.PI);
+      const trackCol = "rgba(255,255,255,0.14)";
+      const paths = spans.map(([rawS, rawE], i) => {
+        const s = rawS + inset;
+        const e = rawE - inset;
+        const item = list[i];
+        const share = item.empty ? 0 : Math.max(0, Math.min(100, Number(item.percent || 0)));
+        const fillE = s + ((e - s) * share) / 100;
+        const whole = (e - s) >= 359.9;
+        const cap = whole ? "butt" : "round";
+        let out = `<path d="${hudArcPath(cx, r, s, e)}" fill="none" stroke="${trackCol}" stroke-width="${strokeWidth}" stroke-linecap="${cap}"></path>`;
+        if (share > 0.5) {
+          out += `<path d="${hudArcPath(cx, r, s, fillE)}" fill="none" stroke="${item.color}" stroke-width="${strokeWidth}" stroke-linecap="round"></path>`;
+        }
+        return out;
+      }).join("");
+      return `<svg class="hud-ring-svg" viewBox="0 0 ${size} ${size}" aria-hidden="true">${paths}</svg>`;
+    }
+
+    function renderHud24hSvg(bars, width = 320, height = 46) {
+      const items = Array.isArray(bars) ? bars : [];
+      if (!items.length) return `<div style="font-size:10.5px;color:#98989d;padding:6px 0;">暂无 24h Token 记录</div>`;
+      const maxTok = Math.max(...items.map((b) => Number(b.total_tokens || 0)), 1);
+      const pL = 2, pR = 2, pT = 4, pB = 13;
+      const plotW = width - pL - pR, plotH = height - pT - pB;
+      const step = plotW / items.length;
+      const bw = Math.max(4, Math.min(10, step * 0.64));
+      const cols = items.map((b, i) => {
+        const x = pL + i * step + (step - bw) / 2;
+        const tot = Number(b.total_tokens || 0);
+        const sweH = (Number(b.swe_tokens || 0) / maxTok) * plotH;
+        const claudeH = (Number(b.claude_tokens || 0) / maxTok) * plotH;
+        const codexH = (Number(b.codex_tokens || 0) / maxTok) * plotH;
+        let curY = pT + plotH;
+        let rects = `<rect x="${x.toFixed(1)}" y="${pT}" width="${bw.toFixed(1)}" height="${plotH}" rx="1.5" fill="rgba(255,255,255,0.04)"></rect>`;
+        if (sweH > 0.4) {
+          curY -= sweH;
+          rects += `<rect x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1.5, sweH).toFixed(1)}" rx="1.5" fill="#60a5fa"></rect>`;
+        }
+        if (claudeH > 0.4) {
+          curY -= claudeH;
+          rects += `<rect x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1.5, claudeH).toFixed(1)}" rx="1.5" fill="#c084fc"></rect>`;
+        }
+        if (codexH > 0.4) {
+          curY -= codexH;
+          rects += `<rect x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1.5, codexH).toFixed(1)}" rx="1.5" fill="#2dd4bf"></rect>`;
+        }
+        const tip = `${b.hour_label} · ${fmtCompact(tot)} tok (SWE ${fmtCompact(b.swe_tokens || 0)} · Claude ${fmtCompact(b.claude_tokens || 0)} · Codex ${fmtCompact(b.codex_tokens || 0)})`;
+        const lbl = (i % 6 === 0 || i === items.length - 1)
+          ? `<text x="${(x + bw / 2).toFixed(1)}" y="${height - 1}" fill="#6e6e73" font-size="8" text-anchor="middle" font-family="monospace">${escapeHtml((b.hour_label || "").slice(0, 2))}</text>`
+          : "";
+        return `<g><title>${escapeHtml(tip)}</title>${rects}${lbl}</g>`;
+      }).join("");
+      return `<svg viewBox="0 0 ${width} ${height}" style="width:100%;height:auto;display:block;">${cols}</svg>`;
+    }
+
+    function renderAgentHudEdgeDock() {
+      const dock = document.getElementById("agentHudEdgeDock");
+      if (!dock) return;
+      const hud = currentHud;
+      const vendors = (hud && Array.isArray(hud.vendors)) ? hud.vendors : [
+        { vendor: "claude", brand: "claude", title: "Claude Code", status: "stale", windows: [] },
+        { vendor: "codex", brand: "gpt", title: "Codex", status: "stale", windows: [] },
+        { vendor: "antigravity", brand: "gemini", title: "Antigravity", status: "stale", windows: [] },
+      ];
+
+      const rimColors = [];
+      const marksHtml = vendors.map((v) => {
+        const wins = Array.isArray(v.windows) ? v.windows : [];
+        const hasWins = wins.length > 0;
+        const ringItems = hasWins
+          ? wins.slice(0, 4).map((w) => ({
+              percent: quotaBarShare(w.used_pct),
+              color: hudLevelColor(w.status),
+            }))
+          : [{ percent: 0, color: "#8e8e93", empty: true }];
+        const levelCol = hudLevelColor(v.status);
+        rimColors.push(levelCol);
+        const numText = hasWins && v.tightest_used_pct != null
+          ? fmtQuotaPctText(v.tightest_used_pct)
+          : "--";
+        const numStyle = (v.status === "warning" || v.status === "critical")
+          ? `color:${levelCol};`
+          : "";
+        return `
+          <div class="hud-dock-mark" onclick="switchView('billing')" title="${escapeHtml(v.title)}">
+            <div class="hud-dock-ring-wrap">
+              ${renderSegmentedRingSvg(ringItems, 32, 2.5)}
+              <div class="hud-dock-logo">${renderBrandIcon(v.brand, 14)}</div>
+            </div>
+            <span class="hud-dock-num" style="${numStyle}">${escapeHtml(numText)}</span>
+          </div>
+        `;
+      }).join("");
+
+      // Optional compact API Balance mark when live/calibrated balance exists
+      let balMark = "";
+      const calAccs = (currentBilling?.accounts || []).filter((a) => !a.is_local_free && (a.baseline_balance_usd !== null || a.mode === "live_api"));
+      if (calAccs.length > 0) {
+        const firstAcc = calAccs[0];
+        const isLive = firstAcc.mode === "live_api" && firstAcc.live_balance != null;
+        const balTxt = isLive
+          ? (firstAcc.live_currency === "CNY" ? `¥${Math.round(firstAcc.live_balance)}` : `$${Math.round(firstAcc.live_balance)}`)
+          : `$${Math.round(Number(currentBilling.total_remaining_usd || 0))}`;
+        const balStatus = calAccs.some((a) => a.status === "critical") ? "critical" : (calAccs.some((a) => a.status === "warning") ? "warning" : "healthy");
+        const balCol = hudLevelColor(balStatus);
+        rimColors.push(balCol);
+        const balPct = firstAcc.remaining_pct != null ? firstAcc.remaining_pct : 80;
+        balMark = `
+          <div class="hud-dock-mark" onclick="switchView('billing')" title="API 账户余额">
+            <div class="hud-dock-ring-wrap">
+              ${renderSegmentedRingSvg([{ percent: balPct, color: balCol }], 32, 2.5)}
+              <div class="hud-dock-logo" style="font-size:11px;font-weight:700;color:#f5f5f7;">$</div>
+            </div>
+            <span class="hud-dock-num" style="${balStatus !== "healthy" ? `color:${balCol};` : ""}">${escapeHtml(balTxt)}</span>
+          </div>
+        `;
+      }
+
+      const rimGrad = rimColors.length > 1
+        ? `linear-gradient(180deg, ${rimColors.join(", ")})`
+        : (rimColors[0] || "#3ddc84");
+      dock.innerHTML = `<div class="hud-edge-rim" style="background:${rimGrad};"></div>${marksHtml}${balMark}`;
+    }
+
     function renderBillingWheel(snap) {
+      if (snap && snap.hud) currentHud = snap.hud;
       const svg = document.getElementById("billingWheelSvg");
       const r = 40;
       const circ = 2 * Math.PI * r;
-
       let arcsHtml = `<circle cx="50" cy="50" r="${r}" fill="none" stroke="#1e2a40" stroke-width="9"></circle>`;
-      const calibratedAccounts = (snap.accounts || []).filter((a) => !a.is_local_free && a.baseline_balance_usd !== null);
+      const calibratedAccounts = (snap.accounts || []).filter((a) => !a.is_local_free && (a.baseline_balance_usd !== null || a.mode === "live_api"));
 
-      if (calibratedAccounts.length > 0) {
-        const totalBase = calibratedAccounts.reduce((s, a) => s + Number(a.baseline_balance_usd || 0), 0);
+      if (calibratedAccounts.length > 0 && snap.total_remaining_usd !== null) {
+        const totalBase = calibratedAccounts.reduce((s, a) => s + Number(a.baseline_balance_usd || a.live_balance || 0), 0);
         const totalRem = Number(snap.total_remaining_usd || 0);
-        const pct = totalBase > 0 ? Math.max(0, Math.min(1, totalRem / totalBase)) : 0;
-        const strokeColor = pct <= 0.15 ? "#ef4444" : (pct <= 0.35 ? "#f59e0b" : "#22c55e");
+        const pct = totalBase > 0 ? Math.max(0, Math.min(1, totalRem / totalBase)) : 0.8;
+        const strokeColor = pct <= 0.15 ? "#ff453a" : (pct <= 0.35 ? "#ffd23f" : "#3ddc84");
         const dash = (pct * circ).toFixed(2);
         arcsHtml += `
           <circle cx="50" cy="50" r="${r}" fill="none" stroke="${strokeColor}" stroke-width="9"
@@ -2107,7 +2628,6 @@
         document.getElementById("wheelMainAmt").textContent = fmtUsd(totalRem, 2);
         document.getElementById("wheelSubLbl").textContent = `剩余 ${(pct * 100).toFixed(0)}%`;
       } else {
-        // Multi-provider share wheel when uncalibrated
         const cloudAccounts = (snap.accounts || []).filter((a) => !a.is_local_free);
         const totalSp = Number(snap.total_spend_usd || 0);
         if (totalSp > 0) {
@@ -2126,10 +2646,8 @@
             offset += len;
           }
         } else {
-          // Subtle standby triad arc (Claude / GPT / Gemini)
           const seg = circ / 3 - 4;
-          const colors = ["#e07a5f", "#e2e8f0", "#60a5fa"];
-          colors.forEach((col, i) => {
+          ["#e07a5f", "#e2e8f0", "#60a5fa"].forEach((col, i) => {
             arcsHtml += `
               <circle cx="50" cy="50" r="${r}" fill="none" stroke="${col}" stroke-opacity="0.55" stroke-width="8"
                 stroke-dasharray="${seg.toFixed(1)} ${circ.toFixed(1)}"
@@ -2153,7 +2671,157 @@
         return `<span class="wheel-dot-chip"><i class="dot-sq" style="background:${col};"></i>${escapeHtml(shortName)}</span>`;
       }).join("");
       document.getElementById("wheelProviderDots").innerHTML = dotsHtml;
+
+      renderAgentHudEdgeDock();
+      renderHudPopover();
     }
+
+    function renderHudPopover() {
+      const pop = document.getElementById("hudHoverPopover");
+      if (!pop) return;
+      const hud = currentHud;
+      const vendors = (hud && Array.isArray(hud.vendors)) ? hud.vendors : [];
+      const calAccs = (currentBilling?.accounts || []).filter((a) => !a.is_local_free && (a.baseline_balance_usd !== null || a.mode === "live_api"));
+
+      const vendorCards = vendors.map((v) => {
+        const wins = Array.isArray(v.windows) ? v.windows : [];
+        const planHtml = v.plan ? `<span class="hud-plan-tag">${escapeHtml(v.plan)}</span>` : "";
+        const acctHtml = v.account_label ? `<span class="hud-bento-acct">${escapeHtml(v.account_label)}</span>` : "";
+        let rowsHtml = "";
+        if (wins.length > 0) {
+          rowsHtml = wins.map((w) => {
+            const fillPct = quotaBarShare(w.used_pct);
+            const rstTxt = w.reset_elapsed ? "等待新读数" : fmtCountdownTo(w.reset_at);
+            const paceTick = (w.expected_used_pct != null && hudQuotaDisplay === "used")
+              ? `<span class="hud-pace-tick" style="left:${Math.max(1, Math.min(99, Number(w.expected_used_pct))).toFixed(1)}%;"></span>`
+              : "";
+            return `
+              <div class="hud-q-row">
+                <span class="hud-q-lbl">${escapeHtml(w.short_label || w.name)}</span>
+                <div class="hud-q-track">
+                  <div class="hud-q-fill ${escapeHtml(w.status || "healthy")}" style="width:${fillPct.toFixed(1)}%;"></div>
+                  ${paceTick}
+                </div>
+                <span class="hud-q-right">
+                  <span class="hud-q-val">${fmtHudWindowMetric(w)}</span>
+                  ${rstTxt ? `<span class="hud-q-rst">${escapeHtml(rstTxt)}</span>` : ""}
+                </span>
+              </div>
+            `;
+          }).join("");
+          if (v.notice) {
+            rowsHtml += `<div style="font-size:10px;color:#6e6e73;margin-top:4px;">${escapeHtml(v.notice)}</div>`;
+          }
+        } else {
+          const agyAct = v.vendor === "antigravity" && v.installed
+            ? `<button type="button" class="hud-foot-btn active" style="margin-top:5px;" onclick="event.stopPropagation(); triggerHudRefresh(true)">按需查询 /usage</button>`
+            : "";
+          rowsHtml = `<div style="font-size:11px;color:#98989d;line-height:1.4;">${escapeHtml(v.notice || "暂无官方配额数据")}</div>${agyAct}`;
+        }
+        return `
+          <div class="hud-bento-card ${wins.length > 0 ? "clickable" : ""}" ${wins.length > 0 ? 'onclick="event.stopPropagation(); cycleHudMetricView()" title="点击切换：百分比 / 燃烧率 / 配速"' : ""}>
+            <div class="hud-bento-hdr">
+              <div class="hud-bento-title">${renderBrandIcon(v.brand, 14)}<span>${escapeHtml(v.title)}</span>${planHtml}</div>
+              ${acctHtml}
+            </div>
+            ${rowsHtml}
+          </div>
+        `;
+      }).join("");
+
+      const balanceCard = calAccs.length > 0 ? `
+        <div class="hud-bento-card">
+          <div class="hud-bento-hdr" style="margin-bottom:4px;">
+            <span class="hud-bento-title" style="font-size:11.5px;color:#98989d;">余额</span>
+            <span style="font-size:10px;color:#6e6e73;">API / 中转</span>
+          </div>
+          ${calAccs.slice(0, 4).map((a) => {
+            const isLive = a.mode === "live_api" && a.live_balance != null;
+            const amtStr = isLive ? fmtMoney(a.live_balance, a.live_currency, 2) : fmtUsd(a.estimated_remaining_usd, 2);
+            const col = hudLevelColor(a.status);
+            return `<div class="hud-bal-line"><span style="color:rgba(245,245,247,0.85);">${escapeHtml(a.display_name)}</span><span style="font-weight:600;color:${col};">${amtStr}</span></div>`;
+          }).join("")}
+        </div>
+      ` : "";
+
+      const tok24 = Number(hud?.tokens_24h_total || 0);
+      const usd24 = Number(hud?.equiv_usd_24h_total || 0);
+      const metricLabel = hudMetricView === "burn" ? "燃烧率" : (hudMetricView === "pace" ? "配速" : (hudQuotaDisplay === "remaining" ? "剩余%" : "已用%"));
+
+      pop.innerHTML = `
+        ${vendorCards}
+        ${balanceCard}
+        <div class="hud-bento-card" style="margin-bottom:6px;">
+          <div class="hud-bento-hdr" style="margin-bottom:3px;">
+            <span class="hud-bento-title" style="font-size:11.5px;color:#98989d;">近 24 小时 Tokens</span>
+            <span style="font-size:11px;font-weight:600;color:#f5f5f7;">${fmtCompact(tok24)} <span style="color:#98989d;font-weight:500;">· ${fmtUsd(usd24, 2)}</span></span>
+          </div>
+          ${renderHud24hSvg(hud?.hourly_bars_24h, 316, 46)}
+        </div>
+        <div class="hud-panel-footer">
+          <div style="display:flex;gap:2px;">
+            <button type="button" class="hud-foot-btn ${hudMetricView !== "percent" ? "active" : ""}" onclick="event.stopPropagation(); cycleHudMetricView()">${escapeHtml(metricLabel)}</button>
+            <button type="button" class="hud-foot-btn" onclick="event.stopPropagation(); toggleHudQuotaDisplay()">${hudQuotaDisplay === "remaining" ? "切已用" : "切剩余"}</button>
+            <button type="button" class="hud-foot-btn" onclick="event.stopPropagation(); triggerHudRefresh(false)">${hudRefreshing ? "刷新中…" : "刷新"}</button>
+          </div>
+          <button type="button" class="hud-foot-btn" style="color:#0a84ff;" onclick="event.stopPropagation(); switchView('billing'); scheduleCloseHudPopover();">计费中心 ↗</button>
+        </div>
+      `;
+    }
+
+    async function triggerHudRefresh(includeAgy = false) {
+      if (hudRefreshing) return;
+      hudRefreshing = true;
+      renderHudPopover();
+      try {
+        const resp = await fetch("/api/hud/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ include_agy: Boolean(includeAgy) }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.hud) currentHud = data.hud;
+          if (data.cli_workers) {
+            currentCliWorkers = data.cli_workers;
+            renderCliWorkersWidgets(currentCliWorkers);
+          }
+          if (data.billing) renderBillingFull(data.billing);
+        }
+      } catch (err) {
+        console.error("HUD refresh error:", err);
+      } finally {
+        hudRefreshing = false;
+        renderAgentHudEdgeDock();
+        renderHudPopover();
+      }
+    }
+
+    function openHudPopover() {
+      if (hudHoverCloseTimer) { clearTimeout(hudHoverCloseTimer); hudHoverCloseTimer = null; }
+      const pop = document.getElementById("hudHoverPopover");
+      if (pop) {
+        renderHudPopover();
+        pop.classList.add("open");
+        pop.setAttribute("aria-hidden", "false");
+      }
+    }
+
+    function scheduleCloseHudPopover() {
+      if (hudHoverCloseTimer) clearTimeout(hudHoverCloseTimer);
+      hudHoverCloseTimer = setTimeout(() => {
+        const pop = document.getElementById("hudHoverPopover");
+        if (pop) {
+          pop.classList.remove("open");
+          pop.setAttribute("aria-hidden", "true");
+        }
+      }, 180);
+    }
+
+    document.getElementById("agentHudEdgeDock")?.addEventListener("mouseenter", openHudPopover);
+    document.getElementById("agentHudEdgeDock")?.addEventListener("mouseleave", scheduleCloseHudPopover);
+    document.getElementById("hudHoverPopover")?.addEventListener("mouseenter", openHudPopover);
+    document.getElementById("hudHoverPopover")?.addEventListener("mouseleave", scheduleCloseHudPopover);
 
     document.getElementById("billingWheelCard").addEventListener("click", (e) => {
       if (e.target.id === "quickCalBtn") return;
@@ -2163,6 +2831,9 @@
       e.stopPropagation();
       openQuickCalibrateModal();
     });
+    document.getElementById("hudDisplayModeBtn")?.addEventListener("click", toggleHudQuotaDisplay);
+    document.getElementById("refreshAgyQuotaBtn")?.addEventListener("click", () => triggerHudRefresh(true));
+    renderAgentHudEdgeDock();
 
     // === Auto-Expanding Multi-Seat Stardew Studio + On-Demand Pop-up Cubicles ===
     let stageViewMode = "pixel"; // "pixel" | "card"
@@ -4839,67 +5510,108 @@
       if (cliSnap.routing_mode) syncRoutingModeUi(cliSnap.routing_mode);
       const seats = cliSnap.seats;
 
-      // 1. Compact strip inside Bottom-Left Billing Wheel Card
+      // 1. Compact strip inside Bottom-Left Billing Wheel Card (Official Quota + Local Fallback)
       const stripEl = document.getElementById("wheelVipStrip");
       if (stripEl) {
-        const header = `<div class="wheel-vip-title"><span>👑 会员 CLI 额度 (5h)</span><span>${cliSnap.active_ready_count}/3 就绪</span></div>`;
+        const modeTitle = hudQuotaDisplay === "remaining" ? "👑 会员官方剩余配额" : "👑 会员官方配额 (5h/7d)";
+        const header = `<div class="wheel-vip-title"><span>${modeTitle}</span><span>${cliSnap.active_ready_count}/3 就绪</span></div>`;
         const rows = seats.map((s) => {
           const isCd = s.status === "cooldown";
           const isOff = s.status === "disabled" || s.status === "not_installed";
-          const pct = isCd ? 100 : Math.max(0, Math.min(100, Number(s.window_pct || 0)));
-          const barCls = isCd ? "cooldown" : (isOff ? "off" : (pct >= 80 ? "warn" : ""));
-          const dotCol = isCd ? "#ef4444" : (isOff ? "#64748b" : "#22c55e");
-          const valText = isCd ? s.status_label : (isOff ? s.status_label : `${s.window_calls}/${s.window_limit}`);
+          const hasOff = s.official_used_pct != null && Array.isArray(s.official_windows) && s.official_windows.length > 0;
+          const usedPct = hasOff ? Number(s.official_used_pct) : Number(s.window_pct || 0);
+          const fillPct = isCd ? 100 : (hasOff ? quotaBarShare(usedPct) : Math.max(0, Math.min(100, usedPct)));
+          const barCls = isCd || usedPct >= 90 ? "cooldown" : (isOff ? "off" : (usedPct >= 70 ? "warn" : ""));
+          const dotCol = isCd || usedPct >= 90 ? "#ef4444" : (isOff ? "#64748b" : (usedPct >= 70 ? "#f59e0b" : "#22c55e"));
+          let valText = s.status_label;
+          if (!isCd && !isOff) {
+            valText = hasOff ? fmtQuotaPctText(usedPct) : `${s.window_calls}/${s.window_limit}`;
+          } else if (isOff && hasOff) {
+            valText = fmtQuotaPctText(usedPct);
+          }
           return `
             <div class="wheel-vip-row" onclick="event.stopPropagation(); openCliSeatModal('${escapeHtml(s.seat_id)}')" title="点击配置 ${escapeHtml(s.title)}">
               <span class="wheel-vip-name"><i class="dot-sq" style="background:${dotCol};flex-shrink:0;"></i>${escapeHtml(s.short_label)}</span>
-              <div class="wheel-vip-bar"><div class="wheel-vip-fill ${barCls}" style="width:${pct}%"></div></div>
-              <span class="wheel-vip-val ${isCd ? "cooldown" : ""}">${escapeHtml(valText)}</span>
+              <div class="wheel-vip-bar"><div class="wheel-vip-fill ${barCls}" style="width:${fillPct.toFixed(1)}%"></div></div>
+              <span class="wheel-vip-val ${isCd || s.official_exhausted ? "cooldown" : ""}">${escapeHtml(valText)}</span>
             </div>
           `;
         }).join("");
         stripEl.innerHTML = header + rows;
       }
 
-      // 2. Detailed VIP CLI Cards inside Billing Center Page
+      // 2. Detailed VIP CLI Cards inside Billing Center Page (Official Multi-Window + Burn Rate)
       const gridEl = document.getElementById("vipCliBillingGrid");
       if (gridEl) {
         const hintEl = document.getElementById("vipBillingSummaryHint");
         if (hintEl) {
-          hintEl.textContent = `已安装 ${cliSnap.installed_count}/3 · 就绪 ${cliSnap.active_ready_count} · 冷却 ${cliSnap.cooldown_count} · 今日调用 ${cliSnap.total_today_calls} 次`;
+          hintEl.textContent = `已安装 ${cliSnap.installed_count}/3 · 就绪 ${cliSnap.active_ready_count} · 冷却 ${cliSnap.cooldown_count} · 官方配额 ≥98% 自动预熔断切备用`;
         }
         gridEl.innerHTML = seats.map((s) => {
           const isCd = s.status === "cooldown";
           const isOff = s.status === "disabled" || s.status === "not_installed";
-          const pillCls = isCd ? "critical" : (s.status === "ready" ? "healthy" : "warning");
-          const barCls = isCd ? "critical" : (s.window_pct >= 80 ? "warning" : "healthy");
-          const pct = isCd ? 100 : Math.max(0, Math.min(100, Number(s.window_pct || 0)));
+          const offWins = Array.isArray(s.official_windows) ? s.official_windows : [];
+          const pillCls = isCd || s.official_exhausted ? "critical" : (s.status === "ready" ? "healthy" : "warning");
+          const planBadge = s.official_plan ? `<span class="hud-plan-tag" style="margin-left:5px;">${escapeHtml(s.official_plan)}</span>` : "";
+
+          let quotaBody = "";
+          if (offWins.length > 0) {
+            quotaBody = offWins.map((w) => {
+              const wShare = quotaBarShare(w.used_pct);
+              const wCls = w.status === "critical" ? "critical" : (w.status === "warning" ? "warning" : "healthy");
+              const rst = w.reset_elapsed ? "已重置 · 等待新读数" : fmtCountdownTo(w.reset_at);
+              const burnNote = (w.burn_rate_pct_per_hour != null && w.burn_rate_pct_per_hour > 0)
+                ? ` · 🔥 ${Number(w.burn_rate_pct_per_hour).toFixed(1)}%/h`
+                : "";
+              return `
+                <div style="margin-bottom:7px;">
+                  <div class="vip-cli-meta">
+                    <span>${escapeHtml(w.short_label || w.name)} <small style="opacity:0.8;">${escapeHtml(rst + burnNote)}</small></span>
+                    <strong class="mono" style="color:var(--text);">${w.reset_elapsed ? "--" : escapeHtml(fmtQuotaPctText(w.used_pct))}</strong>
+                  </div>
+                  <div class="bar-track" style="margin-top:3px;"><div class="bar-fill ${wCls}" style="width:${wShare.toFixed(1)}%"></div></div>
+                </div>
+              `;
+            }).join("");
+          } else {
+            const barCls = isCd ? "critical" : (s.window_pct >= 80 ? "warning" : "healthy");
+            const pct = isCd ? 100 : Math.max(0, Math.min(100, Number(s.window_pct || 0)));
+            quotaBody = `
+              <div class="vip-cli-meta">
+                <span>SWE 本地 ${s.window_hours}h 窗口</span>
+                <strong class="mono" style="color:var(--text);">${s.window_calls} / ${s.window_limit} (${s.window_pct}%)</strong>
+              </div>
+              <div class="bar-track" style="margin-top:5px;"><div class="bar-fill ${barCls}" style="width:${pct}%"></div></div>
+            `;
+          }
+          const subNotice = s.official_notice
+            ? `<div style="margin-top:4px;font-size:10px;color:var(--muted);">${escapeHtml(s.official_notice)}</div>`
+            : "";
+
           return `
             <div class="vip-cli-card ${isCd ? "cooldown" : (isOff ? "disabled" : "")}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                 <div style="display:flex;align-items:center;gap:7px;">
                   ${renderBrandIcon(s.brand, 18)}
                   <div>
-                    <div style="font-size:13px;font-weight:700;">👑 ${escapeHtml(s.title)}</div>
-                    <div style="font-size:10px;color:var(--muted);">${escapeHtml(s.provider_name)} · ${s.installed ? "已安装" : "未安装"}</div>
+                    <div style="font-size:13px;font-weight:700;display:flex;align-items:center;">👑 ${escapeHtml(s.title)}${planBadge}</div>
+                    <div style="font-size:10px;color:var(--muted);">${escapeHtml(s.official_account || s.provider_name)} · ${s.installed ? "已安装" : "未安装"}</div>
                   </div>
                 </div>
-                <span class="pill ${pillCls}">${escapeHtml(s.status_label)}</span>
+                <span class="pill ${pillCls}">${escapeHtml(s.official_exhausted ? "配额已满" : s.status_label)}</span>
               </div>
               <div class="balance-box" style="padding:8px 10px;">
-                <div class="vip-cli-meta">
-                  <span>${s.window_hours}h 窗口调用</span>
-                  <strong class="mono" style="color:var(--text);">${s.window_calls} / ${s.window_limit} (${s.window_pct}%)</strong>
-                </div>
-                <div class="bar-track" style="margin-top:5px;"><div class="bar-fill ${barCls}" style="width:${pct}%"></div></div>
+                ${quotaBody}
                 <div class="vip-cli-meta" style="margin-top:5px;">
-                  <span>今日 ${s.today_calls} 次</span>
-                  <span class="mono">Tokens ${fmtCompact(s.window_total_tokens)}</span>
+                  <span>SWE 今日 ${s.today_calls} 次</span>
+                  <span class="mono">SWE Tokens ${fmtCompact(s.window_total_tokens)}</span>
                 </div>
+                ${subNotice}
                 ${isCd && s.cooldown_reason ? `<div style="margin-top:5px;font-size:10px;color:#fca5a5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(s.cooldown_reason)}">⚠ ${escapeHtml(s.cooldown_reason)}</div>` : ""}
               </div>
               <div class="vip-cli-actions">
                 <button type="button" style="flex:1;justify-content:center;padding:5px 8px;" onclick="quickToggleCliSeat('${escapeHtml(s.seat_id)}', ${!s.enabled})">${s.enabled ? "⏸ 停用" : "▶ 启用"}</button>
+                ${s.seat_id === "cli_antigravity" && s.installed ? `<button type="button" style="padding:5px 8px;" onclick="triggerHudRefresh(true)">⚡ 查 /usage</button>` : ""}
                 ${isCd ? `<button type="button" class="warn" style="padding:5px 8px;" onclick="quickClearCliCooldown('${escapeHtml(s.seat_id)}')">解除冷却</button>` : ""}
                 <button type="button" class="primary" style="padding:5px 9px;" onclick="openCliSeatModal('${escapeHtml(s.seat_id)}')">⚙ 配置</button>
               </div>
@@ -6103,34 +6815,94 @@
       es.onerror = () => { dot.classList.remove("ok"); dot.title = "SSE 重连中..."; };
     }
 
-    // === Full Billing View + Calibration Modal ===
+    // === Full Billing View + All-Machine HUD + Calibration Modal ===
     function renderBillingFull(snap) {
       currentBilling = snap;
+      if (snap.hud) currentHud = snap.hud;
+      syncHudDisplayBtn();
       renderBillingWheel(snap);
 
-      const remText = snap.total_remaining_usd !== null ? fmtUsd(snap.total_remaining_usd, 2) : "待校准";
+      const hud = currentHud;
+      const ext = hud?.external || null;
+      const remText = snap.total_remaining_usd !== null ? fmtUsd(snap.total_remaining_usd, 2) : "待校准/直读";
+      const extMonthTok = Number(ext?.month_all_tokens || 0);
+      const extMonthUsd = Number(ext?.month_ext_equiv_usd || 0);
       document.getElementById("kpiGrid").innerHTML = `
-        <div class="kpi-card"><div class="kpi-label">估算总剩余余额</div><div class="kpi-value ${snap.total_remaining_usd !== null ? "green" : ""}">${remText}</div><div class="kpi-sub">已校准 ${snap.calibrated_accounts_count} 账户</div></div>
-        <div class="kpi-card"><div class="kpi-label">今日消耗</div><div class="kpi-value">${fmtUsd(snap.today_spend_usd)}</div><div class="kpi-sub">累计 ${fmtUsd(snap.total_spend_usd)}</div></div>
-        <div class="kpi-card"><div class="kpi-label">本月消耗</div><div class="kpi-value">${fmtUsd(snap.month_spend_usd)}</div><div class="kpi-sub">${snap.accounts.length} 个账户</div></div>
+        <div class="kpi-card"><div class="kpi-label">API 总剩余余额</div><div class="kpi-value ${snap.total_remaining_usd !== null ? "green" : ""}">${remText}</div><div class="kpi-sub">含实时直读与校准共 ${snap.calibrated_accounts_count} 账户</div></div>
+        <div class="kpi-card"><div class="kpi-label">SWE 今日 API 消耗</div><div class="kpi-value">${fmtUsd(snap.today_spend_usd)}</div><div class="kpi-sub">SWE 累计 ${fmtUsd(snap.total_spend_usd)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">SWE 本月 API 消耗</div><div class="kpi-value">${fmtUsd(snap.month_spend_usd)}</div><div class="kpi-sub">${snap.accounts.length} 个模型账户</div></div>
+        <div class="kpi-card"><div class="kpi-label">全机 30 天总 Token</div><div class="kpi-value cyan">${fmtCompact(extMonthTok)}</div><div class="kpi-sub">会员外部等价省下 ${fmtUsd(extMonthUsd, 2)}</div></div>
         <div class="kpi-card"><div class="kpi-label">Prompt Cache 节省</div><div class="kpi-value cyan">${fmtUsd(snap.total_cache_savings_usd)}</div><div class="kpi-sub">命中率 ${((snap.overall_cache_hit_rate || 0) * 100).toFixed(1)}%</div></div>
       `;
+
+      // Render All-Machine 24h Token Bars & External Sources Plan Value
+      const allHintEl = document.getElementById("allMachineSummaryHint");
+      if (allHintEl) {
+        if (ext) {
+          const pend = ext.pending_files > 0 ? ` · 后台续扫 ${ext.pending_files} 个大文件` : "";
+          allHintEl.textContent = `已增量索引 ${ext.indexed_files} 个 ~/.claude 与 ~/.codex 会话日志 · 今日全机 ${fmtCompact(ext.today_all_tokens)} tok${pend}`;
+        } else {
+          allHintEl.textContent = "等待本机日志增量扫描...";
+        }
+      }
+      const chart24El = document.getElementById("hud24hFullChart");
+      if (chart24El) {
+        chart24El.innerHTML = renderHud24hSvg(hud?.hourly_bars_24h || [], 680, 96);
+      }
+      const extGridEl = document.getElementById("hudExternalSourcesGrid");
+      if (extGridEl) {
+        const srcs = ext?.sources || [];
+        extGridEl.innerHTML = srcs.map((src) => {
+          const bIcon = renderBrandIcon(src.source === "claude" ? "claude" : "gpt", 17);
+          const paybackBadge = src.plan_payback_multiple != null
+            ? `<span class="pill healthy">${escapeHtml(src.plan_name || "订阅")} 已回本 ${Number(src.plan_payback_multiple).toFixed(2)}x</span>`
+            : `<span class="pill">${escapeHtml(src.plan_name || "按 API 挂牌价折算")}</span>`;
+          return `
+            <div class="hud-ext-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <div style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:13px;">${bIcon}<span>${escapeHtml(src.label)}</span></div>
+                ${paybackBadge}
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-top:2px;">
+                <span>30d 等价 API 价值：<strong class="mono" style="color:#86efac;">${fmtUsd(src.month_equiv_usd, 2)}</strong></span>
+                <span>今日等价：<strong class="mono" style="color:var(--text);">${fmtUsd(src.today_equiv_usd, 2)}</strong></span>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);">
+                <span>今日 <strong class="mono" style="color:var(--text);">${fmtCompact(src.today_tokens)}</strong> · 7d <strong class="mono" style="color:var(--text);">${fmtCompact(src.week_tokens)}</strong> · 30d <strong class="mono" style="color:var(--text);">${fmtCompact(src.month_tokens)}</strong></span>
+                <span>24h 活跃会话 ${src.active_sessions_24h} / ${src.sessions_count}</span>
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
 
       document.getElementById("accountsGrid").innerHTML = (snap.accounts || []).map((acc) => {
         const cls = acc.status || "uncalibrated";
         const safeUrl = safeHttpUrl(acc.billing_url);
-        let main = "未校准", sub = "点击「校准余额」开始实时扣减", pct = 0;
-        if (acc.is_local_free) { main = "$0.00"; sub = "本地零费用模型"; pct = 100; }
-        else if (acc.baseline_balance_usd !== null) {
+        let main = "未校准", sub = "点击「校准余额」或配置支持直读的 API Key", pct = 0;
+        if (acc.is_local_free) {
+          main = "$0.00"; sub = "本地零费用模型"; pct = 100;
+        } else if (acc.baseline_balance_usd !== null) {
           main = fmtUsd(acc.estimated_remaining_usd, 3);
           sub = `基准 ${fmtUsd(acc.baseline_balance_usd, 2)} − 已扣 ${fmtUsd(acc.spend_since_calibration_usd, 4)}`;
+          if (acc.live_balance !== null) {
+            sub += ` · 官方直读 ${fmtMoney(acc.live_balance, acc.live_currency, 2)}`;
+          }
           pct = acc.remaining_pct || 0;
+        } else if (acc.mode === "live_api" && acc.live_balance !== null) {
+          main = fmtMoney(acc.live_balance, acc.live_currency, 2);
+          sub = `🟢 API 实时余额直读 (${acc.live_source === "official_api" ? "官方接口" : "中转接口"})`;
+          pct = acc.status === "critical" ? 8 : (acc.status === "warning" ? 30 : 88);
+        }
+        if (acc.burn_rate_usd_per_day != null && acc.burn_rate_usd_per_day > 0) {
+          const runTxt = acc.runs_out_at ? ` · 预计 ${fmtCountdownTo(acc.runs_out_at).replace("后重置", "耗尽")}` : "";
+          sub += ` · 🔥 ${fmtUsd(acc.burn_rate_usd_per_day, 2)}/天${runTxt}`;
         }
         return `
           <div class="account-card ${cls}">
             <div style="display:flex;justify-content:space-between;align-items:center;">
               <strong>${escapeHtml(acc.display_name)}</strong>
-              <span class="pill ${cls}">${escapeHtml(STATUS_LABELS[cls] || cls)}</span>
+              <span class="pill ${cls}">${escapeHtml(acc.mode === "live_api" && acc.baseline_balance_usd === null ? "实时直读" : (STATUS_LABELS[cls] || cls))}</span>
             </div>
             <div class="balance-box">
               <div style="display:flex;justify-content:space-between;align-items:baseline;">
@@ -6162,7 +6934,7 @@
       }).join("");
       document.getElementById("dailyChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">${bars}</svg>`;
 
-      document.getElementById("ledgerFilesHint").textContent = `已扫描 ${snap.scanned_files.length} 个账本`;
+      document.getElementById("ledgerFilesHint").textContent = `已扫描 ${snap.scanned_files.length} 个 SWE 账本`;
       const ticks = snap.recent_ticks || [];
       document.getElementById("ticksBody").innerHTML = ticks.length ? ticks.map((t) => `
         <tr>
@@ -6180,7 +6952,7 @@
       const resp = await fetch("/api/billing/summary", { cache: "no-store" });
       if (resp.ok) renderBillingFull(await resp.json());
     }
-    document.getElementById("refreshBillingBtn").addEventListener("click", fetchBilling);
+    document.getElementById("refreshBillingBtn").addEventListener("click", () => triggerHudRefresh(false));
 
     function fillCalFields(acc) {
       document.getElementById("calAccountId").value = acc.account_id;

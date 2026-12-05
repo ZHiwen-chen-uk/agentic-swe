@@ -194,6 +194,10 @@ class SetCLIRoutingModeRequest(BaseModel):
     routing_mode: Literal["cli_first", "api_first"]
 
 
+class RefreshHudRequest(BaseModel):
+    include_agy: bool = False
+
+
 class UpdateGlobalSettingsRequest(BaseModel):
     ui_language: str | None = Field(default=None, max_length=24)
     enforce_chinese_ui_descriptions: bool | None = None
@@ -242,6 +246,26 @@ class DashboardApp:
                 raw_html = raw_html.replace(b"</head>", meta_tag, 1)
         self._html_bytes = raw_html
         self._mcp_server: Any = None
+
+    def _build_enriched_billing(
+        self,
+        *,
+        daily_window_days: int = 14,
+        recent_limit: int = 30,
+    ) -> dict[str, Any]:
+        if self.runtime is not None:
+            hud_snap = self.runtime.get_hud_snapshot()
+            snap = self.billing_service.build_snapshot(
+                daily_window_days=daily_window_days,
+                recent_limit=recent_limit,
+                live_balances=hud_snap.live_balances,
+                hud_payload=hud_snap.model_dump(),
+            )
+            return snap.model_dump()
+        return self.billing_service.build_snapshot(
+            daily_window_days=daily_window_days,
+            recent_limit=recent_limit,
+        ).model_dump()
 
     def _get_mcp_server(self) -> Any:
         if self._mcp_server is None and self.runtime is not None:
@@ -330,10 +354,20 @@ class DashboardApp:
                     return self._json_resp(
                         HTTPStatus.BAD_REQUEST, {"error": "Invalid query parameters."}
                     )
-                snap = self.billing_service.build_snapshot(
-                    daily_window_days=days, recent_limit=limit
+                return self._json_resp(
+                    HTTPStatus.OK,
+                    self._build_enriched_billing(daily_window_days=days, recent_limit=limit),
                 )
-                return self._json_resp(HTTPStatus.OK, snap.model_dump())
+
+            if path == "/api/hud/summary":
+                if self.runtime is None:
+                    return self._json_resp(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "Cockpit runtime not configured."},
+                    )
+                return self._json_resp(
+                    HTTPStatus.OK, self.runtime.get_hud_snapshot().model_dump()
+                )
 
             if path == "/api/cockpit/status":
                 if self.runtime is None:
@@ -436,13 +470,17 @@ class DashboardApp:
                     )
                 except (ValidationError, ValueError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                snap = self.billing_service.build_snapshot()
                 return self._json_resp(
                     HTTPStatus.OK,
-                    {"ok": True, "baseline": baseline.model_dump(), "snapshot": snap.model_dump()},
+                    {
+                        "ok": True,
+                        "baseline": baseline.model_dump(),
+                        "snapshot": self._build_enriched_billing(),
+                    },
                 )
 
             if self.runtime is None and path in (
+                "/api/hud/refresh",
                 "/api/runs/start",
                 "/api/runs/retry-node",
                 "/api/runs/reset",
@@ -480,6 +518,26 @@ class DashboardApp:
                         body=b"",
                     )
                 return self._json_resp(HTTPStatus.OK, mcp_reply)
+
+            if path == "/api/hud/refresh" and self.runtime is not None:
+                try:
+                    req = RefreshHudRequest.model_validate(raw_data)
+                except ValidationError as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                hud_snap = self.runtime.refresh_hud(include_agy=req.include_agy)
+                billing_snap = self.billing_service.build_snapshot(
+                    live_balances=hud_snap.live_balances,
+                    hud_payload=hud_snap.model_dump(),
+                )
+                return self._json_resp(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "hud": hud_snap.model_dump(),
+                        "billing": billing_snap.model_dump(),
+                        "cli_workers": self.runtime.cli_workers.build_status_snapshot(),
+                    },
+                )
 
             if path == "/api/cli_workers/mode" and self.runtime is not None:
                 try:
@@ -759,10 +817,13 @@ class DashboardApp:
             if not account_id:
                 return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": "Missing account_id."})
             deleted = self.billing_service.calibration_store.delete(account_id)
-            snap = self.billing_service.build_snapshot()
             return self._json_resp(
                 HTTPStatus.OK,
-                {"ok": True, "deleted": deleted, "snapshot": snap.model_dump()},
+                {
+                    "ok": True,
+                    "deleted": deleted,
+                    "snapshot": self._build_enriched_billing(),
+                },
             )
 
         return self._json_resp(
@@ -980,7 +1041,11 @@ def create_dashboard_server(
     """Build a full Phase 3 Cockpit DashboardServer from AppConfig + models.yaml."""
     cfg = AppConfig.load(project_root=project_root, models_yaml=models_yaml)
     service = BillingService.from_app_config(cfg, extra_scan_roots=extra_scan_roots)
-    runtime = CockpitRuntime(app_config=cfg, billing_service=service)
+    runtime = CockpitRuntime(
+        app_config=cfg,
+        billing_service=service,
+        enable_hud_background_probes=True,
+    )
     return DashboardServer(service, runtime=runtime, host=host, port=port)
 
 

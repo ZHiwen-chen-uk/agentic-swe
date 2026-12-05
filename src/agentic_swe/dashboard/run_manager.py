@@ -28,6 +28,7 @@ from agentic_swe.core.cli_workers import CLISubscriptionManager
 from agentic_swe.core.cost_tracker import BudgetWarningContext, CostTracker
 from agentic_swe.core.event_bus import EventBus, PipelineEvent
 from agentic_swe.core.global_settings import GlobalSettingsStore
+from agentic_swe.core.hud_ledger import AgentHudService, HudSnapshot
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.model_health import ModelHealthRegistry
 from agentic_swe.core.state import ApprovalDecision, ProjectState, TopologyMode
@@ -233,6 +234,8 @@ class CockpitRuntime:
         budget_dialog_fn: Callable[..., tuple[bool, float] | None] | None = None,
         cli_workers: CLISubscriptionManager | None = None,
         global_settings: GlobalSettingsStore | None = None,
+        hud_service: AgentHudService | None = None,
+        enable_hud_background_probes: bool = False,
         allowed_workspace_roots: list[str | Path] | None = None,
     ) -> None:
         self.app_config = app_config
@@ -276,6 +279,17 @@ class CockpitRuntime:
         )
         self.global_settings = global_settings or GlobalSettingsStore(
             storage_path=app_config.paths.workspace_root / "global_settings.json"
+        )
+        self.hud_service = hud_service or AgentHudService(
+            workspace_root=app_config.paths.workspace_root,
+            registry=app_config.registry,
+            swe_scan_roots=self.billing_service.scan_roots,
+            home_dir=(
+                None
+                if enable_hud_background_probes
+                else (app_config.paths.workspace_root / "_isolated_hud_home")
+            ),
+            enable_background_probes=enable_hud_background_probes,
         )
         self._allowed_workspace_roots: list[Path] | None = (
             [Path(p).expanduser().resolve() for p in allowed_workspace_roots]
@@ -1667,6 +1681,7 @@ class CockpitRuntime:
             except (ValueError, OSError):
                 if mcp_bridge is not None:
                     mcp_bridge.close()
+                self.hud_service.notify_turn_finished()
                 with self._lock:
                     self._running = False
                 raise
@@ -1740,6 +1755,7 @@ class CockpitRuntime:
                 )
                 if mcp_bridge is not None:
                     mcp_bridge.close()
+                self.hud_service.notify_turn_finished()
 
         t = threading.Thread(target=_worker, daemon=True, name=f"pipeline-{run_id}")
         with self._lock:
@@ -2098,7 +2114,33 @@ class CockpitRuntime:
                                                    "clear_suspension": clear_suspension})
         return {"ok": True, "model_health": self.model_health.snapshot()}
 
+    def _sync_hud_to_cli_workers(self, hud_snap: HudSnapshot) -> None:
+        self.cli_workers.update_official_quotas(
+            {v.seat_id: v.model_dump() for v in hud_snap.vendors}
+        )
+
+    def get_hud_snapshot(self, *, trigger_background: bool = True) -> HudSnapshot:
+        self.hud_service.registry = self.app_config.registry
+        self.hud_service.swe_scan_roots = list(self.billing_service.scan_roots)
+        self.hud_service.set_binary_overrides(self.cli_workers.get_binary_overrides())
+        snap = self.hud_service.get_snapshot(trigger_background=trigger_background)
+        self._sync_hud_to_cli_workers(snap)
+        return snap
+
+    def refresh_hud(self, *, include_agy: bool = False) -> HudSnapshot:
+        self.hud_service.registry = self.app_config.registry
+        self.hud_service.swe_scan_roots = list(self.billing_service.scan_roots)
+        self.hud_service.set_binary_overrides(self.cli_workers.get_binary_overrides())
+        snap = self.hud_service.refresh_now(
+            allow_engine_probe=True,
+            explicit_agy=include_agy,
+            probe_balances=True,
+        )
+        self._sync_hud_to_cli_workers(snap)
+        return snap
+
     def get_cli_workers_status(self) -> dict[str, Any]:
+        self.get_hud_snapshot()
         return self.cli_workers.build_status_snapshot()
 
     def get_global_settings(self) -> dict[str, Any]:
