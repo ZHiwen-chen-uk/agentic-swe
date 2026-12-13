@@ -211,6 +211,19 @@
   - MCP 客户端日志打码时，服务自身 env 中疑似密钥的值也会被遮盖。
 - 看板：新增“MCP 接入中心”视图；侧栏按项目列出会话，顶栏显示当前会话，可新建、重命名；计费轮盘与右侧 HUD 条合并为左下角 Agent HUD 停靠栏，悬停展开详情。
 
+### 第 18 批（2026-12-13 · a68357f…2104ee0）：工程基础——换行符、格式、拆分大文件、前端测试与 CI
+
+起因：项目梳理发现，91 个文件不符合 `ruff format`；Windows 上每次 diff 都有 LF/CRLF 警告；`run_manager.py` 有 2,800 行，同时负责运行、名册、会话和 MCP；看板是一个 416 KB 的单文件，且没有前端测试；仓库没有 CI。
+
+- 换行符（a68357f）：新增 `.gitattributes`，仓库和各系统的工作区一律使用 LF，只有 `.bat`/`.cmd` 使用 CRLF。
+- 格式（22ccd14、5f08265）：全仓执行一次 `ruff format`，只做机械改动。该提交已登记到 `.git-blame-ignore-revs`，本地可用 `git config blame.ignoreRevsFile .git-blame-ignore-revs` 让 blame 跳过它。
+- 拆分 `run_manager.py`（d71db3d）：名册、工作区与会话、MCP 控制面三块移入 `roster_mixin.py`、`workspace_mixin.py`、`mcp_mixin.py`，由 `CockpitRuntime` 继承。方法体不变，公开方法仍在 `CockpitRuntime` 上。各 mixin 声明自己依赖的属性，mypy 照常检查。`run_manager.py` 从 2,811 行降到约 1,560 行。
+- 拆分看板前端（5d9f261）：`index.html` 只保留页面结构（约 1,000 行），样式移到 `cockpit.css`；脚本按原有分区拆成 `js/` 下 11 个文件，按原顺序加载，代码原样搬移。服务端启动时读入 `static/` 下的 CSS/JS，只提供这些文件，其余路径一律返回 404。
+- 前端冒烟测试：`tests/cockpit_smoke.js` 用桩 DOM 在同一个 V8 上下文中按页面顺序执行全部脚本，能发现语法错误和加载期错误（例如顶层引用了后面文件才定义的函数）；`test_cockpit_frontend.py` 还检查资源引用、Content-Type 和 404。没有 Node.js 时这几项自动跳过。
+- CI（2104ee0）：GitHub Actions 在 Ubuntu 上跑 `ruff check`、`ruff format --check`、`mypy`（工具版本固定），在 Ubuntu 和 Windows 上跑全量 pytest。
+
+未做：`orchestrator/pipeline.py`（约 4,100 行，`SerialPipeline` 单类约 3,900 行）暂不拆分。节点阶段方法依赖宿主上的十几个方法和属性，测试还会替换模块级的 `active_clock`；简单拆成 mixin 只是把代码挪个位置，需要先理清阶段之间的协作接口，再单独做。
+
 ### 已知限制
 
 - 自动格式修复只覆盖 I001、W291、W292、W293、W391 和可安全换行的简单长断言，且仅作用于节点自身的测试文件；其他 Ruff 问题仍由 Tester 处理。
