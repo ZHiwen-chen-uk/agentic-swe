@@ -1,0 +1,13 @@
+# Normalize line endings: LF in the repository and in working trees on every OS,
+# so diffs, ruff format and CI behave the same on Windows and Linux.
+* text=auto eol=lf
+
+# Windows batch files need CRLF to run reliably.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.ico binary
+*.gif binary
