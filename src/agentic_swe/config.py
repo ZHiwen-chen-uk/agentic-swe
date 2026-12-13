@@ -96,7 +96,9 @@ class ModelConfig(BaseModel):
 
     def is_local_free(self) -> bool:
         p = self.pricing_per_1m
-        zero_cost = p.input == 0.0 and p.output == 0.0 and p.cache_read == 0.0 and p.cache_write == 0.0
+        zero_cost = (
+            p.input == 0.0 and p.output == 0.0 and p.cache_read == 0.0 and p.cache_write == 0.0
+        )
         if not zero_cost:
             return False
         base = (self.resolve_base_url() or "").lower()
@@ -434,12 +436,8 @@ class AppConfig(BaseModel):
         workspace_root = Path(
             os.environ.get("AGENT_WORKSPACE_ROOT") or str(root / ".agent_workspace")
         ).resolve()
-        log_dir = Path(
-            os.environ.get("AGENT_LOG_DIR") or str(workspace_root / "logs")
-        ).resolve()
-        rag_dir = Path(
-            os.environ.get("AGENT_RAG_DIR") or str(workspace_root / "rag")
-        ).resolve()
+        log_dir = Path(os.environ.get("AGENT_LOG_DIR") or str(workspace_root / "logs")).resolve()
+        rag_dir = Path(os.environ.get("AGENT_RAG_DIR") or str(workspace_root / "rag")).resolve()
         global_wiki_dir = Path(
             os.environ.get("AGENT_GLOBAL_WIKI_DIR") or str(workspace_root / "global_wiki")
         ).resolve()

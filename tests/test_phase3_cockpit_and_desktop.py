@@ -93,7 +93,10 @@ class _CockpitMockAdapter(BaseLLMAdapter):
                         ToolCall(
                             id="c1",
                             name="create_file",
-                            arguments={"path": "src/hi.py", "content": "def hi() -> str:\n    return 'hi'\n"},
+                            arguments={
+                                "path": "src/hi.py",
+                                "content": "def hi() -> str:\n    return 'hi'\n",
+                            },
                         )
                     ]
                 )
@@ -140,7 +143,9 @@ def test_cockpit_runtime_live_run_approval_steering_and_knowledge_api(tmp_path: 
     )
 
     store = BillingCalibrationStore(cfg.paths.workspace_root / "billing_baselines.json")
-    billing = BillingService(cfg.registry, calibration_store=store, scan_roots=[cfg.paths.workspace_root])
+    billing = BillingService(
+        cfg.registry, calibration_store=store, scan_roots=[cfg.paths.workspace_root]
+    )
 
     adapter = _CockpitMockAdapter()
 
@@ -333,7 +338,9 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     (picked_dir / "sub_a").mkdir()
 
     store = BillingCalibrationStore(cfg.paths.workspace_root / "billing_baselines.json")
-    billing = BillingService(cfg.registry, calibration_store=store, scan_roots=[cfg.paths.workspace_root])
+    billing = BillingService(
+        cfg.registry, calibration_store=store, scan_roots=[cfg.paths.workspace_root]
+    )
     runtime = CockpitRuntime(
         app_config=cfg,
         billing_service=billing,

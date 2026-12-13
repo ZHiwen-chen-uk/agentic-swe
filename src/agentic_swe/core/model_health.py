@@ -40,8 +40,7 @@ def _now() -> datetime:
 
 
 class ModelHealthRegistry:
-    def __init__(self, storage_path: str | Path | None = None, *,
-                 now_fn: Any = _now) -> None:
+    def __init__(self, storage_path: str | Path | None = None, *, now_fn: Any = _now) -> None:
         self.storage_path = Path(storage_path) if storage_path is not None else None
         self._now = now_fn
         self._lock = threading.Lock()

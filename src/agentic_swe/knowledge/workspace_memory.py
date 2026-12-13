@@ -390,8 +390,10 @@ class WorkspaceSessionData(BaseModel):
                     (r for r in reversed(self.run_records) if r.run_id == self.last_run_id),
                     None,
                 )
-                inferred_status = matched.status if matched is not None else (
-                    "escalated" if self.last_error else "completed"
+                inferred_status = (
+                    matched.status
+                    if matched is not None
+                    else ("escalated" if self.last_error else "completed")
                 )
             initial_title = (
                 _derive_session_title(first_user, "默认会话") if has_legacy_data else "新会话"
@@ -451,7 +453,9 @@ class WorkspaceSessionData(BaseModel):
         if found is None:
             if fallback_active:
                 return active
-            raise KeyError(f"Session '{session_id}' not found in workspace '{self.workspace_root}'.")
+            raise KeyError(
+                f"Session '{session_id}' not found in workspace '{self.workspace_root}'."
+            )
         return found
 
 
@@ -818,7 +822,9 @@ class WorkspaceMemoryStore:
                         if r.modified_files
                         else ""
                     )
-                    summary_one_line = r.plan_summary.splitlines()[0][:240] if r.plan_summary else ""
+                    summary_one_line = (
+                        r.plan_summary.splitlines()[0][:240] if r.plan_summary else ""
+                    )
                     lines.append(
                         f"- **[{r.updated_at[:10]} · {mode_tag}]** 目标：{r.goal[:180]}{sha_part}"
                         + (f"\n  - 结论摘要：{summary_one_line}" if summary_one_line else "")
@@ -856,7 +862,9 @@ class WorkspaceMemoryStore:
             lines = ["### 该项目近期已完成任务记忆"]
             for r in reversed(completed):
                 sha = f" (commit `{r.commit_sha[:8]}`)" if r.commit_sha else ""
-                files = f" · 修改文件: {', '.join(r.modified_files[:8])}" if r.modified_files else ""
+                files = (
+                    f" · 修改文件: {', '.join(r.modified_files[:8])}" if r.modified_files else ""
+                )
                 sum_line = r.plan_summary.splitlines()[0][:180] if r.plan_summary else ""
                 lines.append(
                     f"- [{r.updated_at[:10]}] 目标：{r.goal[:140]}{sha}{files}"

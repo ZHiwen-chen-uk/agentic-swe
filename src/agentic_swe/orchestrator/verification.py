@@ -70,7 +70,9 @@ _MISSING_COMMAND_RES = (
     re.compile(r"'([^'\s]+)' 不是内部或外部命令"),
     re.compile(r"'([^'\s]+)' is not recognized as an internal or external command", re.IGNORECASE),
     re.compile(r"(?:^|[\s:])([\w.-]+): (?:command )?not found\b", re.MULTILINE),
-    re.compile(r"The term '([^'\s]+)' is not recognized as (?:the )?name of a cmdlet", re.IGNORECASE),
+    re.compile(
+        r"The term '([^'\s]+)' is not recognized as (?:the )?name of a cmdlet", re.IGNORECASE
+    ),
     re.compile(r"No module named '?([\w.]+)'?"),
 )
 
@@ -111,8 +113,16 @@ def ruff_diagnostics(output: str) -> list[tuple[str, str, int]]:
 
 _LINE_LIMIT_RE = re.compile(r"E501 Line too long \(\d+ > (\d+)\)")
 _COMPARE_OPS: dict[type[ast.cmpop], str] = {
-    ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=",
-    ast.Is: "is", ast.IsNot: "is not", ast.In: "in", ast.NotIn: "not in",
+    ast.Eq: "==",
+    ast.NotEq: "!=",
+    ast.Lt: "<",
+    ast.LtE: "<=",
+    ast.Gt: ">",
+    ast.GtE: ">=",
+    ast.Is: "is",
+    ast.IsNot: "is not",
+    ast.In: "in",
+    ast.NotIn: "not in",
 }
 
 
@@ -131,8 +141,9 @@ def _render_assert(stmt: ast.Assert, source: str, indent: str, limit: int) -> li
         right = ast.get_source_segment(source, node.comparators[0])
         op = _COMPARE_OPS.get(type(node.ops[0]))
         if left and right and op and "\n" not in left + right:
-            candidates.append([f"{indent}assert (", f"{inner}{left}", f"{inner}{op} {right}",
-                               f"{indent}){tail}"])
+            candidates.append(
+                [f"{indent}assert (", f"{inner}{left}", f"{inner}{op} {right}", f"{indent}){tail}"]
+            )
     for lines in candidates:
         if all(len(line) <= limit for line in lines):
             return lines
@@ -169,14 +180,16 @@ def repair_long_test_assertions(root: Path, output: str, allowed_files: set[str]
             lines = source.splitlines(keepends=True)
             eol = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
             comment_rows = {
-                tok.start[0] for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+                tok.start[0]
+                for tok in tokenize.generate_tokens(io.StringIO(source).readline)
                 if tok.type == tokenize.COMMENT
             }
             asserts = [n for n in ast.walk(tree) if isinstance(n, ast.Assert)]
             targets: dict[int, ast.Assert] = {}
             for line_no in {n for _, p, n in diagnostics if p == rel}:
-                enclosing = [a for a in asserts
-                             if a.lineno <= line_no <= (a.end_lineno or a.lineno)]
+                enclosing = [
+                    a for a in asserts if a.lineno <= line_no <= (a.end_lineno or a.lineno)
+                ]
                 if not enclosing:
                     return []
                 stmt = min(enclosing, key=lambda a: (a.end_lineno or a.lineno) - a.lineno)
@@ -187,13 +200,16 @@ def repair_long_test_assertions(root: Path, output: str, allowed_files: set[str]
                 head, tail = lines[first - 1], lines[last - 1]
                 indent = head[: stmt.col_offset]
                 end_col = stmt.end_col_offset or 0
-                if (indent.strip() or tail[end_col:].strip()
-                        or comment_rows & set(range(first, last + 1))):
+                if (
+                    indent.strip()
+                    or tail[end_col:].strip()
+                    or comment_rows & set(range(first, last + 1))
+                ):
                     return []  # Shares its lines with other code or comments.
                 rendered = _render_assert(stmt, source, indent, limit)
                 if rendered is None:
                     return []
-                lines[first - 1:last] = [line + eol for line in rendered]
+                lines[first - 1 : last] = [line + eol for line in rendered]
             updated = "".join(lines)
             if ast.dump(ast.parse(updated, type_comments=True), include_attributes=False) != before:
                 return []
@@ -248,7 +264,9 @@ def _pytest_digest(output: str) -> list[str]:
             locations[stripped] = locations.get(stripped, 0) + 1
         elif stripped.startswith(("FAILED ", "ERROR ")):
             failed.append(stripped.split(" - ", 1)[0])
-        elif (m := _PYTEST_SUMMARY_RE.match(stripped)) and ("failed" in stripped or "error" in stripped):
+        elif (m := _PYTEST_SUMMARY_RE.match(stripped)) and (
+            "failed" in stripped or "error" in stripped
+        ):
             summary = m.group(1)
     out: list[str] = []
     if summary:
@@ -258,8 +276,10 @@ def _pytest_digest(output: str) -> list[str]:
         out.extend(f"  {n} x {msg}" for msg, n in sorted(errors.items(), key=lambda kv: -kv[1]))
     if locations:
         out.append("Raised at:")
-        out.extend(f"  {loc}" + (f"  (x{n})" if n > 1 else "")
-                   for loc, n in sorted(locations.items(), key=lambda kv: -kv[1]))
+        out.extend(
+            f"  {loc}" + (f"  (x{n})" if n > 1 else "")
+            for loc, n in sorted(locations.items(), key=lambda kv: -kv[1])
+        )
     if failed:
         out.append(f"Failing tests ({len(failed)}):")
         out.extend(f"  {t}" for t in failed)
@@ -272,7 +292,12 @@ def _mypy_digest(output: str) -> list[str]:
     for line in output.splitlines():
         if _MYPY_LOCATION_RE.match(line):
             entries.append(line.strip())
-        elif entries and line and not line[0].isspace() and not line.startswith(("Found ", "Success")):
+        elif (
+            entries
+            and line
+            and not line[0].isspace()
+            and not line.startswith(("Found ", "Success"))
+        ):
             entries[-1] += " " + line.strip()  # mypy wraps long messages onto the next line
         elif line.startswith("Found "):
             entries.append(line.strip())
@@ -302,8 +327,12 @@ def _looks_like_test_path(path: str) -> bool:
     """Layout-free test-file convention (the digest has no workspace to detect a layout)."""
     parts = path.replace("\\", "/").split("/")
     name = parts[-1]
-    return (parts[0] in ("tests", "testing") or "tests" in parts[:-1]
-            or name.startswith("test_") or name.endswith("_test.py"))
+    return (
+        parts[0] in ("tests", "testing")
+        or "tests" in parts[:-1]
+        or name.startswith("test_")
+        or name.endswith("_test.py")
+    )
 
 
 def _ruff_digest(output: str) -> tuple[list[str], list[str]]:
@@ -333,8 +362,13 @@ def failure_digest(checks: Sequence[_CheckLike], *, budget: int = 3600) -> str:
     failed = [c for c in checks if not c.passed]
     if not failed:
         return ""
-    order = {"regression_tests": 0, "independent_acceptance": 1, "typecheck": 2, "pyright": 2,
-             "linter": 3}
+    order = {
+        "regression_tests": 0,
+        "independent_acceptance": 1,
+        "typecheck": 2,
+        "pyright": 2,
+        "linter": 3,
+    }
     failed.sort(key=lambda c: order.get(c.name, -1))
     sections: list[tuple[str, list[str], str | None]] = []
     test_lint: list[str] = []
@@ -358,10 +392,13 @@ def failure_digest(checks: Sequence[_CheckLike], *, budget: int = 3600) -> str:
             body = (check.error or "FAILED").splitlines() + output.splitlines()
         sections.append((f"[{check.name}] {check.error or 'FAILED'}", body, check.log_path))
     if test_lint:
-        sections.append((
-            "[linter:tests] Test-file style issues (Tester fixes these; Coder must not edit tests/)",
-            test_lint, None,
-        ))
+        sections.append(
+            (
+                "[linter:tests] Test-file style issues (Tester fixes these; Coder must not edit tests/)",
+                test_lint,
+                None,
+            )
+        )
     share = max(400, budget // max(1, len(sections)))
     parts = []
     for header, body, log_path in sections:
@@ -416,14 +453,15 @@ def _scope_signature(source: str) -> _ScopeSignature | None:
                 for deco in node.decorator_list:
                     call = deco if isinstance(deco, ast.Call) else None
                     if call and any(
-                        k.arg == "autouse" and not (
-                            isinstance(k.value, ast.Constant) and k.value.value is False
-                        )
+                        k.arg == "autouse"
+                        and not (isinstance(k.value, ast.Constant) and k.value.value is False)
                         for k in call.keywords
                     ):
                         autouse.add(prefix + node.name)
-            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(
-                node.value.value, str
+            elif (
+                isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
             ):
                 continue  # Docstrings do not change behavior.
             else:
@@ -455,8 +493,10 @@ def locked_test_preservation_issues(previous: str, current: str) -> list[str]:
         if new.functions.get(name) != body:
             issues.append(f"Locked test/fixture changed or removed: {name}")
     for module, name, asname, _level in sorted(old.imports - new.imports):
-        issues.append(f"Locked import removed: {module + '.' if module else ''}{name}"
-                      f"{' as ' + asname if asname else ''}")
+        issues.append(
+            f"Locked import removed: {module + '.' if module else ''}{name}"
+            f"{' as ' + asname if asname else ''}"
+        )
     remaining = list(new.statements)
     for stmt in old.statements:
         if stmt in remaining:
@@ -471,10 +511,9 @@ def locked_test_preservation_issues(previous: str, current: str) -> list[str]:
 
 
 def _format_only_change(previous: str, current: str) -> bool:
-    return (
-        not locked_test_preservation_issues(previous, current)
-        and not locked_test_preservation_issues(current, previous)
-    )
+    return not locked_test_preservation_issues(
+        previous, current
+    ) and not locked_test_preservation_issues(current, previous)
 
 
 def repair_test_formatting(
@@ -492,7 +531,8 @@ def repair_test_formatting(
     codes = {code for code, _, _ in diagnostics}
     paths = sorted({path for _, path, _ in diagnostics})
     if not codes <= (_SAFE_FORMAT_FIX_CODES | {"E501"}) or any(
-        p not in allowed_files or not ProjectLayout.detect(root).is_test(p)
+        p not in allowed_files
+        or not ProjectLayout.detect(root).is_test(p)
         or is_test_infrastructure(p)
         or not (root / p).resolve().is_relative_to(root)
         for p in paths
@@ -507,10 +547,26 @@ def repair_test_formatting(
         return []
     try:
         result = subprocess.run(
-            [python_exe, "-m", "ruff", "check", "--fix", "--no-cache", "--exit-zero",
-             "--select", ",".join(sorted(_SAFE_FORMAT_FIX_CODES)), *fix_paths],
-            check=False, cwd=root, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=60, **win_subprocess_kwargs(),
+            [
+                python_exe,
+                "-m",
+                "ruff",
+                "check",
+                "--fix",
+                "--no-cache",
+                "--exit-zero",
+                "--select",
+                ",".join(sorted(_SAFE_FORMAT_FIX_CODES)),
+                *fix_paths,
+            ],
+            check=False,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            **win_subprocess_kwargs(),
         )
         ok = result.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -685,8 +741,11 @@ def review_test_changes(
     untracked = git("ls-files", "-z", "--others", "--exclude-standard", "--", *scope)
     if diff.returncode or untracked.returncode:
         return ["Unable to verify test changes against the trusted Git baseline."]
-    paths = {p for p in (set(diff.stdout.split("\0")) | set(untracked.stdout.split("\0")))
-             if p and layout.is_test(p)}
+    paths = {
+        p
+        for p in (set(diff.stdout.split("\0")) | set(untracked.stdout.split("\0")))
+        if p and layout.is_test(p)
+    }
     roots = _discover_product_roots(root)
     issues: list[str] = []
     for rel in sorted(paths):

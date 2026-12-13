@@ -190,7 +190,15 @@ class DockerExecutor(LocalExecutor):
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONPATH": f"{container_root}/src:{container_root}",
         }
-        sensitive_markers = ("API_KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH")
+        sensitive_markers = (
+            "API_KEY",
+            "SECRET",
+            "TOKEN",
+            "PASSWORD",
+            "PASSWD",
+            "CREDENTIAL",
+            "AUTH",
+        )
         for src_env in (self.extra_env, cfg.extra_env):
             for k, v in src_env.items():
                 if any(m in k.upper() for m in sensitive_markers):

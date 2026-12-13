@@ -90,9 +90,7 @@ def build_tester_task_prompt(
     ]
 
     if node.test_files:
-        sections.append(
-            "## Expected Test Files\n" + "\n".join(f"- `{p}`" for p in node.test_files)
-        )
+        sections.append("## Expected Test Files\n" + "\n".join(f"- `{p}`" for p in node.test_files))
 
     if locked_test_files:
         sections.append(

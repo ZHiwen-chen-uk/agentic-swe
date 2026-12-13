@@ -25,10 +25,7 @@ def test_error_normalization_strips_volatile_paths_timestamps_addrs_and_lines() 
         "ZeroDivisionError: division by zero\n"
         "=== 1 failed in 2.41s ===\n"
     )
-    err_different = (
-        "FAILED tests/test_calc.py::test_add\n"
-        "E   AssertionError: assert 4 == 5\n"
-    )
+    err_different = "FAILED tests/test_calc.py::test_add\nE   AssertionError: assert 4 == 5\n"
 
     fp1 = compute_error_fingerprint(err_win)
     fp2 = compute_error_fingerprint(err_posix)
@@ -88,9 +85,7 @@ def test_circuit_breaker_oscillation_cycles_aba_and_abca() -> None:
 
 def test_circuit_breaker_no_progress_churn_max_rounds_and_timeout() -> None:
     # 1. Identical workspace diff_hash across consecutive rounds -> churn!
-    b_churn = LoopCircuitBreaker(
-        CircuitBreakerConfig(max_fix_rounds=6, max_no_progress_rounds=2)
-    )
+    b_churn = LoopCircuitBreaker(CircuitBreakerConfig(max_fix_rounds=6, max_no_progress_rounds=2))
     assert not b_churn.record_failure("AssertionError: err 1", diff_hash="same_diff").tripped
     d_churn = b_churn.record_failure("AssertionError: err 2", diff_hash="same_diff")
     assert d_churn.tripped is True

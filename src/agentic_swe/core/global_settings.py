@@ -72,10 +72,7 @@ class GlobalSettings(BaseModel):
         if not rules:
             return ""
 
-        return (
-            "[GLOBAL USER CONFIGURATION & WORKSTATION LANGUAGE RULES]\n"
-            + "\n".join(rules)
-        )
+        return "[GLOBAL USER CONFIGURATION & WORKSTATION LANGUAGE RULES]\n" + "\n".join(rules)
 
 
 class GlobalSettingsStore:

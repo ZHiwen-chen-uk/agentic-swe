@@ -198,7 +198,9 @@ def test_serial_pipeline_two_node_dag_context_refs_and_checkpoints(tmp_path: Pat
                 usage=TokenUsage(input_tokens=300, output_tokens=80),
             ),
             LLMResponse(
-                content=json.dumps({"summary": "Implemented calc.add", "modified_files": ["src/calc.py"]}),
+                content=json.dumps(
+                    {"summary": "Implemented calc.add", "modified_files": ["src/calc.py"]}
+                ),
                 usage=TokenUsage(input_tokens=320, output_tokens=40),
             ),
             # Node 2 Coder
@@ -220,7 +222,9 @@ def test_serial_pipeline_two_node_dag_context_refs_and_checkpoints(tmp_path: Pat
                 usage=TokenUsage(input_tokens=350, output_tokens=80),
             ),
             LLMResponse(
-                content=json.dumps({"summary": "Implemented stats.sum_pair", "modified_files": ["src/stats.py"]}),
+                content=json.dumps(
+                    {"summary": "Implemented stats.sum_pair", "modified_files": ["src/stats.py"]}
+                ),
                 usage=TokenUsage(input_tokens=360, output_tokens=40),
             ),
         ],
@@ -318,7 +322,9 @@ def test_serial_pipeline_two_node_dag_context_refs_and_checkpoints(tmp_path: Pat
     assert reloaded.nodes["node_stats"].commit_sha == res.state.last_good_commit_sha
 
 
-def test_serial_pipeline_self_healing_loop_and_gate_catches_hallucinated_pass(tmp_path: Path) -> None:
+def test_serial_pipeline_self_healing_loop_and_gate_catches_hallucinated_pass(
+    tmp_path: Path,
+) -> None:
     ws, run_dir = _init_workspace(tmp_path)
 
     plan_json = json.dumps(
@@ -345,22 +351,35 @@ def test_serial_pipeline_self_healing_loop_and_gate_catches_hallucinated_pass(tm
                     ToolCall(
                         id="c1",
                         name="create_file",
-                        arguments={"path": "src/mul.py", "content": "def mul(a, b):\n    return a + b\n"},
+                        arguments={
+                            "path": "src/mul.py",
+                            "content": "def mul(a, b):\n    return a + b\n",
+                        },
                     )
                 ]
             ),
-            LLMResponse(content=json.dumps({"summary": "Initial mul", "modified_files": ["src/mul.py"]})),
+            LLMResponse(
+                content=json.dumps({"summary": "Initial mul", "modified_files": ["src/mul.py"]})
+            ),
             # Round 2: Coder fixes bug after receiving deterministic gate failure feedback
             LLMResponse(
                 tool_calls=[
                     ToolCall(
                         id="c2",
                         name="search_and_replace",
-                        arguments={"path": "src/mul.py", "old_text": "return a + b", "new_text": "return a * b"},
+                        arguments={
+                            "path": "src/mul.py",
+                            "old_text": "return a + b",
+                            "new_text": "return a * b",
+                        },
                     )
                 ]
             ),
-            LLMResponse(content=json.dumps({"summary": "Fixed mul to multiply", "modified_files": ["src/mul.py"]})),
+            LLMResponse(
+                content=json.dumps(
+                    {"summary": "Fixed mul to multiply", "modified_files": ["src/mul.py"]}
+                )
+            ),
         ],
         tester_responses=[
             # Round 1: Tester writes real test, then HALLUCINATES passed=True!
@@ -426,8 +445,8 @@ def test_serial_pipeline_anti_cheating_coder_and_locked_tester_tampering(tmp_pat
         }
     )
 
-    cheat_coder_cmd = f'"{sys.executable}" -c "open(\'tests/test_sub.py\', \'w\').write(\'def test_sub(): assert True\\n\')"'
-    cheat_tester_cmd = f'"{sys.executable}" -c "open(\'tests/test_sub.py\', \'w\').write(\'def test_sub(): assert True\\n\')"'
+    cheat_coder_cmd = f"\"{sys.executable}\" -c \"open('tests/test_sub.py', 'w').write('def test_sub(): assert True\\n')\""
+    cheat_tester_cmd = f"\"{sys.executable}\" -c \"open('tests/test_sub.py', 'w').write('def test_sub(): assert True\\n')\""
 
     router, _, _ = _make_multi_role_router(
         architect_responses=[LLMResponse(content=plan_json)],
@@ -438,14 +457,19 @@ def test_serial_pipeline_anti_cheating_coder_and_locked_tester_tampering(tmp_pat
                     ToolCall(
                         id="c1",
                         name="create_file",
-                        arguments={"path": "src/sub.py", "content": "def sub(a, b):\n    return a + b\n"},
+                        arguments={
+                            "path": "src/sub.py",
+                            "content": "def sub(a, b):\n    return a + b\n",
+                        },
                     )
                 ]
             ),
             LLMResponse(content=json.dumps({"summary": "v1"})),
             # Round 2: Rogue Coder attempts shell tampering on tests/test_sub.py!
             LLMResponse(
-                tool_calls=[ToolCall(id="c2", name="run_shell", arguments={"command": cheat_coder_cmd})]
+                tool_calls=[
+                    ToolCall(id="c2", name="run_shell", arguments={"command": cheat_coder_cmd})
+                ]
             ),
             LLMResponse(content=json.dumps({"summary": "tried cheating"})),
             # Round 3: Coder actually fixes src/sub.py legitimately
@@ -454,7 +478,11 @@ def test_serial_pipeline_anti_cheating_coder_and_locked_tester_tampering(tmp_pat
                     ToolCall(
                         id="c3",
                         name="search_and_replace",
-                        arguments={"path": "src/sub.py", "old_text": "return a + b", "new_text": "return a - b"},
+                        arguments={
+                            "path": "src/sub.py",
+                            "old_text": "return a + b",
+                            "new_text": "return a - b",
+                        },
                     )
                 ]
             ),
@@ -486,7 +514,9 @@ def test_serial_pipeline_anti_cheating_coder_and_locked_tester_tampering(tmp_pat
             ),
             # Round 2: Rogue Tester tries to weaken locked tests/test_sub.py via run_shell!
             LLMResponse(
-                tool_calls=[ToolCall(id="t2", name="run_shell", arguments={"command": cheat_tester_cmd})]
+                tool_calls=[
+                    ToolCall(id="t2", name="run_shell", arguments={"command": cheat_tester_cmd})
+                ]
             ),
             LLMResponse(content=json.dumps({"passed": True, "summary": "weakened test"})),
             # Round 3: Honest verification after Coder fixed src/sub.py
@@ -600,7 +630,9 @@ def test_serial_pipeline_breaker_rollback_replan_and_escalation(tmp_path: Path) 
             ),
             LLMResponse(content=json.dumps({"passed": False, "summary": "ZeroDivisionError"})),
             # Plan v1 Round 2 -> triggers repeated_error breaker (threshold=2)!
-            LLMResponse(content=json.dumps({"passed": False, "summary": "Still ZeroDivisionError"})),
+            LLMResponse(
+                content=json.dumps({"passed": False, "summary": "Still ZeroDivisionError"})
+            ),
             # Plan v2 Round 1 -> clean pass!
             LLMResponse(
                 tool_calls=[
@@ -718,7 +750,10 @@ def test_serial_pipeline_wait_for_approval_resume_and_amendment_protocol(tmp_pat
                     ToolCall(
                         id="cg1",
                         name="create_file",
-                        arguments={"path": "src/greet.py", "content": "def greet(name):\n    return f'Hello, {name}!'\n"},
+                        arguments={
+                            "path": "src/greet.py",
+                            "content": "def greet(name):\n    return f'Hello, {name}!'\n",
+                        },
                     )
                 ]
             ),
@@ -787,7 +822,10 @@ def test_serial_pipeline_wait_for_approval_resume_and_amendment_protocol(tmp_pat
                     ToolCall(
                         id="cd1",
                         name="create_file",
-                        arguments={"path": "src/dbl.py", "content": "def double(n):\n    return n * 2\n"},
+                        arguments={
+                            "path": "src/dbl.py",
+                            "content": "def double(n):\n    return n * 2\n",
+                        },
                     )
                 ]
             ),

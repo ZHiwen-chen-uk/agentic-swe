@@ -252,7 +252,9 @@ class _FailoverMockAdapter(BaseLLMAdapter):
                         )
                     ]
                 )
-            return LLMResponse(content=json.dumps({"passed": True, "summary": "Contract tests created"}))
+            return LLMResponse(
+                content=json.dumps({"passed": True, "summary": "Contract tests created"})
+            )
         return LLMResponse(content="{}")
 
 
@@ -260,7 +262,9 @@ def _init_git_repo(ws: Path) -> None:
     (ws / "src").mkdir(parents=True, exist_ok=True)
     (ws / "tests").mkdir(parents=True, exist_ok=True)
     (ws / "src" / "__init__.py").write_text("", encoding="utf-8")
-    (ws / "tests" / "test_locked.py").write_text("def test_locked() -> None:\n    assert True\n", encoding="utf-8")
+    (ws / "tests" / "test_locked.py").write_text(
+        "def test_locked() -> None:\n    assert True\n", encoding="utf-8"
+    )
     subprocess.run(["git", "init"], cwd=str(ws), check=True, capture_output=True)
     subprocess.run(["git", "add", "-A"], cwd=str(ws), check=True, capture_output=True)
     subprocess.run(
@@ -282,7 +286,12 @@ def test_zero_stall_failover_cli_to_backup_cli_with_rollback_and_audit(tmp_path:
     router = LLMRouter(
         registry=cfg.registry,
         cost_tracker=CostTracker(run_id="r_cli_failover", budget_usd=5.0),
-        adapters={"anthropic": adapter, "openai": adapter, "gemini": adapter, "openai_compatible": adapter},
+        adapters={
+            "anthropic": adapter,
+            "openai": adapter,
+            "gemini": adapter,
+            "openai_compatible": adapter,
+        },
     )
 
     calls: list[str] = []
@@ -321,7 +330,11 @@ def test_zero_stall_failover_cli_to_backup_cli_with_rollback_and_audit(tmp_path:
                     {
                         "type": "turn.completed",
                         "item": {"type": "agent_message", "text": "Codex CLI finished add()"},
-                        "usage": {"input_tokens": 600, "output_tokens": 120, "cached_input_tokens": 100},
+                        "usage": {
+                            "input_tokens": 600,
+                            "output_tokens": 120,
+                            "cached_input_tokens": 100,
+                        },
                     }
                 ),
                 stderr="",
@@ -378,7 +391,12 @@ def test_zero_stall_failover_all_clis_exhausted_falls_back_to_api_coder(tmp_path
     router = LLMRouter(
         registry=cfg.registry,
         cost_tracker=CostTracker(run_id="r_cli_to_api", budget_usd=5.0),
-        adapters={"anthropic": adapter, "openai": adapter, "gemini": adapter, "openai_compatible": adapter},
+        adapters={
+            "anthropic": adapter,
+            "openai": adapter,
+            "gemini": adapter,
+            "openai_compatible": adapter,
+        },
     )
 
     def _all_fail_runner(

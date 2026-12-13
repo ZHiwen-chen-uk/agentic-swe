@@ -37,14 +37,29 @@ from agentic_swe.tools.layout import ProjectLayout
 # Verification tools an acceptance criterion may name. The gate can provide evidence only
 # for those it actually runs in a given workspace (see IntegrationGate.verification_tools).
 KNOWN_VERIFICATION_TOOLS = (
-    "pytest", "mypy", "pyright", "ruff", "pylint", "flake8", "black", "isort", "bandit",
-    "pyre", "pytype", "coverage", "tox", "nox", "pre-commit",
+    "pytest",
+    "mypy",
+    "pyright",
+    "ruff",
+    "pylint",
+    "flake8",
+    "black",
+    "isort",
+    "bandit",
+    "pyre",
+    "pytype",
+    "coverage",
+    "tox",
+    "nox",
+    "pre-commit",
 )
 
 
 def mentions_tool(text: str, tool: str) -> bool:
     """Whole-word tool mention (``mypy`` in "mypy --strict", not in "mypyc_ext")."""
     return re.search(rf"(?<![\w-]){re.escape(tool)}(?![\w-])", text, re.IGNORECASE) is not None
+
+
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy
 from agentic_swe.tools.scrubber import resolve_console_python, win_subprocess_kwargs

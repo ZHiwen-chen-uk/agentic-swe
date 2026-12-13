@@ -68,7 +68,11 @@ def _replace_generic_kv_secret(match: re.Match[str]) -> str:
     if not quote:
         if sep == ":" and key_name.islower():
             return match.group(0)
-        if "." in val or "(" in val or val.lower() in ("none", "true", "false", "bytes", "str", "int"):
+        if (
+            "." in val
+            or "(" in val
+            or val.lower() in ("none", "true", "false", "bytes", "str", "int")
+        ):
             return match.group(0)
         if key_name.islower() and re.fullmatch(r"[a-z_][a-z0-9_]*", val):
             return match.group(0)

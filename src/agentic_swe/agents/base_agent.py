@@ -99,7 +99,10 @@ class _TranscriptRecorder:
         if not root:
             return None
         safe_node = re.sub(r"[^A-Za-z0-9_.-]", "_", node_id or "node")
-        path = Path(root) / f"{int(time.time() * 1000)}_{role}_{safe_node}_{uuid.uuid4().hex[:6]}.jsonl"
+        path = (
+            Path(root)
+            / f"{int(time.time() * 1000)}_{role}_{safe_node}_{uuid.uuid4().hex[:6]}.jsonl"
+        )
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -582,9 +585,7 @@ class BaseAgent:
                 ):
                     validation_attempts += 1
                     in_validation_repair = True
-                    dynamic_max_tokens = min(
-                        32_768, max(dynamic_max_tokens or 16_384, 8_192) * 2
-                    )
+                    dynamic_max_tokens = min(32_768, max(dynamic_max_tokens or 16_384, 8_192) * 2)
                     dynamic_tail.append(
                         LLMMessage(
                             role="user",
@@ -641,9 +642,7 @@ class BaseAgent:
                 if resp.content:
                     dynamic_tail.append(LLMMessage(role="assistant", content=resp.content))
                 if truncated_stop:
-                    dynamic_max_tokens = min(
-                        32_768, max(dynamic_max_tokens or 16_384, 8_192) * 2
-                    )
+                    dynamic_max_tokens = min(32_768, max(dynamic_max_tokens or 16_384, 8_192) * 2)
                     retry_msg = (
                         f"[OUTPUT TRUNCATED (stop_reason={resp.stop_reason})] "
                         "Your previous JSON output was cut off at the token limit before closing. "

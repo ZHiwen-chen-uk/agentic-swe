@@ -278,9 +278,7 @@ def _check_blocker_admission(
                 disk_file = (workspace_root / rel).resolve()
                 exists_on_disk = disk_file.is_file()
                 if not exists_on_disk and rel not in planned_files:
-                    return (
-                        f"Cited location '{rel}' does not exist in workspace and is not a planned file."
-                    )
+                    return f"Cited location '{rel}' does not exist in workspace and is not a planned file."
                 if exists_on_disk and m.group("start"):
                     try:
                         line_no = int(m.group("start"))
@@ -288,14 +286,14 @@ def _check_blocker_admission(
                             disk_file.read_text(encoding="utf-8", errors="replace").splitlines()
                         )
                         if line_no > max(1, line_count) + 5:
-                            return (
-                                f"Cited line {line_no} in '{rel}' exceeds file length ({line_count} lines)."
-                            )
+                            return f"Cited line {line_no} in '{rel}' exceeds file length ({line_count} lines)."
                     except OSError:
                         pass
 
     # 3. Single-file gate-delegable syntax/annotation nitpicks without cross-node impact.
-    if finding.category not in ALLOWED_BLOCKER_CATEGORIES and _GATE_DELEGABLE_NITPICK_RE.search(blob):
+    if finding.category not in ALLOWED_BLOCKER_CATEGORIES and _GATE_DELEGABLE_NITPICK_RE.search(
+        blob
+    ):
         mentioned_nodes = [
             n.id for n in plan.nodes if n.id and re.search(rf"\b{re.escape(n.id)}\b", blob)
         ]
@@ -391,7 +389,9 @@ def attach_advisory_notes(
             if disp.disposition != "accept_note":
                 continue
             src_b = blockers_by_id.get(disp.finding_id)
-            note_body = (disp.execution_note or disp.rationale or (src_b.claim if src_b else "")).strip()
+            note_body = (
+                disp.execution_note or disp.rationale or (src_b.claim if src_b else "")
+            ).strip()
             if not note_body:
                 continue
             formatted = f"[Edge-Case Note] {note_body}"
@@ -481,10 +481,7 @@ def validate_plan_revision(
     for nid, spec in merged_by_id.items():
         prev_spec = prev_by_id.get(nid)
         prev_contract_blobs = (
-            {
-                "\n".join([c.description, *c.invariants])
-                for c in prev_spec.interface_contracts
-            }
+            {"\n".join([c.description, *c.invariants]) for c in prev_spec.interface_contracts}
             if prev_spec is not None
             else set()
         )
@@ -678,7 +675,9 @@ class DebateArbiter:
         for n in merged_plan.nodes:
             if not touched_node_ids or n.id in touched_node_ids or prev_nodes.get(n.id) != n:
                 before_json = (
-                    prev_nodes[n.id].model_dump_json(indent=2) if n.id in prev_nodes else "(new node)"
+                    prev_nodes[n.id].model_dump_json(indent=2)
+                    if n.id in prev_nodes
+                    else "(new node)"
                 )
                 node_diff_blocks.append(
                     f"#### Node `{n.id}`\nBefore:\n```json\n{before_json}\n```\n"
@@ -694,7 +693,9 @@ class DebateArbiter:
             if nb and nb.interface_contracts:
                 neighbor_contracts.append(
                     f"- Neighbor `{nid}` contracts: "
-                    + json.dumps([c.model_dump() for c in nb.interface_contracts], ensure_ascii=False)
+                    + json.dumps(
+                        [c.model_dump() for c in nb.interface_contracts], ensure_ascii=False
+                    )
                 )
 
         user_sections = [
@@ -715,9 +716,7 @@ class DebateArbiter:
 
         role_to_use = "arbiter" if "arbiter" in self.router.registry.roles else "critic"
         override = (
-            None
-            if role_to_use == "arbiter"
-            else select_cross_family_arbiter_override(self.router)
+            None if role_to_use == "arbiter" else select_cross_family_arbiter_override(self.router)
         )
         req = LLMRequest(
             messages=[
@@ -776,7 +775,9 @@ class DebateArbiter:
         try:
             legacy = CriticReview.model_validate_json(candidate)
             ruling_val: Literal["sustain_architect", "sustain_critic"] = (
-                "sustain_architect" if (legacy.approved or not legacy.has_blockers) else "sustain_critic"
+                "sustain_architect"
+                if (legacy.approved or not legacy.has_blockers)
+                else "sustain_critic"
             )
             return ArbiterVerdict(
                 summary=legacy.summary,

@@ -99,11 +99,15 @@ def test_executor_blocks_audits_and_kills_proxies(tmp_path: Path) -> None:
 
     res = ex.run_shell("curl -s https://github.com/x/y/pull/1.diff")
     assert not res.ok and NETWORK_BLOCK_MARKER in (res.error or "")
-    [entry] = [json.loads(x) for x in (logs / "network_audit.jsonl").read_text("utf-8").splitlines()]
+    [entry] = [
+        json.loads(x) for x in (logs / "network_audit.jsonl").read_text("utf-8").splitlines()
+    ]
     assert entry["role"] == "tester" and "github.com" in entry["command"]
 
-    probe = ex.run_shell(f'"{sys.executable}" -c "import os; print(os.environ.get(\'HTTPS_PROXY\'), '
-                         f'os.environ.get(\'PIP_NO_INDEX\'))"')
+    probe = ex.run_shell(
+        f'"{sys.executable}" -c "import os; print(os.environ.get(\'HTTPS_PROXY\'), '
+        f"os.environ.get('PIP_NO_INDEX'))\""
+    )
     assert probe.ok, probe.error
     assert "http://127.0.0.1:9 1" in probe.output
 
@@ -112,12 +116,18 @@ def test_pipeline_applies_deny_network_to_every_role_executor(tmp_path: Path) ->
     (tmp_path / "src").mkdir()
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     router, _, _ = _make_multi_role_router(
-        architect_responses=[], coder_responses=[], tester_responses=[])
-    pipe = SerialPipeline(workspace_root=tmp_path, router=router, run_dir=tmp_path / "run",
-                          config=PipelineConfig(deny_network=True))
+        architect_responses=[], coder_responses=[], tester_responses=[]
+    )
+    pipe = SerialPipeline(
+        workspace_root=tmp_path,
+        router=router,
+        run_dir=tmp_path / "run",
+        config=PipelineConfig(deny_network=True),
+    )
     for role in ("coder", "tester", "critic"):
-        ex = pipe._make_role_executor(policy=ExecutorPolicy.for_role(role),
-                                      tool_log_dir=tmp_path / "logs")
+        ex = pipe._make_role_executor(
+            policy=ExecutorPolicy.for_role(role), tool_log_dir=tmp_path / "logs"
+        )
         assert ex.policy.deny_network, role
     assert bench_pipeline_config(BenchConfig(out_dir=tmp_path), gate_test_command="x").deny_network
 
@@ -126,20 +136,30 @@ def test_audit_reaches_metrics_and_report(tmp_path: Path) -> None:
     run_dir = tmp_path / "instances" / "a" / "run" / "tool_logs"
     run_dir.mkdir(parents=True)
     (run_dir / "network_audit.jsonl").write_text(
-        json.dumps({"role": "coder", "command": "curl https://x"}) + "\n", encoding="utf-8")
+        json.dumps({"role": "coder", "command": "curl https://x"}) + "\n", encoding="utf-8"
+    )
     count, commands = network_attempts(tmp_path / "instances" / "a" / "run")
     assert (count, commands) == (1, ["[coder] curl https://x"])
 
-    rows = [InstanceResult(instance_id="a", status="escalated", network_blocked=1,
-                           network_commands=commands, patch_source="green_over_final"),
-            InstanceResult(instance_id="b", status="completed")]
+    rows = [
+        InstanceResult(
+            instance_id="a",
+            status="escalated",
+            network_blocked=1,
+            network_commands=commands,
+            patch_source="green_over_final",
+        ),
+        InstanceResult(instance_id="b", status="completed"),
+    ]
     (tmp_path / "metrics.jsonl").write_text(
-        "".join(r.model_dump_json() + "\n" for r in rows), encoding="utf-8")
+        "".join(r.model_dump_json() + "\n" for r in rows), encoding="utf-8"
+    )
     report = build_report(tmp_path)
     assert "1 blocked network attempt(s) in 1 instance(s)" in report
     assert "Gate-green version submitted instead of a later unverified one: 1" in report
 
     (tmp_path / "metrics.jsonl").write_text(
         InstanceResult(instance_id="b", status="completed").model_dump_json() + "\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     assert "0 network attempts recorded" in build_report(tmp_path)

@@ -15,11 +15,21 @@ from agentic_swe.tools.scrubber import (
     win_subprocess_kwargs,
 )
 
-_PIP_NETWORK_ENV_KEYS = frozenset({
-    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
-    "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST", "PIP_CERT", "PIP_CONFIG_FILE",
-    "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE",
-})
+_PIP_NETWORK_ENV_KEYS = frozenset(
+    {
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "PIP_INDEX_URL",
+        "PIP_EXTRA_INDEX_URL",
+        "PIP_TRUSTED_HOST",
+        "PIP_CERT",
+        "PIP_CONFIG_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "SSL_CERT_FILE",
+    }
+)
 
 
 class BootstrapResult(BaseModel):
@@ -67,31 +77,45 @@ class EnvironmentBootstrapper:
         one process only; agent shells keep the minimal secret-free environment.
         """
         py_exe, pip_exe = self._bin_paths()
-        base = BootstrapResult(ok=False, venv_path=str(self.venv_dir), python_exe=str(py_exe),
-                               pip_exe=str(pip_exe))
+        base = BootstrapResult(
+            ok=False, venv_path=str(self.venv_dir), python_exe=str(py_exe), pip_exe=str(pip_exe)
+        )
         if not py_exe.is_file():
             return base.model_copy(update={"error": f"Target venv not found at {self.venv_dir}."})
         if not specs:
             return base.model_copy(update={"ok": True})
-        network = {k: v for k, v in os.environ.items()
-                   if k.upper() in _PIP_NETWORK_ENV_KEYS and v.strip()}
+        network = {
+            k: v for k, v in os.environ.items() if k.upper() in _PIP_NETWORK_ENV_KEYS and v.strip()
+        }
         env = build_safe_shell_env(venv_path=self.venv_dir)
         env.update(network)  # Deliberately after the sensitive-name filter: needed for pip only.
         try:
             proc = subprocess.run(
                 [str(py_exe), "-m", "pip", "install", *specs],
-                cwd=str(self.workspace_root), env=env, stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=timeout_sec, check=False, **win_subprocess_kwargs(),
+                cwd=str(self.workspace_root),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec,
+                check=False,
+                **win_subprocess_kwargs(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             return base.model_copy(update={"error": f"pip could not run: {exc}"})
         combined = scrub_secrets((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
         if proc.returncode != 0:
-            return base.model_copy(update={"output": combined[-2000:],
-                                           "error": f"pip install failed: {combined[-600:]}"})
-        return base.model_copy(update={"ok": True, "installed_specs": list(specs),
-                                       "output": combined[-2000:]})
+            return base.model_copy(
+                update={
+                    "output": combined[-2000:],
+                    "error": f"pip install failed: {combined[-600:]}",
+                }
+            )
+        return base.model_copy(
+            update={"ok": True, "installed_specs": list(specs), "output": combined[-2000:]}
+        )
 
     def ensure_venv(
         self,

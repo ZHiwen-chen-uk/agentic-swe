@@ -33,8 +33,15 @@ def test_empty_and_src_layouts_keep_default(tmp_path: Path) -> None:
 
 
 def test_django_style_flat_layout(tmp_path: Path) -> None:
-    _touch(tmp_path, "django/__init__.py", "django/test/__init__.py", "django/db/models.py",
-           "tests/queries/tests.py", "docs/conf.py", "setup.py")
+    _touch(
+        tmp_path,
+        "django/__init__.py",
+        "django/test/__init__.py",
+        "django/db/models.py",
+        "tests/queries/tests.py",
+        "docs/conf.py",
+        "setup.py",
+    )
     layout = ProjectLayout.detect(tmp_path)
     assert layout.source_roots == ["django"]
     assert layout.test_roots == ["tests"]
@@ -46,8 +53,13 @@ def test_django_style_flat_layout(tmp_path: Path) -> None:
 
 
 def test_sympy_style_inline_tests(tmp_path: Path) -> None:
-    _touch(tmp_path, "sympy/__init__.py", "sympy/core/basic.py", "sympy/core/tests/test_basic.py",
-           "bin/test")
+    _touch(
+        tmp_path,
+        "sympy/__init__.py",
+        "sympy/core/basic.py",
+        "sympy/core/tests/test_basic.py",
+        "bin/test",
+    )
     layout = ProjectLayout.detect(tmp_path)
     assert layout.source_roots == ["sympy"]
     assert layout.test_roots == []
@@ -75,8 +87,13 @@ def test_pytest_and_matplotlib_containers(tmp_path: Path) -> None:
 
 
 def _git_init(root: Path) -> None:
-    for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"],
-                 ["add", "-A"], ["commit", "-qm", "base"]):
+    for args in (
+        ["init", "-q"],
+        ["config", "user.email", "t@t"],
+        ["config", "user.name", "t"],
+        ["add", "-A"],
+        ["commit", "-qm", "base"],
+    ):
         subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
 
 
@@ -101,21 +118,32 @@ def test_default_layout_executor_unchanged(tmp_path: Path) -> None:
 
 
 def _plan(target: str, test: str) -> ArchitectPlan:
-    return ArchitectPlan.model_validate({
-        "summary": "fix",
-        "nodes": [{"id": "n1", "title": "t", "description": "d",
-                   "target_files": [target], "test_files": [test],
-                   "acceptance_criteria": ["works"]}],
-    })
+    return ArchitectPlan.model_validate(
+        {
+            "summary": "fix",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "title": "t",
+                    "description": "d",
+                    "target_files": [target],
+                    "test_files": [test],
+                    "acceptance_criteria": ["works"],
+                }
+            ],
+        }
+    )
 
 
 def test_validator_accepts_repo_layout_paths(tmp_path: Path) -> None:
     _touch(tmp_path, "django/__init__.py", "django/db/models.py", "tests/queries/tests.py")
-    ok = validate_task_dag(_plan("django/db/models.py", "tests/queries/test_fix.py"),
-                           workspace_root=tmp_path)
+    ok = validate_task_dag(
+        _plan("django/db/models.py", "tests/queries/test_fix.py"), workspace_root=tmp_path
+    )
     assert ok.valid, ok.errors
-    bad = validate_task_dag(_plan("tests/queries/tests.py", "django/db/models.py"),
-                            workspace_root=tmp_path)
+    bad = validate_task_dag(
+        _plan("tests/queries/tests.py", "django/db/models.py"), workspace_root=tmp_path
+    )
     assert not bad.valid
     assert any("Coder write boundary" in e for e in bad.errors)
     assert any("Tester write boundary" in e for e in bad.errors)

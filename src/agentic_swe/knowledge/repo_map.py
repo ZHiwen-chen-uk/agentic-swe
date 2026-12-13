@@ -151,7 +151,11 @@ def _parse_python_ast(rel_posix: str, source: str) -> FileMapEntry:
                 )
             )
         elif isinstance(node, ast.ClassDef):
-            sig = lines[node.lineno - 1].strip() if 0 < node.lineno <= len(lines) else f"class {node.name}:"
+            sig = (
+                lines[node.lineno - 1].strip()
+                if 0 < node.lineno <= len(lines)
+                else f"class {node.name}:"
+            )
             symbols.append(
                 SymbolInfo(
                     name=node.name,
@@ -197,7 +201,9 @@ def _extract_python_def_signature(
     return re.sub(r"\s+", " ", raw).strip()[:200]
 
 
-def _parse_with_tree_sitter(rel_posix: str, language: str, source: str, parser: Any) -> FileMapEntry:
+def _parse_with_tree_sitter(
+    rel_posix: str, language: str, source: str, parser: Any
+) -> FileMapEntry:
     """Extract top-level declarations using tree-sitter CST traversal."""
     raw_bytes = source.encode("utf-8", errors="replace")
     tree = parser.parse(raw_bytes)
@@ -210,7 +216,11 @@ def _parse_with_tree_sitter(rel_posix: str, language: str, source: str, parser: 
 
     def _first_line(n: Any) -> str:
         ln_idx = n.start_point[0]
-        return lines[ln_idx].strip()[:200] if 0 <= ln_idx < len(lines) else _node_text(n).splitlines()[0][:200]
+        return (
+            lines[ln_idx].strip()[:200]
+            if 0 <= ln_idx < len(lines)
+            else _node_text(n).splitlines()[0][:200]
+        )
 
     def _walk(node: Any, parent_class: str | None = None) -> None:
         ntype = node.type
@@ -424,7 +434,9 @@ class RepoMapBuilder:
                 if cleaned.startswith("."):
                     # Relative Python or JS/TS import
                     if "/" in cleaned:
-                        norm = PurePosixPath(os.path.normpath((parent_dir / cleaned).as_posix())).as_posix()
+                        norm = PurePosixPath(
+                            os.path.normpath((parent_dir / cleaned).as_posix())
+                        ).as_posix()
                         for ext in _EXT_TO_LANG:
                             cand = f"{norm}{ext}"
                             if cand in entries:

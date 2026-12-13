@@ -36,14 +36,18 @@ def _make_test_registry() -> ModelsRegistry:
                 model_id="deepseek-chat",
                 api_key_env="DEEPSEEK_API_KEY",
                 base_url="https://api.deepseek.com/v1",
-                pricing_per_1m=ModelPricing(input=0.27, output=1.1, cache_read=0.07, cache_write=0.27),
+                pricing_per_1m=ModelPricing(
+                    input=0.27, output=1.1, cache_read=0.07, cache_write=0.27
+                ),
             ),
             "or-claude": ModelConfig(
                 provider="openai_compatible",
                 model_id="anthropic/claude-sonnet-4.5",
                 api_key_env="OPENROUTER_API_KEY",
                 base_url="https://openrouter.ai/api/v1",
-                pricing_per_1m=ModelPricing(input=3.0, output=15.0, cache_read=0.3, cache_write=3.75),
+                pricing_per_1m=ModelPricing(
+                    input=3.0, output=15.0, cache_read=0.3, cache_write=3.75
+                ),
             ),
             "relay-gpt": ModelConfig(
                 provider="openai_compatible",
@@ -278,7 +282,9 @@ def test_live_api_and_newapi_relay_balance_probers(monkeypatch: Any) -> None:
     monkeypatch.setenv("MY_RELAY_KEY", "sk-relay-test-123456")
     reg = _make_test_registry()
 
-    def _fake_http(url: str, headers: dict[str, str], _timeout: float) -> tuple[int, dict[str, Any] | None]:
+    def _fake_http(
+        url: str, headers: dict[str, str], _timeout: float
+    ) -> tuple[int, dict[str, Any] | None]:
         if url == "https://api.deepseek.com/user/balance":
             assert headers.get("Authorization") == "Bearer sk-deepseek-test-123456"
             return 200, {
@@ -374,7 +380,9 @@ def test_incremental_external_transcript_scanner_and_burn_rate_math(tmp_path: Pa
     x_log.write_text(
         "\n".join(
             [
-                json.dumps({"type": "session_meta", "payload": {"id": "x-sess-1", "model": "gpt-5.4"}}),
+                json.dumps(
+                    {"type": "session_meta", "payload": {"id": "x-sess-1", "model": "gpt-5.4"}}
+                ),
                 json.dumps(
                     {
                         "timestamp": iso_utc(now - timedelta(minutes=20)),
@@ -477,7 +485,9 @@ def test_incremental_external_transcript_scanner_and_burn_rate_math(tmp_path: Pa
                     "cachedUsageUtilization": {
                         "accountUuid": "u1",
                         "fetchedAtMs": int(step_dt.timestamp() * 1000) - 5000,
-                        "utilization": {"five_hour": {"utilization": used_val, "resets_at": reset_5h}},
+                        "utilization": {
+                            "five_hour": {"utilization": used_val, "resets_at": reset_5h}
+                        },
                     },
                 }
             ),
@@ -528,7 +538,9 @@ def test_dashboard_hud_endpoints_and_proactive_cli_seat_failover(tmp_path: Path)
     cands = cli_mgr.get_candidate_seats()
     cand_ids = [c["seat_id"] for c in cands]
     assert "cli_codex" not in cand_ids, ">=98% exhausted official quota seat should be skipped"
-    assert cand_ids[0] == "cli_antigravity", "Healthy seat should be prioritized ahead of >=90% critical seat"
+    assert cand_ids[0] == "cli_antigravity", (
+        "Healthy seat should be prioritized ahead of >=90% critical seat"
+    )
     assert cand_ids[1] == "cli_claude"
 
     hud_srv = AgentHudService(

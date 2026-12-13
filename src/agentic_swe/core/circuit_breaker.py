@@ -80,7 +80,9 @@ _SALIENT_LINE_PATTERNS = (
     re.compile(r"^ERROR\s+"),
     re.compile(r"^E\s{2,}"),
     re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning)\b.*:"),
-    re.compile(r"\b(?:SyntaxError|IndentationError|ImportError|ModuleNotFoundError|AssertionError|TypeError|ValueError|KeyError|AttributeError|ZeroDivisionError|RuntimeError|NameError)\b"),
+    re.compile(
+        r"\b(?:SyntaxError|IndentationError|ImportError|ModuleNotFoundError|AssertionError|TypeError|ValueError|KeyError|AttributeError|ZeroDivisionError|RuntimeError|NameError)\b"
+    ),
     re.compile(r"\[SECURITY AUDIT VIOLATION\]"),
     re.compile(r"\berror:\s+", re.IGNORECASE),
     re.compile(r"\b[A-Z]\d{3,4}\b"),
@@ -103,16 +105,27 @@ def classify_error_category(text: str) -> ErrorCategory:
         return "syntax"
     if "modulenotfounderror" in low or "importerror" in low:
         return "import"
-    if "assertionerror" in low or "\ne       assert " in low or "assert " in low and "failed" in low:
+    if (
+        "assertionerror" in low
+        or "\ne       assert " in low
+        or "assert " in low
+        and "failed" in low
+    ):
         return "assertion"
     if (
-        "typeerror" in low or "mypy" in low or "incompatible" in low or "[typecheck]" in low
-        or "[pyright]" in low or "pyright" in low
+        "typeerror" in low
+        or "mypy" in low
+        or "incompatible" in low
+        or "[typecheck]" in low
+        or "[pyright]" in low
+        or "pyright" in low
         or _MYPY_ERROR_RE.search(text)
     ):
         return "type"
     if (
-        "ruff" in low or "[linter]" in low or _RULE_CODE_LINE_RE.search(text)
+        "ruff" in low
+        or "[linter]" in low
+        or _RULE_CODE_LINE_RE.search(text)
         or re.search(r"\b[EFW]\d{3}\b", text)
     ):
         return "lint"

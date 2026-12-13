@@ -102,7 +102,9 @@ def _select_unlocked_profile_dir(base_profile_dir: Path) -> tuple[Path, bool]:
         base_profile_dir.mkdir(parents=True, exist_ok=True)
         return base_profile_dir, False
 
-    session_dir = base_profile_dir.parent / f"{base_profile_dir.name}_s{os.getpid()}_{int(time.time())}"
+    session_dir = (
+        base_profile_dir.parent / f"{base_profile_dir.name}_s{os.getpid()}_{int(time.time())}"
+    )
     session_dir.mkdir(parents=True, exist_ok=True)
     return session_dir, True
 
@@ -155,7 +157,9 @@ def launch_desktop_window(
         if prefer_pywebview:
             try:
                 webview = importlib.import_module("webview")
-                webview.create_window(title, url=url, width=width, height=height, min_size=(960, 640))
+                webview.create_window(
+                    title, url=url, width=width, height=height, min_size=(960, 640)
+                )
                 webview.start()
                 return "pywebview"
             except ImportError:

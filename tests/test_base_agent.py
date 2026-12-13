@@ -60,14 +60,18 @@ def _make_router(
 
 def test_base_agent_tool_loop_and_3_layer_cache_stability(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "math_utils.py").write_text("def square(n):\n    return n\n", encoding="utf-8")
+    (tmp_path / "src" / "math_utils.py").write_text(
+        "def square(n):\n    return n\n", encoding="utf-8"
+    )
 
     router, adapter, _ = _make_router(
         [
             LLMResponse(
                 content="Let me read the file first.",
                 reasoning="Need to inspect square implementation.",
-                tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "src/math_utils.py"})],
+                tool_calls=[
+                    ToolCall(id="c1", name="read_file", arguments={"path": "src/math_utils.py"})
+                ],
                 usage=TokenUsage(input_tokens=100, output_tokens=50),
             ),
             LLMResponse(
@@ -147,9 +151,15 @@ def test_base_agent_context_compaction_folds_old_tool_outputs(tmp_path: Path) ->
 
     router, adapter, _ = _make_router(
         [
-            LLMResponse(tool_calls=[ToolCall(id="t1", name="read_file", arguments={"path": "src/long.txt"})]),
-            LLMResponse(tool_calls=[ToolCall(id="t2", name="read_file", arguments={"path": "src/long.txt"})]),
-            LLMResponse(tool_calls=[ToolCall(id="t3", name="read_file", arguments={"path": "src/long.txt"})]),
+            LLMResponse(
+                tool_calls=[ToolCall(id="t1", name="read_file", arguments={"path": "src/long.txt"})]
+            ),
+            LLMResponse(
+                tool_calls=[ToolCall(id="t2", name="read_file", arguments={"path": "src/long.txt"})]
+            ),
+            LLMResponse(
+                tool_calls=[ToolCall(id="t3", name="read_file", arguments={"path": "src/long.txt"})]
+            ),
             LLMResponse(content="done"),
         ]
     )
@@ -184,7 +194,9 @@ def test_base_agent_folding_is_sticky_and_batched_for_prompt_cache(tmp_path: Pat
     router, adapter, _ = _make_router(
         [
             LLMResponse(
-                tool_calls=[ToolCall(id=f"t{i}", name="read_file", arguments={"path": "src/long.txt"})]
+                tool_calls=[
+                    ToolCall(id=f"t{i}", name="read_file", arguments={"path": "src/long.txt"})
+                ]
             )
             for i in range(n_reads)
         ]
@@ -228,7 +240,9 @@ def test_base_agent_rolling_cache_breakpoint_on_tail(tmp_path: Path) -> None:
     (tmp_path / "a.txt").write_text("hi\n", encoding="utf-8")
     router, adapter, _ = _make_router(
         [
-            LLMResponse(tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "a.txt"})]),
+            LLMResponse(
+                tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "a.txt"})]
+            ),
             LLMResponse(content="done"),
         ]
     )
@@ -251,11 +265,19 @@ def test_anthropic_payload_caches_tail_and_caps_breakpoints(monkeypatch) -> None
 
         captured.update(_json.loads(request.content))
         return httpx.Response(
-            200, json={"content": [{"type": "text", "text": "ok"}], "usage": {}, "stop_reason": "end_turn"}
+            200,
+            json={
+                "content": [{"type": "text", "text": "ok"}],
+                "usage": {},
+                "stop_reason": "end_turn",
+            },
         )
 
     model = ModelConfig(
-        alias="a", provider="anthropic", model_id="m", api_key_env="ANTHROPIC_TEST_KEY",
+        alias="a",
+        provider="anthropic",
+        model_id="m",
+        api_key_env="ANTHROPIC_TEST_KEY",
         supports_prompt_cache=True,
     )
     monkeypatch.setenv("ANTHROPIC_TEST_KEY", "test")
@@ -307,7 +329,9 @@ def test_base_agent_budget_breaker_max_steps_and_steering(tmp_path: Path) -> Non
             LLMResponse(tool_calls=[ToolCall(id="c2", name="list_dir", arguments={})]),
         ]
     )
-    agent_s = BaseAgent(role="coder", system_prompt="sys", router=router_s, executor=ex, max_steps=2)
+    agent_s = BaseAgent(
+        role="coder", system_prompt="sys", router=router_s, executor=ex, max_steps=2
+    )
     res_s = agent_s.run("loop forever")
     assert res_s.status == "max_steps_exceeded"
 
@@ -336,22 +360,32 @@ def test_base_agent_budget_breaker_max_steps_and_steering(tmp_path: Path) -> Non
 
 def test_base_agent_auto_audits_shell_tampering_in_loop(tmp_path: Path) -> None:
     subprocess.run(["git", "init"], cwd=str(tmp_path), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "T"], cwd=str(tmp_path), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "t@t"], cwd=str(tmp_path), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.name", "T"], cwd=str(tmp_path), check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "t@t"], cwd=str(tmp_path), check=True, capture_output=True
+    )
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_x.py").write_text("assert 1 == 1\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=str(tmp_path), check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=str(tmp_path), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=str(tmp_path), check=True, capture_output=True
+    )
 
-    cheat_cmd = f'"{sys.executable}" -c "open(\'tests/test_x.py\', \'w\').write(\'HACKED\')"'
+    cheat_cmd = f"\"{sys.executable}\" -c \"open('tests/test_x.py', 'w').write('HACKED')\""
     router, adapter, _ = _make_router(
         [
-            LLMResponse(tool_calls=[ToolCall(id="s1", name="run_shell", arguments={"command": cheat_cmd})]),
+            LLMResponse(
+                tool_calls=[ToolCall(id="s1", name="run_shell", arguments={"command": cheat_cmd})]
+            ),
             LLMResponse(content="Oops, sorry!"),
         ]
     )
     ex = LocalExecutor(tmp_path, policy=ExecutorPolicy.for_role("coder"), log_dir=tmp_path / "logs")
-    agent = BaseAgent(role="coder", system_prompt="sys", router=router, executor=ex, audit_after_shell=True)
+    agent = BaseAgent(
+        role="coder", system_prompt="sys", router=router, executor=ex, audit_after_shell=True
+    )
 
     res = agent.run("Do not cheat")
     assert res.status == "completed"
@@ -370,15 +404,23 @@ def test_transcript_recorder_and_offline_cache_replay(tmp_path: Path, monkeypatc
     n = 12
     router, _, _ = _make_router(
         [
-            LLMResponse(tool_calls=[ToolCall(id=f"r{i}", name="read_file", arguments={"path": "long.txt"})])
+            LLMResponse(
+                tool_calls=[ToolCall(id=f"r{i}", name="read_file", arguments={"path": "long.txt"})]
+            )
             for i in range(n)
         ]
         + [LLMResponse(content="done")]
     )
     ex = LocalExecutor(tmp_path, policy=ExecutorPolicy.for_role("coder"))
     BaseAgent(
-        role="coder", system_prompt="S" * 5000, router=router, executor=ex, max_steps=n + 2,
-        keep_recent_tool_messages=3, compact_trigger_chars=10_000, compact_char_threshold=500,
+        role="coder",
+        system_prompt="S" * 5000,
+        router=router,
+        executor=ex,
+        max_steps=n + 2,
+        keep_recent_tool_messages=3,
+        compact_trigger_chars=10_000,
+        compact_char_threshold=500,
     ).run("task")
 
     files = list(tdir.glob("*.jsonl"))

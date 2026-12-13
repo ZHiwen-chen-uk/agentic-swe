@@ -222,7 +222,9 @@ def _run_tk_budget_dialog(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Isolated Windows budget approval dialog.")
     parser.add_argument("--payload-file", default=None, help="Optional JSON file path")
-    parser.add_argument("--auto-close-ms", type=int, default=None, help="Auto-close after N ms (tests)")
+    parser.add_argument(
+        "--auto-close-ms", type=int, default=None, help="Auto-close after N ms (tests)"
+    )
     args = parser.parse_args(argv)
 
     if args.payload_file:

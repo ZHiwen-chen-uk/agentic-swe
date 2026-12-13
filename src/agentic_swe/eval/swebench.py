@@ -57,8 +57,16 @@ DATASETS = {
 SB_CLI_DATASET = {"verified": "swe-bench_verified", "lite": "swe-bench_lite"}
 _HF_ROWS_URL = "https://datasets-server.huggingface.co/rows"
 _RUNNER_SCRIPT = Path(__file__).with_name("bench_test_runner.py")
-_ARTIFACT_EXCLUDES = (".agent_logs/", ".agent_swe/", "__pycache__/", "*.pyc", ".pytest_cache/",
-                      ".mypy_cache/", ".ruff_cache/", "*.egg-info/")
+_ARTIFACT_EXCLUDES = (
+    ".agent_logs/",
+    ".agent_swe/",
+    "__pycache__/",
+    "*.pyc",
+    ".pytest_cache/",
+    ".mypy_cache/",
+    ".ruff_cache/",
+    "*.egg-info/",
+)
 
 
 class SWEBenchInstance(BaseModel):
@@ -130,14 +138,20 @@ def load_instances(
     path = Path(dataset)
     if path.is_file():
         text = path.read_text(encoding="utf-8")
-        rows = (json.loads(text) if path.suffix == ".json"
-                else [json.loads(line) for line in text.splitlines() if line.strip()])
+        rows = (
+            json.loads(text)
+            if path.suffix == ".json"
+            else [json.loads(line) for line in text.splitlines() if line.strip()]
+        )
     else:
         name = DATASETS.get(dataset, dataset)
         cache = cache_dir / f"{name.replace('/', '__')}.jsonl"
         if cache.is_file():
-            rows = [json.loads(line) for line in cache.read_text(encoding="utf-8").splitlines()
-                    if line.strip()]
+            rows = [
+                json.loads(line)
+                for line in cache.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
         else:
             rows = _download_rows(name, fetch=fetch)
             cache.parent.mkdir(parents=True, exist_ok=True)
@@ -158,9 +172,17 @@ def _download_rows(
     name: str, *, fetch: Callable[[str, int, int], dict[str, Any]] | None = None
 ) -> list[dict[str, Any]]:
     def default_fetch(dataset: str, offset: int, length: int) -> dict[str, Any]:
-        resp = httpx.get(_HF_ROWS_URL, params={"dataset": dataset, "config": "default",
-                                               "split": "test", "offset": offset,
-                                               "length": length}, timeout=60)
+        resp = httpx.get(
+            _HF_ROWS_URL,
+            params={
+                "dataset": dataset,
+                "config": "default",
+                "split": "test",
+                "offset": offset,
+                "length": length,
+            },
+            timeout=60,
+        )
         resp.raise_for_status()
         return resp.json()
 
@@ -177,25 +199,36 @@ def _download_rows(
 # --- workspace -----------------------------------------------------------------------------
 
 
-def _git(args: list[str], cwd: Path, *, timeout: float = 900,
-         env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def _git(
+    args: list[str], cwd: Path, *, timeout: float = 900, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-c", "core.autocrlf=false", "-c", "core.longpaths=true", *args],
-        cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, check=False, stdin=subprocess.DEVNULL,
-        env={**os.environ, **env} if env else None, **win_subprocess_kwargs(),
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+        stdin=subprocess.DEVNULL,
+        env={**os.environ, **env} if env else None,
+        **win_subprocess_kwargs(),
     )
 
 
-def _git_ok(args: list[str], cwd: Path, *, timeout: float = 900,
-            env: dict[str, str] | None = None) -> str:
+def _git_ok(
+    args: list[str], cwd: Path, *, timeout: float = 900, env: dict[str, str] | None = None
+) -> str:
     proc = _git(args, cwd, timeout=timeout, env=env)
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()[-800:]}")
     return proc.stdout
 
 
-def prepare_repo(instance: SWEBenchInstance, repo_dir: Path, *, remote_url: str | None = None) -> str:
+def prepare_repo(
+    instance: SWEBenchInstance, repo_dir: Path, *, remote_url: str | None = None
+) -> str:
     """Check out ``base_commit`` and re-root it as a one-commit repo; return that commit SHA."""
     if repo_dir.exists():
         shutil.rmtree(repo_dir, onerror=_force_remove)
@@ -207,8 +240,12 @@ def prepare_repo(instance: SWEBenchInstance, repo_dir: Path, *, remote_url: str 
     # Drop upstream history and remote entirely: the agents must not find the real fix.
     shutil.rmtree(repo_dir / ".git", onerror=_force_remove)
     _git_ok(["init", "-q"], repo_dir)
-    for key, value in (("user.name", "AgenticSWE Bench"), ("user.email", "bench@local"),
-                       ("core.autocrlf", "false"), ("core.longpaths", "true")):
+    for key, value in (
+        ("user.name", "AgenticSWE Bench"),
+        ("user.email", "bench@local"),
+        ("core.autocrlf", "false"),
+        ("core.longpaths", "true"),
+    ):
         _git_ok(["config", key, value], repo_dir)
     exclude = repo_dir / ".git" / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
@@ -236,15 +273,23 @@ def extract_patch(repo_dir: Path, base_sha: str) -> tuple[str, list[str], list[s
     try:
         _git_ok(["read-tree", base_sha], repo_dir, env=env)
         _git_ok(["add", "-A"], repo_dir, env=env)
-        changed = [p for p in _git_ok(["diff", "--cached", "--name-only", base_sha], repo_dir,
-                                      env=env).splitlines() if p.strip()]
+        changed = [
+            p
+            for p in _git_ok(
+                ["diff", "--cached", "--name-only", base_sha], repo_dir, env=env
+            ).splitlines()
+            if p.strip()
+        ]
         layout = ProjectLayout.detect(repo_dir)
         tests = [p for p in changed if layout.is_test(p)]
         product = [p for p in changed if p not in tests]
         if not product:
             return "", [], tests
-        patch = _git_ok(["diff", "--cached", "--no-color", "--no-ext-diff", base_sha, "--",
-                         *product], repo_dir, env=env)
+        patch = _git_ok(
+            ["diff", "--cached", "--no-color", "--no-ext-diff", base_sha, "--", *product],
+            repo_dir,
+            env=env,
+        )
     finally:
         index.unlink(missing_ok=True)
     if patch and not patch.endswith("\n"):
@@ -254,8 +299,9 @@ def extract_patch(repo_dir: Path, base_sha: str) -> tuple[str, list[str], list[s
 
 # Moments when the Coder's work is on disk. The pipeline rolls the workspace back when a node
 # fails, but for SWE-bench the last product change is still the best available submission.
-_SNAPSHOT_EVENTS = frozenset({"CODER_FINISHED", "INTEGRATION_GATE_PASSED",
-                              "INTEGRATION_GATE_FAILED", "TESTER_FINISHED"})
+_SNAPSHOT_EVENTS = frozenset(
+    {"CODER_FINISHED", "INTEGRATION_GATE_PASSED", "INTEGRATION_GATE_FAILED", "TESTER_FINISHED"}
+)
 
 
 class PatchSnapshots:
@@ -295,7 +341,10 @@ def network_attempts(run_dir: Path) -> tuple[int, list[str]]:
 
 
 def choose_submission(
-    *, status: str, final: tuple[str, list[str]], snapshots: PatchSnapshots,
+    *,
+    status: str,
+    final: tuple[str, list[str]],
+    snapshots: PatchSnapshots,
 ) -> tuple[str, list[str], str]:
     """Pick the diff to submit: (patch, files, source).
 
@@ -321,6 +370,7 @@ def choose_submission(
 
 def python_version_for(repo: str, version: str) -> str:
     """Interpreter the upstream project supported at that release (SWE-bench env specs)."""
+
     def ver(v: str) -> tuple[int, ...]:
         try:
             return tuple(int(x) for x in v.split("."))
@@ -352,6 +402,7 @@ def setup_env(instance: SWEBenchInstance, repo_dir: Path, venv_dir: Path) -> tup
     if uv is None:
         return False, "uv not found (pip install uv)"
     want = python_version_for(instance.repo, instance.version)
+
     def key(v: str) -> tuple[int, ...]:
         return tuple(int(x) for x in v.split("."))
 
@@ -364,9 +415,18 @@ def setup_env(instance: SWEBenchInstance, repo_dir: Path, venv_dir: Path) -> tup
     env = {**os.environ, "SETUPTOOLS_SCM_PRETEND_VERSION": scm_version}
 
     def run(cmd: list[str], timeout: float = 1200) -> bool:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout, check=False, env=env,
-                              stdin=subprocess.DEVNULL, **win_subprocess_kwargs())
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            **win_subprocess_kwargs(),
+        )
         if proc.returncode != 0:
             log.append(f"$ {' '.join(cmd[:4])} ... -> {proc.stderr.strip()[-400:]}")
         return proc.returncode == 0
@@ -379,8 +439,9 @@ def setup_env(instance: SWEBenchInstance, repo_dir: Path, venv_dir: Path) -> tup
         exe = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         extra = _INSTALL_EXTRAS.get(instance.repo, "")
         base = [uv, "pip", "install", "-q", "--python", str(exe)]
-        installed = (run([*base, "-e", f"{repo_dir}{extra}", "pytest"])
-                     or (bool(extra) and run([*base, "-e", str(repo_dir), "pytest"])))
+        installed = run([*base, "-e", f"{repo_dir}{extra}", "pytest"]) or (
+            bool(extra) and run([*base, "-e", str(repo_dir), "pytest"])
+        )
         if installed:
             return True, f"python {py}" + (" (fallback)" if py != want else "")
     return False, "; ".join(log)[-1500:] or "venv creation failed"
@@ -392,19 +453,26 @@ def setup_env(instance: SWEBenchInstance, repo_dir: Path, venv_dir: Path) -> tup
 def test_instructions(repo: str) -> str:
     """How this project's own suite is run; agents otherwise default to bare pytest."""
     if repo == "django/django":
-        return ("This is Django: its tests do NOT run under pytest. Run them with "
-                "`python tests/runtests.py --settings=test_sqlite --parallel 1 <label>`, where "
-                "<label> is the dotted path under tests/ (e.g. `auth_tests.test_validators`). "
-                "New tests must be Django TestCase/SimpleTestCase methods in tests/<app>/.")
+        return (
+            "This is Django: its tests do NOT run under pytest. Run them with "
+            "`python tests/runtests.py --settings=test_sqlite --parallel 1 <label>`, where "
+            "<label> is the dotted path under tests/ (e.g. `auth_tests.test_validators`). "
+            "New tests must be Django TestCase/SimpleTestCase methods in tests/<app>/."
+        )
     if repo == "sympy/sympy":
-        return ("Run tests with `python -m pytest <file>::<test>`; SymPy tests are plain "
-                "`test_*` functions in the package's `tests/` directories.")
+        return (
+            "Run tests with `python -m pytest <file>::<test>`; SymPy tests are plain "
+            "`test_*` functions in the package's `tests/` directories."
+        )
     return "Run tests with `python -m pytest <file>::<test>` (only the files you need)."
 
 
 def build_goal(instance: SWEBenchInstance, *, include_hints: bool) -> str:
-    hints = (f"\n\n## Hints from the issue discussion\n{instance.hints_text.strip()}"
-             if include_hints and instance.hints_text.strip() else "")
+    hints = (
+        f"\n\n## Hints from the issue discussion\n{instance.hints_text.strip()}"
+        if include_hints and instance.hints_text.strip()
+        else ""
+    )
     return (
         f"Resolve the following GitHub issue in the `{instance.repo}` repository checked out in "
         "this workspace.\n\n"
@@ -422,7 +490,9 @@ def build_goal(instance: SWEBenchInstance, *, include_hints: bool) -> str:
     )
 
 
-def bench_pipeline_config(cfg: BenchConfig, *, gate_test_command: str | None) -> ParallelPipelineConfig:
+def bench_pipeline_config(
+    cfg: BenchConfig, *, gate_test_command: str | None
+) -> ParallelPipelineConfig:
     return ParallelPipelineConfig(
         max_fix_rounds=cfg.max_fix_rounds,
         max_replans=cfg.max_replans,
@@ -451,8 +521,11 @@ def _auto_approve_plan(_state: object) -> ApprovalDecision:
 
 
 def _auto_reject(_req: object, _state: object) -> ApprovalDecision:
-    return ApprovalDecision(decision="rejected", decided_by="bench",
-                            note="Benchmark mode has no human reviewer; proceed without it.")
+    return ApprovalDecision(
+        decision="rejected",
+        decided_by="bench",
+        note="Benchmark mode has no human reviewer; proceed without it.",
+    )
 
 
 def force_single_model(app: AppConfig, alias: str) -> None:
@@ -479,7 +552,8 @@ class SWEBenchRunner:
         if cfg.model:
             force_single_model(self.app, cfg.model)
         self.router_factory = router_factory or (
-            lambda app, tracker: LLMRouter(registry=app.registry, cost_tracker=tracker))
+            lambda app, tracker: LLMRouter(registry=app.registry, cost_tracker=tracker)
+        )
         self.repo_preparer = repo_preparer or (lambda inst, repo: prepare_repo(inst, repo))
         self.predictions_path = self.out_dir / "predictions.jsonl"
         self.metrics_path = self.out_dir / "metrics.jsonl"
@@ -491,14 +565,17 @@ class SWEBenchRunner:
     def done_ids(self) -> set[str]:
         if not self.metrics_path.is_file():
             return set()
-        return {json.loads(line)["instance_id"]
-                for line in self.metrics_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()}
+        return {
+            json.loads(line)["instance_id"]
+            for line in self.metrics_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        }
 
     def run(self, instances: list[SWEBenchInstance], *, log: Callable[[str], None] = print) -> None:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         (self.out_dir / "config.json").write_text(
-            self.cfg.model_dump_json(indent=2), encoding="utf-8")
+            self.cfg.model_dump_json(indent=2), encoding="utf-8"
+        )
         done = self.done_ids()
         for idx, inst in enumerate(instances, 1):
             if inst.instance_id in done:
@@ -506,9 +583,11 @@ class SWEBenchRunner:
                 continue
             log(f"[{idx}/{len(instances)}] {inst.instance_id}: running")
             res = self.run_instance(inst)
-            log(f"    -> {res.status}, {len(res.patch_files)} file(s) patched, "
+            log(
+                f"    -> {res.status}, {len(res.patch_files)} file(s) patched, "
                 f"${res.cost_usd:.3f}, {res.duration_sec:.0f}s"
-                + (f", error: {res.error[:200]}" if res.error else ""))
+                + (f", error: {res.error[:200]}" if res.error else "")
+            )
 
     def run_instance(self, inst: SWEBenchInstance) -> InstanceResult:
         t0 = time.perf_counter()
@@ -522,8 +601,11 @@ class SWEBenchRunner:
             base_sha = self.repo_preparer(inst, repo_dir)
             if self.cfg.setup_env:
                 result.env_ok, result.env_note = setup_env(inst, repo_dir, venv_dir)
-            python = (venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-                      if result.env_ok else Path(sys.executable))
+            python = (
+                venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                if result.env_ok
+                else Path(sys.executable)
+            )
             runner = "django" if inst.repo == "django/django" else "pytest"
             test_cmd = f'"{python}" "{_RUNNER_SCRIPT}" --base {base_sha} --runner {runner}'
             bus = EventBus(run_id=f"bench_{inst.instance_id}", events_path=run_dir / "events.jsonl")
@@ -541,19 +623,23 @@ class SWEBenchRunner:
                 dependency_callback=_auto_reject,
             )
             try:
-                outcome = pipeline.run(build_goal(inst, include_hints=self.cfg.include_hints),
-                                       run_id=f"bench_{inst.instance_id}")
+                outcome = pipeline.run(
+                    build_goal(inst, include_hints=self.cfg.include_hints),
+                    run_id=f"bench_{inst.instance_id}",
+                )
                 result.status = outcome.status
                 if outcome.status != "completed" and outcome.message:
                     result.error = outcome.message[:2000]
             except Exception as exc:  # noqa: BLE001 - budget stop, provider error, pipeline bug
-                result.status = ("budget_exceeded" if type(exc).__name__ == "BudgetExceededError"
-                                 else "error")
+                result.status = (
+                    "budget_exceeded" if type(exc).__name__ == "BudgetExceededError" else "error"
+                )
                 result.error = f"{type(exc).__name__}: {exc}"[:2000]
                 (run_dir / "exception.txt").write_text(traceback.format_exc(), encoding="utf-8")
             patch, result.patch_files, result.test_files_written = extract_patch(repo_dir, base_sha)
             patch, result.patch_files, result.patch_source = choose_submission(
-                status=result.status, final=(patch, result.patch_files), snapshots=snapshots)
+                status=result.status, final=(patch, result.patch_files), snapshots=snapshots
+            )
             if result.patch_source == "green_over_final" and patch:
                 # Keep the discarded red diff next to the submission for inspection.
                 final_patch, _, _ = extract_patch(repo_dir, base_sha)
@@ -568,9 +654,14 @@ class SWEBenchRunner:
         result.patch_lines = patch.count("\n")
         result.duration_sec = round(time.perf_counter() - t0, 1)
         (inst_dir / "model.patch").write_text(patch, encoding="utf-8")
-        self._append(self.predictions_path, {"instance_id": inst.instance_id,
-                                             "model_name_or_path": self.model_name,
-                                             "model_patch": patch})
+        self._append(
+            self.predictions_path,
+            {
+                "instance_id": inst.instance_id,
+                "model_name_or_path": self.model_name,
+                "model_patch": patch,
+            },
+        )
         self._append(self.metrics_path, result.model_dump())
         return result
 
@@ -597,43 +688,65 @@ def _resolved_ids(results_path: Path | None) -> set[str] | None:
 def _network_line(rows: list[InstanceResult]) -> str:
     blocked = sum(r.network_blocked for r in rows)
     if not blocked:
-        return ("- Network: agent shells ran with network commands blocked and proxies dead; "
-                "0 network attempts recorded")
+        return (
+            "- Network: agent shells ran with network commands blocked and proxies dead; "
+            "0 network attempts recorded"
+        )
     where = sum(1 for r in rows if r.network_blocked)
-    return (f"- Network: {blocked} blocked network attempt(s) in {where} instance(s); "
-            "see `network_commands` in metrics.jsonl")
+    return (
+        f"- Network: {blocked} blocked network attempt(s) in {where} instance(s); "
+        "see `network_commands` in metrics.jsonl"
+    )
 
 
-def build_report(out_dir: Path, *, results_path: Path | None = None,
-                 dataset_size: int | None = None) -> str:
+def build_report(
+    out_dir: Path, *, results_path: Path | None = None, dataset_size: int | None = None
+) -> str:
     metrics_path = out_dir / "metrics.jsonl"
-    rows = [InstanceResult.model_validate_json(line)
-            for line in metrics_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = [
+        InstanceResult.model_validate_json(line)
+        for line in metrics_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     rows = list({r.instance_id: r for r in rows}.values())
     n = len(rows)
     resolved = _resolved_ids(results_path)
     total_cost = sum(r.cost_usd for r in rows)
-    lines = [f"# SWE-bench run report: `{out_dir.name}`", "",
-             f"- Instances run: **{n}**" + (f" of {dataset_size}" if dataset_size else "")]
+    lines = [
+        f"# SWE-bench run report: `{out_dir.name}`",
+        "",
+        f"- Instances run: **{n}**" + (f" of {dataset_size}" if dataset_size else ""),
+    ]
     if resolved is not None:
         hit = sum(1 for r in rows if r.instance_id in resolved)
         lines.append(f"- **Resolved: {hit}/{n} = {hit / n:.1%}**" if n else "- Resolved: n/a")
         if dataset_size:
-            lines.append(f"- Resolved over the full split: {hit}/{dataset_size} = "
-                         f"{hit / dataset_size:.1%} (unrun instances count as unresolved)")
+            lines.append(
+                f"- Resolved over the full split: {hit}/{dataset_size} = "
+                f"{hit / dataset_size:.1%} (unrun instances count as unresolved)"
+            )
     else:
-        lines.append("- Resolved: not graded yet (submit predictions.jsonl with sb-cli or the "
-                     "official harness, then pass --results)")
+        lines.append(
+            "- Resolved: not graded yet (submit predictions.jsonl with sb-cli or the "
+            "official harness, then pass --results)"
+        )
     with_patch = sum(1 for r in rows if r.patch_files)
     lines += [
         f"- Non-empty patches: {with_patch}/{n}",
         f"- Pipeline completed (own gate green): {sum(r.status == 'completed' for r in rows)}/{n}",
-        (f"- Budget stops: {sum(r.status == 'budget_exceeded' for r in rows)}, "
-         f"errors: {sum(r.status == 'error' for r in rows)}"),
+        (
+            f"- Budget stops: {sum(r.status == 'budget_exceeded' for r in rows)}, "
+            f"errors: {sum(r.status == 'error' for r in rows)}"
+        ),
         f"- Local test env ready: {sum(r.env_ok for r in rows)}/{n}",
-        (f"- Total cost: ${total_cost:.2f}; per instance: ${total_cost / max(n, 1):.3f}"
-         + (f"; per resolved: ${total_cost / max(1, len(resolved & {r.instance_id for r in rows})):.3f}"
-            if resolved else "")),
+        (
+            f"- Total cost: ${total_cost:.2f}; per instance: ${total_cost / max(n, 1):.3f}"
+            + (
+                f"; per resolved: ${total_cost / max(1, len(resolved & {r.instance_id for r in rows})):.3f}"
+                if resolved
+                else ""
+            )
+        ),
         f"- LLM calls per instance: {sum(r.llm_calls for r in rows) / max(n, 1):.1f}",
         f"- Median wall time: {sorted(r.duration_sec for r in rows)[n // 2] if n else 0:.0f}s",
         "- Patches recovered after rollback: "
@@ -641,13 +754,16 @@ def build_report(out_dir: Path, *, results_path: Path | None = None,
         "- Gate-green version submitted instead of a later unverified one: "
         + str(sum(r.patch_source == "green_over_final" for r in rows)),
         _network_line(rows),
-        "", "| instance | status | resolved | files | patch | cost | env |",
+        "",
+        "| instance | status | resolved | files | patch | cost | env |",
         "|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         mark = "" if resolved is None else ("yes" if r.instance_id in resolved else "no")
-        lines.append(f"| {r.instance_id} | {r.status} | {mark} | {len(r.patch_files)} | "
-                     f"{r.patch_source} | ${r.cost_usd:.3f} | {'ok' if r.env_ok else 'no'} |")
+        lines.append(
+            f"| {r.instance_id} | {r.status} | {mark} | {len(r.patch_files)} | "
+            f"{r.patch_source} | ${r.cost_usd:.3f} | {'ok' if r.env_ok else 'no'} |"
+        )
     report = "\n".join(lines) + "\n"
     (out_dir / "report.md").write_text(report, encoding="utf-8")
     return report
@@ -661,8 +777,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     run_p = sub.add_parser("run", help="generate predictions.jsonl")
     run_p.add_argument("--out", required=True, type=Path)
-    run_p.add_argument("--dataset", default="verified",
-                       help="verified | lite | full | HF dataset name | local .json/.jsonl")
+    run_p.add_argument(
+        "--dataset",
+        default="verified",
+        help="verified | lite | full | HF dataset name | local .json/.jsonl",
+    )
     run_p.add_argument("--ids", default="", help="comma-separated instance ids")
     run_p.add_argument("--limit", type=int)
     run_p.add_argument("--offset", type=int, default=0)
@@ -681,26 +800,41 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd == "report":
-        print(build_report(args.out.resolve(), results_path=args.results,
-                           dataset_size=args.dataset_size))
+        print(
+            build_report(
+                args.out.resolve(), results_path=args.results, dataset_size=args.dataset_size
+            )
+        )
         return 0
 
-    cfg = BenchConfig(out_dir=args.out, dataset=args.dataset, model=args.model, label=args.label,
-                      budget_usd=args.budget, max_fix_rounds=args.max_fix_rounds,
-                      max_replans=args.max_replans, critic=args.critic,
-                      setup_env=not args.no_env, include_hints=args.hints)
+    cfg = BenchConfig(
+        out_dir=args.out,
+        dataset=args.dataset,
+        model=args.model,
+        label=args.label,
+        budget_usd=args.budget,
+        max_fix_rounds=args.max_fix_rounds,
+        max_replans=args.max_replans,
+        critic=args.critic,
+        setup_env=not args.no_env,
+        include_hints=args.hints,
+    )
     instances = load_instances(
-        args.dataset, cache_dir=args.out.resolve().parent / "_datasets",
+        args.dataset,
+        cache_dir=args.out.resolve().parent / "_datasets",
         ids=[i.strip() for i in args.ids.split(",") if i.strip()] or None,
-        limit=args.limit, offset=args.offset,
+        limit=args.limit,
+        offset=args.offset,
     )
     runner = SWEBenchRunner(cfg)
     runner.run(instances)
     print(build_report(runner.out_dir))
     sb = SB_CLI_DATASET.get(args.dataset)
     if sb:
-        print(f"Grade with: sb-cli submit {sb} test --predictions_path "
-              f"\"{runner.predictions_path}\" --run_id {runner.out_dir.name}")
+        print(
+            f"Grade with: sb-cli submit {sb} test --predictions_path "
+            f'"{runner.predictions_path}" --run_id {runner.out_dir.name}'
+        )
     return 0
 
 

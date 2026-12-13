@@ -291,7 +291,9 @@ def test_external_mcp_crud_secret_masking_json_import_and_live_probe(tmp_path: P
         headers=hdrs,
     )
     assert r_edit.status == 200
-    assert runtime.app_config.mcp_registry.servers["sdk_docs"].env["DOCS_SECRET_TOKEN"] == raw_secret
+    assert (
+        runtime.app_config.mcp_registry.servers["sdk_docs"].env["DOCS_SECRET_TOKEN"] == raw_secret
+    )
 
     # 2. Live connection probe discovers tools, applies denylist flag, and lists resources
     r_probe = app.handle(

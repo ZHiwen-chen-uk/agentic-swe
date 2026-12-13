@@ -199,7 +199,7 @@ def test_shell_env_isolation_secret_scrubbing_and_truncation(
     )
 
     # 1. Verify host API key is NEVER inherited by child shell process, and CI=true is injected
-    cmd = f'"{sys.executable}" -c "import os; print(os.environ.get(\'OPENAI_API_KEY\'), os.environ.get(\'CI\'))"'
+    cmd = f"\"{sys.executable}\" -c \"import os; print(os.environ.get('OPENAI_API_KEY'), os.environ.get('CI'))\""
     res_env = ex.run_shell(cmd)
     assert res_env.ok
     assert "None true" in res_env.output
@@ -208,9 +208,9 @@ def test_shell_env_isolation_secret_scrubbing_and_truncation(
     # 2. Verify secrets printed by a command are redacted in BOTH output AND persisted log file
     leak_cmd = (
         f'"{sys.executable}" -c '
-        '"print(\'leak1=sk-ant-abcdef12345678901234567890\'); '
-        'print(\'MY_API_KEY=supersecretvalue999\'); '
-        'print(\'A\' * 2000)"'
+        "\"print('leak1=sk-ant-abcdef12345678901234567890'); "
+        "print('MY_API_KEY=supersecretvalue999'); "
+        "print('A' * 2000)\""
     )
     res_leak = ex.run_shell(leak_cmd)
     assert res_leak.ok
@@ -266,9 +266,9 @@ def test_git_audit_catches_shell_test_tampering_and_snapshot_rollback(tmp_path: 
     # Simulate a rogue Coder using run_shell to tamper with tests/
     tamper_cmd = (
         f'"{sys.executable}" -c '
-        '"open(\'tests/test_app.py\', \'w\').write(\'CHEATED\'); '
-        'open(\'tests/rogue_test.py\', \'w\').write(\'pass\'); '
-        'open(\'src/app.py\', \'a\').write(\'# legit edit\\n\')"'
+        "\"open('tests/test_app.py', 'w').write('CHEATED'); "
+        "open('tests/rogue_test.py', 'w').write('pass'); "
+        "open('src/app.py', 'a').write('# legit edit\\n')\""
     )
     assert ex.run_shell(tamper_cmd).ok
 

@@ -23,9 +23,7 @@ class BudgetExceededError(RuntimeError):
     def __init__(self, spent_usd: float, budget_usd: float) -> None:
         self.spent_usd = spent_usd
         self.budget_usd = budget_usd
-        super().__init__(
-            f"Budget exceeded: spent ${spent_usd:.4f} >= limit ${budget_usd:.4f}"
-        )
+        super().__init__(f"Budget exceeded: spent ${spent_usd:.4f} >= limit ${budget_usd:.4f}")
 
 
 class TokenUsage(BaseModel):
@@ -58,9 +56,7 @@ class CostRecord(BaseModel):
     """Immutable audit record for a single LLM invocation."""
 
     event_type: str = "COST_TICK"
-    timestamp: str = Field(
-        default_factory=lambda: datetime.now(UTC).isoformat()
-    )
+    timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     run_id: str
     node_id: str | None = None
     role: str
@@ -249,12 +245,9 @@ class CostTracker:
                         return
                     spent = round(sum(r.cost_usd for r in self._records), 8)
                     warn_threshold = round(limit * self.budget_warn_ratio, 8)
-                    still_needs = (
-                        self._budget_declined_at != limit
-                        and (
-                            spent >= limit
-                            or (spent >= warn_threshold and self._warned_budget_level < limit)
-                        )
+                    still_needs = self._budget_declined_at != limit and (
+                        spent >= limit
+                        or (spent >= warn_threshold and self._warned_budget_level < limit)
                     )
                     ctx: BudgetWarningContext | None = None
                     if still_needs:
@@ -353,9 +346,7 @@ class CostTracker:
             by_phase: dict[str, float] = {}
             for r in self._records:
                 by_role[r.role] = round(by_role.get(r.role, 0.0) + r.cost_usd, 6)
-                by_model[r.model_alias] = round(
-                    by_model.get(r.model_alias, 0.0) + r.cost_usd, 6
-                )
+                by_model[r.model_alias] = round(by_model.get(r.model_alias, 0.0) + r.cost_usd, 6)
                 ph = r.phase or infer_cost_phase(r.role, r.node_id)
                 by_phase[ph] = round(by_phase.get(ph, 0.0) + r.cost_usd, 6)
 

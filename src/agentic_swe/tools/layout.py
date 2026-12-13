@@ -18,13 +18,40 @@ from pydantic import BaseModel, Field
 
 # Directories that are never product code even when they contain ``__init__.py``.
 _NON_PRODUCT_DIRS = frozenset(
-    {"tests", "test", "testing", "docs", "doc", "scripts", "examples", "benchmarks", "wiki",
-     "build", "dist", "tools", "ci", "bin", "extern", "requirements"}
+    {
+        "tests",
+        "test",
+        "testing",
+        "docs",
+        "doc",
+        "scripts",
+        "examples",
+        "benchmarks",
+        "wiki",
+        "build",
+        "dist",
+        "tools",
+        "ci",
+        "bin",
+        "extern",
+        "requirements",
+    }
 )
 _NON_PRODUCT_FILES = frozenset({"setup.py", "conftest.py", "noxfile.py", "fabfile.py"})
 _SKIP_DIRS = frozenset(
-    {".git", ".venv", "venv", "__pycache__", "node_modules", ".pytest_cache", ".ruff_cache",
-     ".mypy_cache", ".tox", ".agent_logs", ".agent_swe"}
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "node_modules",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".tox",
+        ".agent_logs",
+        ".agent_swe",
+    }
 )
 # Containers that hold packages without being packages themselves (src-layout, matplotlib's lib).
 _CONTAINER_DIRS = ("src", "lib")
@@ -57,8 +84,9 @@ class ProjectLayout(BaseModel):
 
     @property
     def is_default(self) -> bool:
-        return (self.source_roots == ["src"] and self.test_roots == ["tests"]
-                and not self.inline_tests)
+        return (
+            self.source_roots == ["src"] and self.test_roots == ["tests"] and not self.inline_tests
+        )
 
     def is_test(self, rel: str) -> bool:
         rel = _norm(rel)
@@ -68,9 +96,11 @@ class ProjectLayout(BaseModel):
             return False
         path = PurePosixPath(rel)
         name = path.name
-        return (_INLINE_TEST_DIR in path.parts[:-1]
-                or (name.startswith("test_") and name.endswith(".py"))
-                or name.endswith("_test.py"))
+        return (
+            _INLINE_TEST_DIR in path.parts[:-1]
+            or (name.startswith("test_") and name.endswith(".py"))
+            or name.endswith("_test.py")
+        )
 
     def is_source(self, rel: str) -> bool:
         rel = _norm(rel)
@@ -86,10 +116,14 @@ class ProjectLayout(BaseModel):
         tests = ", ".join(f"`{r}/`" for r in self.test_roots)
         lines = [
             "## Repository layout (overrides `src/` / `tests/` wording elsewhere in your instructions)",
-            (f"- Product source roots: {src}. Wherever instructions say `src/`, read these "
-             "roots; `target_files` must be paths under them."),
-            (f"- Test roots: {tests}. Wherever instructions say `tests/`, read these roots; "
-             "`test_files` must be test paths."),
+            (
+                f"- Product source roots: {src}. Wherever instructions say `src/`, read these "
+                "roots; `target_files` must be paths under them."
+            ),
+            (
+                f"- Test roots: {tests}. Wherever instructions say `tests/`, read these roots; "
+                "`test_files` must be test paths."
+            ),
         ]
         if self.inline_tests:
             lines.append(
@@ -145,12 +179,24 @@ def _detect_cached(root_str: str) -> ProjectLayout:
             return default
         for entry in entries:
             name = entry.name
-            if name.startswith(".") or name in _SKIP_DIRS or name.endswith((".egg-info", ".dist-info")):
+            if (
+                name.startswith(".")
+                or name in _SKIP_DIRS
+                or name.endswith((".egg-info", ".dist-info"))
+            ):
                 continue
-            is_package = (entry.is_dir() and name not in _NON_PRODUCT_DIRS
-                          and (entry / "__init__.py").is_file())
-            is_module = (entry.is_file() and entry.suffix == ".py" and name not in _NON_PRODUCT_FILES
-                         and not name.startswith("test_") and not name.endswith("_test.py"))
+            is_package = (
+                entry.is_dir()
+                and name not in _NON_PRODUCT_DIRS
+                and (entry / "__init__.py").is_file()
+            )
+            is_module = (
+                entry.is_file()
+                and entry.suffix == ".py"
+                and name not in _NON_PRODUCT_FILES
+                and not name.startswith("test_")
+                and not name.endswith("_test.py")
+            )
             if is_package or is_module:
                 source_roots.append(name)
     if not source_roots:

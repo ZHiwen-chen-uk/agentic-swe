@@ -285,8 +285,7 @@ class MCPIntegrationManager:
             }
         )
         env_status = {
-            var_name: bool(os.environ.get(var_name, "").strip())
-            for var_name in referenced_env_vars
+            var_name: bool(os.environ.get(var_name, "").strip()) for var_name in referenced_env_vars
         }
         return {
             "alias": cfg.alias,
@@ -341,8 +340,7 @@ class MCPIntegrationManager:
 
         with self._lock:
             current_map = {
-                k: v.model_copy(deep=True)
-                for k, v in self.app_config.mcp_registry.servers.items()
+                k: v.model_copy(deep=True) for k, v in self.app_config.mcp_registry.servers.items()
             }
             base_existing = current_map.get(previous_alias or clean_alias) or current_map.get(
                 clean_alias
@@ -409,8 +407,7 @@ class MCPIntegrationManager:
             if clean_alias not in self.app_config.mcp_registry.servers:
                 raise KeyError(f"未找到名为 '{clean_alias}' 的外部 MCP 服务。")
             current_map = {
-                k: v.model_copy(deep=True)
-                for k, v in self.app_config.mcp_registry.servers.items()
+                k: v.model_copy(deep=True) for k, v in self.app_config.mcp_registry.servers.items()
             }
             target = current_map[clean_alias]
             current_map[clean_alias] = target.model_copy(update={"enabled": bool(enabled)})
@@ -483,14 +480,13 @@ class MCPIntegrationManager:
         if not entries:
             raise ValueError("未在 JSON 中找到任何可导入的 MCP 服务定义。")
 
-        roles_to_use = list(default_roles) if default_roles is not None else list(
-            _DEFAULT_IMPORT_ROLES
+        roles_to_use = (
+            list(default_roles) if default_roles is not None else list(_DEFAULT_IMPORT_ROLES)
         )
 
         with self._lock:
             current_map = {
-                k: v.model_copy(deep=True)
-                for k, v in self.app_config.mcp_registry.servers.items()
+                k: v.model_copy(deep=True) for k, v in self.app_config.mcp_registry.servers.items()
             }
             reserved_names: set[str] = set() if overwrite else set(current_map.keys())
             imported_aliases: list[str] = []
@@ -506,19 +502,18 @@ class MCPIntegrationManager:
                 raw_transport = str(spec.get("transport") or spec.get("type") or "").strip().lower()
                 transport: MCPTransport = (
                     "http"
-                    if (raw_transport in ("http", "streamable-http", "streamable_http") or (raw_url and not raw_cmd))
+                    if (
+                        raw_transport in ("http", "streamable-http", "streamable_http")
+                        or (raw_url and not raw_cmd)
+                    )
                     else "stdio"
                 )
                 raw_args = spec.get("args")
-                args_list = (
-                    [str(a) for a in raw_args] if isinstance(raw_args, list) else []
-                )
+                args_list = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
                 raw_env = spec.get("env")
                 static_env: dict[str, str] = {}
                 env_allow: list[str] = [
-                    str(x).strip()
-                    for x in (spec.get("env_allowlist") or [])
-                    if str(x).strip()
+                    str(x).strip() for x in (spec.get("env_allowlist") or []) if str(x).strip()
                 ]
                 if isinstance(raw_env, dict):
                     for ek, ev in raw_env.items():
@@ -559,9 +554,7 @@ class MCPIntegrationManager:
                     else list(roles_to_use)
                 ) or list(_DEFAULT_IMPORT_ROLES)
 
-                enabled = not bool(spec.get("disabled", False)) and bool(
-                    spec.get("enabled", True)
-                )
+                enabled = not bool(spec.get("disabled", False)) and bool(spec.get("enabled", True))
                 cfg = MCPServerConfig(
                     alias=alias,
                     transport=transport,
@@ -575,14 +568,10 @@ class MCPIntegrationManager:
                     headers_env=headers_env,
                     allowed_roles=item_roles,
                     tool_allowlist=[
-                        str(t).strip()
-                        for t in (spec.get("tool_allowlist") or [])
-                        if str(t).strip()
+                        str(t).strip() for t in (spec.get("tool_allowlist") or []) if str(t).strip()
                     ],
                     tool_denylist=[
-                        str(t).strip()
-                        for t in (spec.get("tool_denylist") or [])
-                        if str(t).strip()
+                        str(t).strip() for t in (spec.get("tool_denylist") or []) if str(t).strip()
                     ],
                     timeout_sec=float(spec.get("timeout_sec") or 30.0),
                 )
@@ -617,10 +606,10 @@ class MCPIntegrationManager:
             )
 
         if draft is not None:
-            probe_alias = normalize_mcp_alias(
-                str(draft.get("alias") or alias or "draft_probe")
+            probe_alias = normalize_mcp_alias(str(draft.get("alias") or alias or "draft_probe"))
+            base_env = (
+                dict(saved.env) if (saved is not None and not draft.get("replace_env")) else {}
             )
-            base_env = dict(saved.env) if (saved is not None and not draft.get("replace_env")) else {}
             for rk in draft.get("remove_env_keys") or []:
                 base_env.pop(str(rk).strip(), None)
             if isinstance(draft.get("env_updates"), dict):
@@ -640,9 +629,7 @@ class MCPIntegrationManager:
                 cwd=str(draft["cwd"]).strip() if draft.get("cwd") else None,
                 env=base_env,
                 env_allowlist=[
-                    str(s).strip()
-                    for s in (draft.get("env_allowlist") or [])
-                    if str(s).strip()
+                    str(s).strip() for s in (draft.get("env_allowlist") or []) if str(s).strip()
                 ],
                 url=str(draft["url"]).strip() if draft.get("url") else None,
                 headers_env={
@@ -651,18 +638,16 @@ class MCPIntegrationManager:
                     if str(k).strip() and str(v).strip()
                 },
                 allowed_roles=[
-                    r for r in (draft.get("allowed_roles") or _DEFAULT_IMPORT_ROLES)
+                    r
+                    for r in (draft.get("allowed_roles") or _DEFAULT_IMPORT_ROLES)
                     if r in _VALID_ROLES
-                ] or list(_DEFAULT_IMPORT_ROLES),
+                ]
+                or list(_DEFAULT_IMPORT_ROLES),
                 tool_allowlist=[
-                    str(s).strip()
-                    for s in (draft.get("tool_allowlist") or [])
-                    if str(s).strip()
+                    str(s).strip() for s in (draft.get("tool_allowlist") or []) if str(s).strip()
                 ],
                 tool_denylist=[
-                    str(s).strip()
-                    for s in (draft.get("tool_denylist") or [])
-                    if str(s).strip()
+                    str(s).strip() for s in (draft.get("tool_denylist") or []) if str(s).strip()
                 ],
                 timeout_sec=capped_timeout,
             )
@@ -772,9 +757,7 @@ class MCPIntegrationManager:
                 "brand": "custom",
                 "config_path": home / ".cursor" / "mcp.json",
                 "format": "json_mcpServers",
-                "detected": (
-                    (home / ".cursor").exists() or shutil.which("cursor") is not None
-                ),
+                "detected": ((home / ".cursor").exists() or shutil.which("cursor") is not None),
             },
             "codex": {
                 "client_id": "codex",
@@ -783,9 +766,7 @@ class MCPIntegrationManager:
                 "brand": "gpt",
                 "config_path": home / ".codex" / "config.toml",
                 "format": "toml_codex",
-                "detected": (
-                    (home / ".codex").exists() or shutil.which("codex") is not None
-                ),
+                "detected": ((home / ".codex").exists() or shutil.which("codex") is not None),
             },
         }
 
@@ -949,9 +930,7 @@ class MCPIntegrationManager:
                         ):
                             loaded["mcpServers"].pop(_SERVER_ENTRY_KEY, None)
                             removed = True
-                            serialized = (
-                                json.dumps(loaded, indent=2, ensure_ascii=False) + "\n"
-                            )
+                            serialized = json.dumps(loaded, indent=2, ensure_ascii=False) + "\n"
                             _atomic_write_text(cpath, serialized)
                     elif fmt == "toml_codex":
                         try:
@@ -962,9 +941,7 @@ class MCPIntegrationManager:
                             ) from exc
                         mcp_sec = parsed.get("mcp_servers")
                         if isinstance(mcp_sec, dict) and _SERVER_ENTRY_KEY in mcp_sec:
-                            updated = _remove_codex_toml_section(
-                                raw, server_key=_SERVER_ENTRY_KEY
-                            )
+                            updated = _remove_codex_toml_section(raw, server_key=_SERVER_ENTRY_KEY)
                             _atomic_write_text(cpath, updated)
                             removed = True
 
@@ -1092,8 +1069,7 @@ class MCPIntegrationManager:
                 "connected_clients_count": connected_clients_count,
                 "clients": clients,
                 "exposed_tools": [
-                    {"name": t.name, "description": t.description}
-                    for t in srv_preview.list_tools()
+                    {"name": t.name, "description": t.description} for t in srv_preview.list_tools()
                 ],
                 "exposed_resources": [
                     {"uri": r.uri, "name": r.name, "description": r.description}

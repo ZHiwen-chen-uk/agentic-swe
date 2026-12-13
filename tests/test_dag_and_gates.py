@@ -59,13 +59,19 @@ def test_dag_validator_topological_order_and_upstream_reuse(tmp_path: Path) -> N
     assert set(res.execution_order[1:3]) == {"n_left", "n_right"}
 
 
-def test_dag_validator_rejects_cycles_conflicts_boundaries_and_missing_files(tmp_path: Path) -> None:
+def test_dag_validator_rejects_cycles_conflicts_boundaries_and_missing_files(
+    tmp_path: Path,
+) -> None:
     # 1. Cycle detection
     cyclic = ArchitectPlan(
         summary="Cycle",
         nodes=[
-            TaskNodeSpec(id="a", title="A", description="A", depends_on=["b"], target_files=["src/a.py"]),
-            TaskNodeSpec(id="b", title="B", description="B", depends_on=["a"], target_files=["src/b.py"]),
+            TaskNodeSpec(
+                id="a", title="A", description="A", depends_on=["b"], target_files=["src/a.py"]
+            ),
+            TaskNodeSpec(
+                id="b", title="B", description="B", depends_on=["a"], target_files=["src/b.py"]
+            ),
         ],
     )
     res_cyc = validate_task_dag(cyclic)
@@ -96,7 +102,9 @@ def test_dag_validator_rejects_cycles_conflicts_boundaries_and_missing_files(tmp
                 test_files=["src/not_a_test.py"],
                 must_reuse=["src/ghost.py::missing_fn"],
                 context_refs=ContextRefs(
-                    file_slices=[FileSliceRef(path="src/missing_slice.py", start_line=1, end_line=10)]
+                    file_slices=[
+                        FileSliceRef(path="src/missing_slice.py", start_line=1, end_line=10)
+                    ]
                 ),
             )
         ],
@@ -130,14 +138,21 @@ def test_integration_gate_catches_syntax_error_and_runs_real_pytest(tmp_path: Pa
     assert "SyntaxError" in r_syn.combined_failure_output
 
     # 2. Valid syntax but buggy logic -> pytest fails deterministically
-    (tmp_path / "src" / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (tmp_path / "src" / "calc.py").write_text(
+        "def add(a, b):\n    return a - b\n", encoding="utf-8"
+    )
     r_fail = gate.verify()
     assert not r_fail.passed
     assert r_fail.failed_test_count == 1
-    assert "assert -1 == 5" in r_fail.combined_failure_output or "FAILED" in r_fail.combined_failure_output
+    assert (
+        "assert -1 == 5" in r_fail.combined_failure_output
+        or "FAILED" in r_fail.combined_failure_output
+    )
 
     # 3. Fixed logic -> AST + pytest pass cleanly
-    (tmp_path / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (tmp_path / "src" / "calc.py").write_text(
+        "def add(a, b):\n    return a + b\n", encoding="utf-8"
+    )
     r_ok = gate.verify()
     assert r_ok.passed is True
     assert r_ok.passed_test_count == 1

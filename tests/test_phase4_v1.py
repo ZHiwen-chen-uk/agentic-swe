@@ -175,11 +175,15 @@ def test_vector_rag_store_hybrid_retrieval_persistence_code_chunking_and_embedde
 
     # Codebase chunk indexing respects read_denylist (.env skipped)
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "parser.py").write_text("def parse_iso_date(s: str):\n    return s\n", encoding="utf-8")
+    (tmp_path / "src" / "parser.py").write_text(
+        "def parse_iso_date(s: str):\n    return s\n", encoding="utf-8"
+    )
     (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-proj-secret12345678901234", encoding="utf-8")
     indexed = reloaded.index_workspace_files(tmp_path, commit_sha="abc123")
     assert indexed >= 1
-    assert all(".env" not in e.entry.id for e in reloaded.search_with_scores("OPENAI_API_KEY", top_k=5))
+    assert all(
+        ".env" not in e.entry.id for e in reloaded.search_with_scores("OPENAI_API_KEY", top_k=5)
+    )
     code_hits = reloaded.search("parse_iso_date", top_k=2)
     assert any("src/parser.py" in h.source for h in code_hits)
 
@@ -219,9 +223,21 @@ def test_eval_harness_pass_at_1_hidden_tests_replay_and_comparison(tmp_path: Pat
         registry = ModelsRegistry.model_validate(
             {
                 "models": {
-                    "m-arch": {"provider": "gemini", "model_id": "arch", "pricing_per_1m": {"input": 1.0, "output": 5.0}},
-                    "m-coder": {"provider": "anthropic", "model_id": "coder", "pricing_per_1m": {"input": 3.0, "output": 15.0}},
-                    "m-tester": {"provider": "openai", "model_id": "tester", "pricing_per_1m": {"input": 0.5, "output": 2.0}},
+                    "m-arch": {
+                        "provider": "gemini",
+                        "model_id": "arch",
+                        "pricing_per_1m": {"input": 1.0, "output": 5.0},
+                    },
+                    "m-coder": {
+                        "provider": "anthropic",
+                        "model_id": "coder",
+                        "pricing_per_1m": {"input": 3.0, "output": 15.0},
+                    },
+                    "m-tester": {
+                        "provider": "openai",
+                        "model_id": "tester",
+                        "pricing_per_1m": {"input": 0.5, "output": 2.0},
+                    },
                 },
                 "roles": {
                     "architect": {"primary": "m-arch"},
@@ -249,7 +265,9 @@ def test_eval_harness_pass_at_1_hidden_tests_replay_and_comparison(tmp_path: Pat
                                 ],
                             }
                         ),
-                        usage=TokenUsage(input_tokens=1_000, cache_read_tokens=2_000, output_tokens=200),
+                        usage=TokenUsage(
+                            input_tokens=1_000, cache_read_tokens=2_000, output_tokens=200
+                        ),
                     )
                 ],
                 "m-coder": [
@@ -271,7 +289,9 @@ def test_eval_harness_pass_at_1_hidden_tests_replay_and_comparison(tmp_path: Pat
                                 },
                             )
                         ],
-                        usage=TokenUsage(input_tokens=1_000, cache_read_tokens=4_000, output_tokens=300),
+                        usage=TokenUsage(
+                            input_tokens=1_000, cache_read_tokens=4_000, output_tokens=300
+                        ),
                     ),
                     LLMResponse(content=json.dumps({"summary": "Fixed calc"})),
                 ],
@@ -307,7 +327,10 @@ def test_eval_harness_pass_at_1_hidden_tests_replay_and_comparison(tmp_path: Pat
                             ToolCall(
                                 id="s1",
                                 name="create_file",
-                                arguments={"path": "src/slug.py", "content": "def slugify(text: str) -> str:\n    return text.lower()\n"},
+                                arguments={
+                                    "path": "src/slug.py",
+                                    "content": "def slugify(text: str) -> str:\n    return text.lower()\n",
+                                },
                             )
                         ]
                     ),
@@ -319,7 +342,10 @@ def test_eval_harness_pass_at_1_hidden_tests_replay_and_comparison(tmp_path: Pat
                             ToolCall(
                                 id="ts1",
                                 name="create_file",
-                                arguments={"path": "tests/test_slug.py", "content": "from slug import slugify\n\ndef test_trivial():\n    assert slugify('abc') == 'abc'\n"},
+                                arguments={
+                                    "path": "tests/test_slug.py",
+                                    "content": "from slug import slugify\n\ndef test_trivial():\n    assert slugify('abc') == 'abc'\n",
+                                },
                             )
                         ]
                     ),

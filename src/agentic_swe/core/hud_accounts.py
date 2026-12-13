@@ -236,8 +236,15 @@ def _jsonrpc_session_probe(
     lock = threading.Lock()
     try:
         proc = subprocess.Popen(
-            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace", env=env, **win_subprocess_kwargs(),
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            **win_subprocess_kwargs(),
         )
     except OSError as exc:
         return -1, "", f"Failed to execute CLI binary: {exc}"
@@ -333,10 +340,16 @@ def _void_elapsed_windows(windows: list[QuotaWindow], now: datetime) -> list[Quo
         rst = parse_iso_utc(w.reset_at)
         obs = parse_iso_utc(w.observed_at)
         if rst is not None and rst <= now and (obs is None or obs < rst):
-            w = w.model_copy(update={
-                "used_pct": 0.0, "remaining_pct": 100.0, "reset_at": None,
-                "status": "stale", "stale": True, "reset_elapsed": True,
-            })
+            w = w.model_copy(
+                update={
+                    "used_pct": 0.0,
+                    "remaining_pct": 100.0,
+                    "reset_at": None,
+                    "status": "stale",
+                    "stale": True,
+                    "reset_elapsed": True,
+                }
+            )
         out.append(w)
     return out
 
@@ -346,10 +359,7 @@ def _finalize_vendor_reading(reading: VendorQuotaReading, now: datetime) -> Vend
     live_windows = [
         w
         for w in reading.windows
-        if not w.stale and (
-            w.reset_at is None
-            or (parse_iso_utc(w.reset_at) or now) > now
-        )
+        if not w.stale and (w.reset_at is None or (parse_iso_utc(w.reset_at) or now) > now)
     ]
     pool = live_windows if live_windows else reading.windows
     if not pool:
@@ -529,8 +539,10 @@ def _claude_unavailable_notice(oauth_account: dict[str, Any], plan_tier: str | N
     subscribed = "subscription" in billing or org_type.startswith("claude_") or bool(plan_tier)
     if subscribed:
         plan = (plan_tier or org_type.replace("claude_", "") or "订阅").capitalize()
-        return (f"Claude {plan} 订阅：Claude Code 在未发起对话的进程中不提供窗口用量，"
-                "HUD 暂时无法离线读取；可在 Claude Code 中用 /usage 查看")
+        return (
+            f"Claude {plan} 订阅：Claude Code 在未发起对话的进程中不提供窗口用量，"
+            "HUD 暂时无法离线读取；可在 Claude Code 中用 /usage 查看"
+        )
     return "当前登录方式无订阅窗口限额（可能为 API Key 模式）"
 
 
@@ -743,7 +755,9 @@ def _read_codex_auth_identity(codex_home: Path) -> str | None:
     return None
 
 
-def _window_labels_for_mins(bucket_id: str, bucket_name: str, mins: int | None, slot: str) -> tuple[str, str, int | None]:
+def _window_labels_for_mins(
+    bucket_id: str, bucket_name: str, mins: int | None, slot: str
+) -> tuple[str, str, int | None]:
     prefix = "" if bucket_id == "codex" else f"{bucket_name} · "
     short_prefix = "" if bucket_id == "codex" else f"{bucket_name} "
     if mins is not None and mins > 0:
@@ -828,7 +842,9 @@ def parse_codex_limits_payload(
     return windows, plan_type
 
 
-def read_codex_session_limits(codex_home: Path, *, now: datetime) -> tuple[list[QuotaWindow], str | None, str | None]:
+def read_codex_session_limits(
+    codex_home: Path, *, now: datetime
+) -> tuple[list[QuotaWindow], str | None, str | None]:
     """Read latest rate limits recorded inside `~/.codex/sessions/YYYY/MM/DD/*.jsonl`."""
     sessions_dir = codex_home / "sessions"
     if not _safe_is_dir(sessions_dir):
@@ -886,7 +902,9 @@ def read_codex_session_limits(codex_home: Path, *, now: datetime) -> tuple[list[
             rl = payload.get("rate_limits")
             if not isinstance(rl, dict):
                 continue
-            if not isinstance(rl.get("primary"), dict) and not isinstance(rl.get("secondary"), dict):
+            if not isinstance(rl.get("primary"), dict) and not isinstance(
+                rl.get("secondary"), dict
+            ):
                 continue
             obs_dt = parse_iso_utc(ev.get("timestamp")) or now
             age_sec = (now - obs_dt).total_seconds()
@@ -939,26 +957,29 @@ def read_codex_quota(
     if allow_engine_probe and bin_path is not None:
         # app-server answers only while stdin stays open (it exits on EOF).
         runner = probe_fn or _jsonrpc_session_probe
-        rpc_input = "\n".join(
-            [
-                json.dumps(
-                    {
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {
-                            "clientInfo": {
-                                "name": "agentic_swe_hud",
-                                "title": "Agentic SWE HUD",
-                                "version": "1.1",
-                            }
-                        },
-                    }
-                ),
-                json.dumps({"method": "initialized"}),
-                json.dumps({"id": 2, "method": "account/rateLimits/read"}),
-                json.dumps({"id": 3, "method": "account/read", "params": {}}),
-            ]
-        ) + "\n"
+        rpc_input = (
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "id": 1,
+                            "method": "initialize",
+                            "params": {
+                                "clientInfo": {
+                                    "name": "agentic_swe_hud",
+                                    "title": "Agentic SWE HUD",
+                                    "version": "1.1",
+                                }
+                            },
+                        }
+                    ),
+                    json.dumps({"method": "initialized"}),
+                    json.dumps({"id": 2, "method": "account/rateLimits/read"}),
+                    json.dumps({"id": 3, "method": "account/read", "params": {}}),
+                ]
+            )
+            + "\n"
+        )
         rc, stdout, stderr = runner(
             [bin_path, "app-server", "--listen", "stdio://"],
             rpc_input,
@@ -1082,7 +1103,11 @@ def parse_antigravity_usage_json(
         short_group = (
             "Gemini"
             if "gemini" in gname.lower()
-            else ("Claude/GPT" if ("claude" in gname.lower() or "gpt" in gname.lower()) else gname[:10])
+            else (
+                "Claude/GPT"
+                if ("claude" in gname.lower() or "gpt" in gname.lower())
+                else gname[:10]
+            )
         )
         for bucket in buckets:
             if not isinstance(bucket, dict):
@@ -1404,7 +1429,11 @@ def _probe_relay_balance(
     """Try NewAPI/OneAPI (`/api/status` + `/api/usage/token/`) then Sub2API (`/v1/usage`)."""
     auth = {"Authorization": f"Bearer {api_key}"}
     code_st, status_body = http_get(f"{origin}/api/status", {}, 8.0)
-    if code_st == 200 and isinstance(status_body, dict) and isinstance(status_body.get("data"), dict):
+    if (
+        code_st == 200
+        and isinstance(status_body, dict)
+        and isinstance(status_body.get("data"), dict)
+    ):
         st_data = status_body["data"]
         per_unit = _safe_float(st_data.get("quota_per_unit")) or 500_000.0
         if per_unit > 0:
@@ -1506,7 +1535,9 @@ def probe_live_balances(
         base_url = next((c.resolve_base_url() for c in cfgs if c.resolve_base_url()), None)
         parsed = urlparse(base_url) if base_url else None
         host = (parsed.hostname or "").lower() if parsed else ""
-        origin = f"{parsed.scheme}://{parsed.netloc}" if (parsed and parsed.scheme == "https") else ""
+        origin = (
+            f"{parsed.scheme}://{parsed.netloc}" if (parsed and parsed.scheme == "https") else ""
+        )
 
         try:
             if acc_id == "deepseek" or host == "api.deepseek.com":

@@ -42,7 +42,11 @@ Mode = Literal["normal", "retry", "verify"]
 and Critic may run, and any failure returns control to the user."""
 
 RecoveryPreserved = Literal[
-    "timeout", "retry_failure", "external_validation", "static_checks", "test_authoring",
+    "timeout",
+    "retry_failure",
+    "external_validation",
+    "static_checks",
+    "test_authoring",
     "review_unchanged",
 ]
 """Why a stopped node kept its workspace (``verification_evidence["recovery_preserved"]``)."""
@@ -312,8 +316,11 @@ def route_verification_failure(state: Active, event: VerificationFailed) -> Work
         or event.unapplied_amendments
         or event.tester_origin == "test"
         or event.gate_origin == "test"
-        or (event.gate_passed and not event.tester_claimed_pass
-            and event.tester_origin in {"none", "unknown"})
+        or (
+            event.gate_passed
+            and not event.tester_claimed_pass
+            and event.tester_origin in {"none", "unknown"}
+        )
     )
     return "tester" if test_side else "coder"
 
@@ -396,8 +403,11 @@ def transition(state: NodeState, event: Event) -> Transition:
             s = _live(state, event)  # stopping is always allowed before completion
             if timeout or s.mode != "normal" or preserve_work:
                 reason: RecoveryPreserved = (
-                    "timeout" if timeout
-                    else "retry_failure" if s.mode != "normal" else "static_checks"
+                    "timeout"
+                    if timeout
+                    else "retry_failure"
+                    if s.mode != "normal"
+                    else "static_checks"
                 )
                 return Transition(Blocked(s.role, s.mode, reason), (Preserve(),))
             return Transition(Failed(s.role, s.mode), (Rollback(),))
@@ -481,8 +491,7 @@ def read_state(node: TaskNode) -> NodeState:
         return Skipped()
     role: Role = "critic" if node.resume_stage == "critic" else node.next_role
     mode: Mode = (
-        "verify" if node.external_repair_validation
-        else "retry" if node.retry_active else "normal"
+        "verify" if node.external_repair_validation else "retry" if node.retry_active else "normal"
     )
     if node.status == "pending":
         return Pending(role, mode)
@@ -492,7 +501,11 @@ def read_state(node: TaskNode) -> NodeState:
     preserved: RecoveryPreserved | None = (
         raw if isinstance(raw, str) and raw in _PRESERVED_VALUES else None  # type: ignore[assignment]
     )
-    return Blocked(role, mode, preserved) if node.status == "blocked" else Failed(role, mode, preserved)
+    return (
+        Blocked(role, mode, preserved)
+        if node.status == "blocked"
+        else Failed(role, mode, preserved)
+    )
 
 
 def write_state(node: TaskNode, state: NodeState) -> None:

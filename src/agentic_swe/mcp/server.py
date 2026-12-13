@@ -105,11 +105,11 @@ class RunVerificationGateArgs(BaseModel):
 
 
 class ControlPipelineArgs(BaseModel):
-    action: Literal[
-        "status", "start", "retry_node", "pause", "resume", "inject_hint", "abort"
-    ] = Field(
-        ...,
-        description="Control action to inspect, launch, retry, or steer an Agentic SWE pipeline run.",
+    action: Literal["status", "start", "retry_node", "pause", "resume", "inject_hint", "abort"] = (
+        Field(
+            ...,
+            description="Control action to inspect, launch, retry, or steer an Agentic SWE pipeline run.",
+        )
     )
     workspace_root: str | None = Field(
         default=None,
@@ -305,10 +305,18 @@ class AgenticSWEMCPServer:
                 raise MCPError(f"Unknown MCP tool: '{name}'.", code=INVALID_PARAMS)
         except MCPError:
             raise
-        except (ValidationError, ValueError, FileNotFoundError, PermissionError, RuntimeError) as exc:
+        except (
+            ValidationError,
+            ValueError,
+            FileNotFoundError,
+            PermissionError,
+            RuntimeError,
+        ) as exc:
             err_payload = {"ok": False, "error": str(exc)}
             return MCPCallToolResult(
-                content=[MCPTextContent(text=json.dumps(err_payload, ensure_ascii=False, indent=2))],
+                content=[
+                    MCPTextContent(text=json.dumps(err_payload, ensure_ascii=False, indent=2))
+                ],
                 structuredContent=err_payload,
                 isError=True,
             )
@@ -385,9 +393,7 @@ class AgenticSWEMCPServer:
             ]
 
         if route == "repomap":
-            know = self.workbench.query_knowledge(
-                ws_param, include_repo_map=True, role="architect"
-            )
+            know = self.workbench.query_knowledge(ws_param, include_repo_map=True, role="architect")
             rmap = know.get("repo_map") or {}
             return [
                 MCPResourceContent(
@@ -481,9 +487,7 @@ class AgenticSWEMCPServer:
                         req_id, INVALID_PARAMS, "'arguments' in tools/call must be an object."
                     )
                 call_res = self.call_tool(tool_name.strip(), tool_args)
-                return make_jsonrpc_result(
-                    req_id, call_res.model_dump(exclude_none=True)
-                )
+                return make_jsonrpc_result(req_id, call_res.model_dump(exclude_none=True))
 
             if method == "resources/list":
                 return make_jsonrpc_result(
@@ -513,9 +517,7 @@ class AgenticSWEMCPServer:
                     {"contents": [c.model_dump() for c in contents]},
                 )
 
-            return make_jsonrpc_error(
-                req_id, METHOD_NOT_FOUND, f"Method not found: '{method}'."
-            )
+            return make_jsonrpc_error(req_id, METHOD_NOT_FOUND, f"Method not found: '{method}'.")
         except MCPError as exc:
             return make_jsonrpc_error(req_id, exc.code, str(exc), data=exc.data)
         except Exception as exc:
@@ -535,9 +537,7 @@ class AgenticSWEMCPServer:
             try:
                 msg = read_jsonrpc_message(in_stream)
             except MCPError as exc:
-                write_jsonrpc_message(
-                    out_stream, make_jsonrpc_error(None, exc.code, str(exc))
-                )
+                write_jsonrpc_message(out_stream, make_jsonrpc_error(None, exc.code, str(exc)))
                 if exc.code == PARSE_ERROR:
                     continue
                 continue

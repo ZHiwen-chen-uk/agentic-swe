@@ -296,9 +296,7 @@ class MCPClientSession:
 
             res = reply.get("result")
             if not isinstance(res, dict):
-                raise MCPError(
-                    f"Malformed MCP result from '{self.config.alias}' for '{method}'."
-                )
+                raise MCPError(f"Malformed MCP result from '{self.config.alias}' for '{method}'.")
             return res
 
     def _request_stdio(self, req_id: int, payload: dict[str, Any]) -> dict[str, Any]:
@@ -384,9 +382,7 @@ class MCPClientSession:
                 f"Invalid JSON from MCP HTTP server '{self.config.alias}': {exc}"
             ) from exc
         if not isinstance(parsed, dict):
-            raise MCPError(
-                f"Expected JSON object from MCP HTTP server '{self.config.alias}'."
-            )
+            raise MCPError(f"Expected JSON object from MCP HTTP server '{self.config.alias}'.")
         return parsed
 
     def initialize(self) -> dict[str, Any]:
@@ -429,9 +425,7 @@ class MCPClientSession:
                 )
         return out
 
-    def call_tool(
-        self, name: str, arguments: dict[str, Any] | None = None
-    ) -> MCPCallToolResult:
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> MCPCallToolResult:
         res = self._request(
             "tools/call",
             {"name": name, "arguments": arguments or {}},
@@ -485,7 +479,9 @@ class MCPClientSession:
                 text_val = item.get("text")
                 if not isinstance(text_val, str):
                     blob_val = item.get("blob")
-                    text_val = f"[binary blob: {len(blob_val)} chars]" if isinstance(blob_val, str) else ""
+                    text_val = (
+                        f"[binary blob: {len(blob_val)} chars]" if isinstance(blob_val, str) else ""
+                    )
                 out.append(
                     MCPResourceContent(
                         uri=item["uri"],

@@ -50,7 +50,9 @@ def _setup_workspace(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
 
-    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmn", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmn", encoding="utf-8"
+    )
     (tmp_path / "secrets" / "token.key").write_text("PRIVATE_KEY_MATERIAL", encoding="utf-8")
     return tmp_path
 
@@ -88,7 +90,9 @@ def test_context_packer_verbatim_wiki_ast_role_scoping_and_rag(tmp_path: Path) -
         wiki_sections=["guidelines.md#Coding Standards"],
         rag_ids=["rag-win-01"],
         reuse_symbols=["src/math_ops.py::Calculator"],
-        file_slices=[FileSliceRef(path="src/math_ops.py", start_line=1, end_line=6, reason="add helper")],
+        file_slices=[
+            FileSliceRef(path="src/math_ops.py", start_line=1, end_line=6, reason="add helper")
+        ],
     )
 
     # 1. Coder gets FULL verbatim AST implementation + error-triggered RAG reverse lookup
@@ -111,7 +115,9 @@ def test_context_packer_verbatim_wiki_ast_role_scoping_and_rag(tmp_path: Path) -
     tester_pkt = packer.pack(
         role="tester",
         node_id="n1",
-        context_refs=ContextRefs(reuse_symbols=["src/math_ops.py::Calculator", "src/math_ops.py::add"]),
+        context_refs=ContextRefs(
+            reuse_symbols=["src/math_ops.py::Calculator", "src/math_ops.py::add"]
+        ),
     )
     tester_rendered = tester_pkt.render_prompt_block()
     assert "Never weaken assertions." in tester_rendered  # tester role default wiki

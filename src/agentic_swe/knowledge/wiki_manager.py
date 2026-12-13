@@ -155,7 +155,9 @@ class WikiManager:
             return WikiMetadata(), raw
         try:
             parsed = yaml.safe_load(m.group(1)) or {}
-            meta = WikiMetadata.model_validate(parsed) if isinstance(parsed, dict) else WikiMetadata()
+            meta = (
+                WikiMetadata.model_validate(parsed) if isinstance(parsed, dict) else WikiMetadata()
+            )
         except (yaml.YAMLError, ValidationError):
             meta = WikiMetadata()
         body = raw[m.end() :]
@@ -168,7 +170,9 @@ class WikiManager:
         return f"---\n{fm}\n---\n\n{cleaned_body.rstrip()}\n"
 
     @staticmethod
-    def _upsert_section(body: str, heading: str, new_content: str, mode: Literal["upsert", "append"]) -> str:
+    def _upsert_section(
+        body: str, heading: str, new_content: str, mode: Literal["upsert", "append"]
+    ) -> str:
         lines = body.splitlines()
         target_low = heading.strip().lower()
         start_idx: int | None = None
@@ -275,7 +279,11 @@ class WikiManager:
                 stale_reasons.append(
                     f"commit drift ({meta.commit_sha[:8]} != {current_commit_sha[:8]})"
                 )
-            if current_deps_hash and meta.dependencies_hash and meta.dependencies_hash != current_deps_hash:
+            if (
+                current_deps_hash
+                and meta.dependencies_hash
+                and meta.dependencies_hash != current_deps_hash
+            ):
                 stale_reasons.append("dependency manifest changed")
 
             out.append(
@@ -324,9 +332,7 @@ class WikiManager:
         return out
 
     def _save_proposals_unlocked(self, proposals: list[PreferenceProposal]) -> None:
-        serialized = json.dumps(
-            [p.model_dump() for p in proposals], indent=2, ensure_ascii=False
-        )
+        serialized = json.dumps([p.model_dump() for p in proposals], indent=2, ensure_ascii=False)
         _atomic_write_text(self.proposals_path, serialized)
 
     def propose_preference(

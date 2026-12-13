@@ -113,7 +113,8 @@ class ReadOnlyAuditService:
             )
             state.status = terminal
             state.escalation_summary = (
-                res.error or f"方案决策官只读分析中止（状态：{localize_status_label(res.status)}）。"
+                res.error
+                or f"方案决策官只读分析中止（状态：{localize_status_label(res.status)}）。"
             )
             self._sync_cost(state)
             state.save(state_path)
@@ -222,7 +223,8 @@ class ReadOnlyAuditService:
             )
             state.status = terminal
             state.escalation_summary = (
-                a_res.error or f"方案决策官双视角自检中止（状态：{localize_status_label(a_res.status)}）。"
+                a_res.error
+                or f"方案决策官双视角自检中止（状态：{localize_status_label(a_res.status)}）。"
             )
             self._sync_cost(state)
             state.save(state_path)
@@ -298,7 +300,8 @@ class ReadOnlyAuditService:
             state.plan_summary = arch_report
             state.status = c_term
             state.escalation_summary = (
-                c_res.error or f"红队反方只读复核中止（状态：{localize_status_label(c_res.status)}）。"
+                c_res.error
+                or f"红队反方只读复核中止（状态：{localize_status_label(c_res.status)}）。"
             )
             self._sync_cost(state)
             state.save(state_path)

@@ -127,9 +127,7 @@ class WorktreeManager:
         )
         if proc.returncode != 0:
             unmerged = self._run_git(["diff", "--name-only", "--diff-filter=U"])
-            conflict_files = [
-                ln.strip() for ln in unmerged.stdout.splitlines() if ln.strip()
-            ]
+            conflict_files = [ln.strip() for ln in unmerged.stdout.splitlines() if ln.strip()]
             # Always abort a dirty merge so main workspace stays completely clean
             self._run_git(["merge", "--abort"])
             return MergeResult(

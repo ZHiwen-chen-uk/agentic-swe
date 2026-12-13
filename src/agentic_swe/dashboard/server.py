@@ -373,7 +373,9 @@ class DashboardApp:
             body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         )
 
-    def _parse_json_obj(self, body: bytes) -> tuple[dict[str, Any] | None, DashboardResponse | None]:
+    def _parse_json_obj(
+        self, body: bytes
+    ) -> tuple[dict[str, Any] | None, DashboardResponse | None]:
         if not body or len(body) > _MAX_BODY_BYTES:
             return None, self._json_resp(
                 HTTPStatus.BAD_REQUEST,
@@ -437,9 +439,7 @@ class DashboardApp:
                         HTTPStatus.SERVICE_UNAVAILABLE,
                         {"error": "Cockpit runtime not configured."},
                     )
-                return self._json_resp(
-                    HTTPStatus.OK, self.runtime.get_hud_snapshot().model_dump()
-                )
+                return self._json_resp(HTTPStatus.OK, self.runtime.get_hud_snapshot().model_dump())
 
             if path == "/api/cockpit/status":
                 if self.runtime is None:
@@ -552,7 +552,9 @@ class DashboardApp:
         if verb == "POST":
             raw_data, err_resp = self._parse_json_obj(body)
             if err_resp is not None or raw_data is None:
-                return err_resp or self._json_resp(HTTPStatus.BAD_REQUEST, {"error": "Bad request."})
+                return err_resp or self._json_resp(
+                    HTTPStatus.BAD_REQUEST, {"error": "Bad request."}
+                )
 
             if path == "/api/billing/calibrate":
                 try:
@@ -891,8 +893,12 @@ class DashboardApp:
             if path == "/api/runs/retry-node" and self.runtime is not None:
                 try:
                     req = RetryNodeRequest.model_validate(raw_data)
-                    return self._json_resp(HTTPStatus.OK, self.runtime.retry_node(
-                        run_id=req.run_id, node_id=req.node_id, mode=req.mode))
+                    return self._json_resp(
+                        HTTPStatus.OK,
+                        self.runtime.retry_node(
+                            run_id=req.run_id, node_id=req.node_id, mode=req.mode
+                        ),
+                    )
                 except PermissionError as exc:
                     return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                 except (ValidationError, ValueError) as exc:
@@ -908,9 +914,7 @@ class DashboardApp:
             if path == "/api/runs/budget" and self.runtime is not None:
                 try:
                     req = UpdateBudgetRequest.model_validate(raw_data)
-                    res = self.runtime.update_budget(
-                        budget_usd=req.budget_usd, add_usd=req.add_usd
-                    )
+                    res = self.runtime.update_budget(budget_usd=req.budget_usd, add_usd=req.add_usd)
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

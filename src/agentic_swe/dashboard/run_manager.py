@@ -197,7 +197,9 @@ def prompt_native_budget_dialog(
                 add_usd = round(float(parsed.get("add_usd") or 0.0), 4) if approved else 0.0
                 return (approved, add_usd)
             return None
-        logger.debug("Budget dialog subprocess exited with rc=%s; falling back to Win32.", proc.returncode)
+        logger.debug(
+            "Budget dialog subprocess exited with rc=%s; falling back to Win32.", proc.returncode
+        )
     except (OSError, subprocess.SubprocessError, ValueError):
         logger.debug("Budget dialog subprocess unavailable; falling back to Win32 MessageBoxW.")
 
@@ -213,9 +215,7 @@ def prompt_native_budget_dialog(
             "选择「是」追加预算继续，选择「否」立即停止并安全回滚。"
         )
         # MB_YESNO (0x4) | MB_ICONWARNING (0x30) | MB_TOPMOST (0x40000) | MB_SETFOREGROUND (0x10000)
-        rc = ctypes.windll.user32.MessageBoxW(
-            0, body, "Agentic SWE — 即将达到花费上限", 0x00050034
-        )
+        rc = ctypes.windll.user32.MessageBoxW(0, body, "Agentic SWE — 即将达到花费上限", 0x00050034)
         if rc == 6:  # IDYES
             return (True, round(suggested_add, 4))
         return (False, 0.0)
@@ -408,9 +408,7 @@ class CockpitRuntime:
         if self._allowed_workspace_roots is None:
             return
         if not any(ws_path.is_relative_to(root) for root in self._allowed_workspace_roots):
-            raise PermissionError(
-                f"Workspace '{ws_path}' is outside allowed_workspace_roots."
-            )
+            raise PermissionError(f"Workspace '{ws_path}' is outside allowed_workspace_roots.")
 
     # === Workspace Folder Picker & Browser ===
 
@@ -444,7 +442,11 @@ class CockpitRuntime:
 
     def _remove_recent_workspace(self, path_str: str) -> list[str]:
         norm_remove = str(Path(path_str).expanduser().resolve())
-        items = [p for p in self._load_recent_workspaces() if str(Path(p).expanduser().resolve()) != norm_remove]
+        items = [
+            p
+            for p in self._load_recent_workspaces()
+            if str(Path(p).expanduser().resolve()) != norm_remove
+        ]
         try:
             self._recent_workspaces_file.parent.mkdir(parents=True, exist_ok=True)
             self._recent_workspaces_file.write_text(
@@ -592,7 +594,11 @@ class CockpitRuntime:
 
         self._record_control_audit(
             "create_session",
-            {"workspace_root": str(ws_path), "session_id": created.session_id, "title": created.title},
+            {
+                "workspace_root": str(ws_path),
+                "session_id": created.session_id,
+                "title": created.title,
+            },
         )
         return {
             "ok": True,
@@ -829,7 +835,12 @@ class CockpitRuntime:
         role_tier_vis = {
             "architect": ("executive", "core", "方案决策官", "全局架构决策 · 并行方案池"),
             "critic": ("executive", "core", "红队反方", "给决策层提反对意见 · 并行红队池"),
-            "coder": ("engineering", "core", "核心开发", "并行 Worktree 编码池 · 自动按 DAG 无冲突波次领单"),
+            "coder": (
+                "engineering",
+                "core",
+                "核心开发",
+                "并行 Worktree 编码池 · 自动按 DAG 无冲突波次领单",
+            ),
             "tester": ("engineering", "core", "质量测试", "并行契约测试池 · 确定性门禁校验"),
             "librarian": ("support", "cubicle", "记忆蒸馏", "异步热 Wiki 与向量 RAG 池"),
         }
@@ -904,11 +915,23 @@ class CockpitRuntime:
         ]
 
         role_meta = {
-            "architect": ("方案决策官 (architect)", "规划系统架构、拆解 DAG 节点与接口契约", "core"),
-            "critic": ("红队反方 · 提反对意见 (critic)", "只读查证源码、提 Blocker 反对意见、仲裁测试申诉", "core"),
+            "architect": (
+                "方案决策官 (architect)",
+                "规划系统架构、拆解 DAG 节点与接口契约",
+                "core",
+            ),
+            "critic": (
+                "红队反方 · 提反对意见 (critic)",
+                "只读查证源码、提 Blocker 反对意见、仲裁测试申诉",
+                "core",
+            ),
             "coder": ("核心开发 (coder)", "编写 src/ 业务代码、在熔断约束下定点修复缺陷", "core"),
             "tester": ("质量测试 (tester)", "编写 tests/ 契约测试并执行确定性集成门禁", "core"),
-            "librarian": ("记忆蒸馏 (librarian)", "异步更新项目热 Wiki 与冷经验向量 RAG（按需隔间）", "cubicle"),
+            "librarian": (
+                "记忆蒸馏 (librarian)",
+                "异步更新项目热 Wiki 与冷经验向量 RAG（按需隔间）",
+                "cubicle",
+            ),
         }
         roles_table = []
         ordered_roles = ["architect", "critic", "coder", "tester", "librarian"] + [
@@ -932,21 +955,171 @@ class CockpitRuntime:
             )
 
         model_presets = [
-            {"label": "Gemini 4 Neon", "alias": "gemini-4-neon", "provider": "gemini", "model_id": "gemini-4-neon", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 1.25, "output_price": 10.0},
-            {"label": "Gemini 4 Carbon", "alias": "gemini-4-carbon", "provider": "gemini", "model_id": "gemini-4-carbon", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 1.25, "output_price": 10.0},
-            {"label": "Gemini 4 Argon", "alias": "gemini-4-argon", "provider": "gemini", "model_id": "gemini-4-argon", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 1.0, "output_price": 6.0},
-            {"label": "Gemini 4 Hydrogen", "alias": "gemini-4-hydrogen", "provider": "gemini", "model_id": "gemini-4-hydrogen", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 0.5, "output_price": 3.0},
-            {"label": "Gemini 3.8 Flash", "alias": "gemini-3.8-flash", "provider": "gemini", "model_id": "gemini-3.8-flash", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 0.15, "output_price": 0.60},
-            {"label": "Gemini 3.1 Pro", "alias": "gemini-3.1-pro", "provider": "gemini", "model_id": "gemini-3.1-pro-preview", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 1.25, "output_price": 10.0},
-            {"label": "Gemini 3 Flash", "alias": "gemini-3-flash", "provider": "gemini", "model_id": "gemini-3-flash-preview", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 0.15, "output_price": 0.60},
-            {"label": "Gemini 3.1 Flash-Lite", "alias": "gemini-3.1-flash-lite", "provider": "gemini", "model_id": "gemini-3.1-flash-lite", "api_key_env": "GEMINI_API_KEY", "base_url": "", "billing_url": "https://aistudio.google.com/spend", "input_price": 0.075, "output_price": 0.30},
-            {"label": "OpenAI GPT-5.5", "alias": "gpt-5.5", "provider": "openai", "model_id": "gpt-5.5", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 2.5, "output_price": 10.0},
-            {"label": "OpenAI GPT-5.4-mini", "alias": "gpt-5.4-mini", "provider": "openai", "model_id": "gpt-5.4-mini", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 0.4, "output_price": 1.6},
-            {"label": "OpenAI o3", "alias": "openai-o3", "provider": "openai", "model_id": "o3", "api_key_env": "OPENAI_API_KEY", "base_url": "", "billing_url": "https://platform.openai.com/settings/organization/billing/overview", "input_price": 2.0, "output_price": 8.0},
-            {"label": "Claude Sonnet 4", "alias": "claude-sonnet", "provider": "anthropic", "model_id": "claude-sonnet-4-20250514", "api_key_env": "ANTHROPIC_API_KEY", "base_url": "", "billing_url": "https://console.anthropic.com/settings/billing", "input_price": 3.0, "output_price": 15.0},
-            {"label": "DeepSeek R1", "alias": "deepseek-r1", "provider": "openai_compatible", "model_id": "deepseek-reasoner", "api_key_env": "DEEPSEEK_API_KEY", "base_url": "https://api.deepseek.com/v1", "billing_url": "https://platform.deepseek.com/usage", "input_price": 0.55, "output_price": 2.19},
-            {"label": "DeepSeek V3", "alias": "deepseek-v3", "provider": "openai_compatible", "model_id": "deepseek-chat", "api_key_env": "DEEPSEEK_API_KEY", "base_url": "https://api.deepseek.com/v1", "billing_url": "https://platform.deepseek.com/usage", "input_price": 0.27, "output_price": 1.10},
-            {"label": "Ollama Qwen3 Coder", "alias": "local-qwen3-coder", "provider": "openai_compatible", "model_id": "qwen3-coder:30b", "api_key_env": "LOCAL_LLM_API_KEY", "base_url": "http://127.0.0.1:11434/v1", "billing_url": "", "input_price": 0.0, "output_price": 0.0},
+            {
+                "label": "Gemini 4 Neon",
+                "alias": "gemini-4-neon",
+                "provider": "gemini",
+                "model_id": "gemini-4-neon",
+                "api_key_env": "GEMINI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://aistudio.google.com/spend",
+                "input_price": 1.25,
+                "output_price": 10.0,
+            },
+            {
+                "label": "Gemini 4 Carbon",
+                "alias": "gemini-4-carbon",
+                "provider": "gemini",
+                "model_id": "gemini-4-carbon",
+                "api_key_env": "GEMINI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://aistudio.google.com/spend",
+                "input_price": 1.25,
+                "output_price": 10.0,
+            },
+            {
+                "label": "Gemini 4 Argon",
+                "alias": "gemini-4-argon",
+                "provider": "gemini",
+                "model_id": "gemini-4-argon",
+                "api_key_env": "GEMINI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://aistudio.google.com/spend",
+                "input_price": 1.0,
+                "output_price": 6.0,
+            },
+            {
+                "label": "Gemini 4 Hydrogen",
+                "alias": "gemini-4-hydrogen",
+                "provider": "gemini",
+                "model_id": "gemini-4-hydrogen",
+                "api_key_env": "GEMINI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://aistudio.google.com/spend",
+                "input_price": 0.5,
+                "output_price": 3.0,
+            },
+            {
+                "label": "Gemini 3.8 Flash",
+                "alias": "gemini-3.8-flash",
+                "provider": "gemini",
+                "model_id": "gemini-3.8-flash",
+                "api_key_env": "GEMINI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://aistudio.google.com/spend",
+                "input_price": 0.15,
+                "output_price": 0.60,
+            },
+            {
+                "label": "Gemini 3.1 Pro",
+                "alias": "gemini-3.1-pro",
+                "provider": "gemini",
+                "model_id": "gemini-3.1-pro-preview",
+                "api_key_env": "GEMINI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://aistudio.google.com/spend",
+                "input_price": 1.25,
+                "output_price": 10.0,
+            },
+            {
+                "label": "Gemini 3 Flash",
+                "alias": "gemini-3-flash",
+                "provider": "gemini",
+                "model_id": "gemini-3-flash-preview",
+                "api_key_env": "GEMINI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://aistudio.google.com/spend",
+                "input_price": 0.15,
+                "output_price": 0.60,
+            },
+            {
+                "label": "Gemini 3.1 Flash-Lite",
+                "alias": "gemini-3.1-flash-lite",
+                "provider": "gemini",
+                "model_id": "gemini-3.1-flash-lite",
+                "api_key_env": "GEMINI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://aistudio.google.com/spend",
+                "input_price": 0.075,
+                "output_price": 0.30,
+            },
+            {
+                "label": "OpenAI GPT-5.5",
+                "alias": "gpt-5.5",
+                "provider": "openai",
+                "model_id": "gpt-5.5",
+                "api_key_env": "OPENAI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://platform.openai.com/settings/organization/billing/overview",
+                "input_price": 2.5,
+                "output_price": 10.0,
+            },
+            {
+                "label": "OpenAI GPT-5.4-mini",
+                "alias": "gpt-5.4-mini",
+                "provider": "openai",
+                "model_id": "gpt-5.4-mini",
+                "api_key_env": "OPENAI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://platform.openai.com/settings/organization/billing/overview",
+                "input_price": 0.4,
+                "output_price": 1.6,
+            },
+            {
+                "label": "OpenAI o3",
+                "alias": "openai-o3",
+                "provider": "openai",
+                "model_id": "o3",
+                "api_key_env": "OPENAI_API_KEY",
+                "base_url": "",
+                "billing_url": "https://platform.openai.com/settings/organization/billing/overview",
+                "input_price": 2.0,
+                "output_price": 8.0,
+            },
+            {
+                "label": "Claude Sonnet 4",
+                "alias": "claude-sonnet",
+                "provider": "anthropic",
+                "model_id": "claude-sonnet-4-20250514",
+                "api_key_env": "ANTHROPIC_API_KEY",
+                "base_url": "",
+                "billing_url": "https://console.anthropic.com/settings/billing",
+                "input_price": 3.0,
+                "output_price": 15.0,
+            },
+            {
+                "label": "DeepSeek R1",
+                "alias": "deepseek-r1",
+                "provider": "openai_compatible",
+                "model_id": "deepseek-reasoner",
+                "api_key_env": "DEEPSEEK_API_KEY",
+                "base_url": "https://api.deepseek.com/v1",
+                "billing_url": "https://platform.deepseek.com/usage",
+                "input_price": 0.55,
+                "output_price": 2.19,
+            },
+            {
+                "label": "DeepSeek V3",
+                "alias": "deepseek-v3",
+                "provider": "openai_compatible",
+                "model_id": "deepseek-chat",
+                "api_key_env": "DEEPSEEK_API_KEY",
+                "base_url": "https://api.deepseek.com/v1",
+                "billing_url": "https://platform.deepseek.com/usage",
+                "input_price": 0.27,
+                "output_price": 1.10,
+            },
+            {
+                "label": "Ollama Qwen3 Coder",
+                "alias": "local-qwen3-coder",
+                "provider": "openai_compatible",
+                "model_id": "qwen3-coder:30b",
+                "api_key_env": "LOCAL_LLM_API_KEY",
+                "base_url": "http://127.0.0.1:11434/v1",
+                "billing_url": "",
+                "input_price": 0.0,
+                "output_price": 0.0,
+            },
         ]
 
         return {
@@ -959,7 +1132,10 @@ class CockpitRuntime:
             "models_yaml_path": str(self.app_config.models_yaml_path or ""),
             "model_presets": model_presets,
             "extensible_providers": [
-                {"provider": "openai_compatible", "label": "OpenAI 兼容 (DeepSeek / OpenRouter / Ollama / vLLM / Kimi / GLM)"},
+                {
+                    "provider": "openai_compatible",
+                    "label": "OpenAI 兼容 (DeepSeek / OpenRouter / Ollama / vLLM / Kimi / GLM)",
+                },
                 {"provider": "anthropic", "label": "Anthropic (Claude)"},
                 {"provider": "openai", "label": "OpenAI (GPT / o-series)"},
                 {"provider": "gemini", "label": "Google Gemini"},
@@ -1040,7 +1216,9 @@ class CockpitRuntime:
                             "model_alias": cleaned_alias,
                             "model_id": new_cfg.model_id,
                             "provider": new_cfg.provider,
-                            "brand": infer_ai_brand(cleaned_alias, new_cfg.provider, new_cfg.model_id),
+                            "brand": infer_ai_brand(
+                                cleaned_alias, new_cfg.provider, new_cfg.model_id
+                            ),
                             "fallbacks": [],
                             "api_key_configured": (
                                 new_cfg.is_local_free() or new_cfg.resolve_api_key() is not None
@@ -1095,9 +1273,7 @@ class CockpitRuntime:
             self._extra_role_seats.append(entry)
             return entry
 
-    def add_role_seat(
-        self, *, role: str, model_alias: str, title: str = ""
-    ) -> dict[str, Any]:
+    def add_role_seat(self, *, role: str, model_alias: str, title: str = "") -> dict[str, Any]:
         """Add a plural parallel worker seat to an existing role pool (e.g. Coder #2, Coder #3)."""
         reg = self.app_config.registry
         if role not in reg.roles:
@@ -1118,9 +1294,7 @@ class CockpitRuntime:
                 s for s in self._extra_role_seats if s["station_id"] != cleaned
             ]
             before_custom = len(self._custom_stations)
-            self._custom_stations = [
-                s for s in self._custom_stations if s["station_id"] != cleaned
-            ]
+            self._custom_stations = [s for s in self._custom_stations if s["station_id"] != cleaned]
             removed = (len(self._extra_role_seats) < before_extra) or (
                 len(self._custom_stations) < before_custom
             )
@@ -1335,7 +1509,11 @@ class CockpitRuntime:
                     entry["reasoning"] = str(data["reasoning_snippet"])
                 if data.get("content_preview"):
                     preview_txt = str(data["content_preview"]).strip()
-                    if preview_txt and not preview_txt.startswith("{") and not preview_txt.startswith("```json"):
+                    if (
+                        preview_txt
+                        and not preview_txt.startswith("{")
+                        and not preview_txt.startswith("```json")
+                    ):
                         entry["output_summary"] = preview_txt
                 hist = entry["recent_steps"]
                 hist.append(
@@ -1471,8 +1649,14 @@ class CockpitRuntime:
         }
         active_desc = ""
         if latest_trace is not None:
-            r_label = role_names.get(str(latest_trace.get("role") or ""), str(latest_trace.get("role") or ""))
-            step_txt = f"Step {latest_trace['step']}/{latest_trace['max_steps']}" if latest_trace.get("step") else ""
+            r_label = role_names.get(
+                str(latest_trace.get("role") or ""), str(latest_trace.get("role") or "")
+            )
+            step_txt = (
+                f"Step {latest_trace['step']}/{latest_trace['max_steps']}"
+                if latest_trace.get("step")
+                else ""
+            )
             act = str(latest_trace.get("action_summary") or "").strip()
             active_desc = " · ".join(p for p in (r_label, step_txt, act[:70]) if p)
 
@@ -1556,7 +1740,11 @@ class CockpitRuntime:
             title = (
                 "⏹ 任务已中止 (已原子回滚)"
                 if et == "PIPELINE_ABORTED"
-                else ("⏸ 任务已暂停" if et == "PIPELINE_PAUSED" else "⚠ 流水线异常中断 · 已触发保护回滚")
+                else (
+                    "⏸ 任务已暂停"
+                    if et == "PIPELINE_PAUSED"
+                    else "⚠ 流水线异常中断 · 已触发保护回滚"
+                )
             )
             self.workspace_memory.append_chat_bubble(
                 workspace_root,
@@ -1881,7 +2069,9 @@ class CockpitRuntime:
 
         if _resume_state_path is not None:
             try:
-                pipeline._prepare_node_retry(resume_state.model_copy(deep=True), _retry_node_id or "", _retry_mode)
+                pipeline._prepare_node_retry(
+                    resume_state.model_copy(deep=True), _retry_node_id or "", _retry_mode
+                )
             except (ValueError, OSError):
                 if mcp_bridge is not None:
                     mcp_bridge.close()
@@ -1893,10 +2083,13 @@ class CockpitRuntime:
         def _worker() -> None:
             final_state: ProjectState | None = None
             try:
-                result = (pipeline.resume(_resume_state_path, retry_node_id=_retry_node_id,
-                                          retry_mode=_retry_mode)
-                          if _resume_state_path is not None
-                          else pipeline.run(cleaned_goal, run_id=run_id))
+                result = (
+                    pipeline.resume(
+                        _resume_state_path, retry_node_id=_retry_node_id, retry_mode=_retry_mode
+                    )
+                    if _resume_state_path is not None
+                    else pipeline.run(cleaned_goal, run_id=run_id)
+                )
                 final_state = result.state
                 with self._lock:
                     self._last_result = result
@@ -1942,13 +2135,15 @@ class CockpitRuntime:
                     run_id=run_id,
                     goal=cleaned_goal,
                     status=final_state.status if final_state is not None else "escalated",
-                    plan_summary=(final_state.plan_summary or "") if final_state is not None else "",
-                    completed_nodes=final_state.completed_node_ids() if final_state is not None else [],
+                    plan_summary=(final_state.plan_summary or "")
+                    if final_state is not None
+                    else "",
+                    completed_nodes=final_state.completed_node_ids()
+                    if final_state is not None
+                    else [],
                     modified_files=mod_files,
                     commit_sha=(
-                        final_state.last_good_commit_sha
-                        if final_state is not None
-                        else None
+                        final_state.last_good_commit_sha if final_state is not None else None
                     ),
                     cost_usd=tracker.total_cost_usd,
                     read_only_audit=read_only_audit,
@@ -1990,17 +2185,25 @@ class CockpitRuntime:
         if not path.is_relative_to(runs_root) or path.name != "state.json" or not path.is_file():
             raise ValueError("运行记录路径无效。")
         state = ProjectState.load(path)
-        if state.run_id != run_id or Path(state.workspace_root).resolve() != Path(workspace).resolve():
+        if (
+            state.run_id != run_id
+            or Path(state.workspace_root).resolve() != Path(workspace).resolve()
+        ):
             raise ValueError("运行记录与所选工作区不一致。")
         if mode not in {"repair", "verify"}:
             raise ValueError("无效的继续执行方式。")
         retry_mode: Literal["repair", "verify"] = "verify" if mode == "verify" else "repair"
         # Continue sequentially so uncommitted manual fixes are present in the
         # selected node's workspace, rather than lost in a fresh parallel worktree.
-        return self.start_run(goal=state.goal, workspace_root=workspace,
-                              topology_mode=state.topology_mode, enable_parallel=False,
-                              _resume_state_path=path, _retry_node_id=node_id,
-                              _retry_mode=retry_mode)
+        return self.start_run(
+            goal=state.goal,
+            workspace_root=workspace,
+            topology_mode=state.topology_mode,
+            enable_parallel=False,
+            _resume_state_path=path,
+            _retry_node_id=node_id,
+            _retry_mode=retry_mode,
+        )
 
     # === Status, Events & Knowledge Snapshots ===
 
@@ -2067,11 +2270,7 @@ class CockpitRuntime:
                 except OSError:
                     project_sessions[proj_path] = []
 
-        ws_inspection = (
-            inspect_workspace_directory(ws).model_dump()
-            if Path(ws).is_dir()
-            else None
-        )
+        ws_inspection = inspect_workspace_directory(ws).model_dump() if Path(ws).is_dir() else None
         ext_servers = self.app_config.mcp_registry.servers
         enabled_ext_mcp = sum(1 for cfg in ext_servers.values() if cfg.enabled)
         connected_ide_mcp = sum(
@@ -2124,9 +2323,7 @@ class CockpitRuntime:
     def knowledge_snapshot(self, *, workspace_root: str | None = None) -> dict[str, Any]:
         target_ws = Path(workspace_root or self._active_workspace).expanduser().resolve()
         repo_map = (
-            RepoMapBuilder(target_ws).build_for_role("architect")
-            if target_ws.is_dir()
-            else None
+            RepoMapBuilder(target_ws).build_for_role("architect") if target_ws.is_dir() else None
         )
         deps_hash = compute_dependencies_hash(target_ws) if target_ws.is_dir() else ""
 
@@ -2274,7 +2471,11 @@ class CockpitRuntime:
                 bus.emit(
                     "BUDGET_INCREASED",
                     summary=f"任务预算上限调整为 ${new_b:.2f}（原 ${old_b:.2f}）",
-                    data={"old_budget_usd": old_b, "add_usd": round(new_b - old_b, 4), "new_budget_usd": new_b},
+                    data={
+                        "old_budget_usd": old_b,
+                        "add_usd": round(new_b - old_b, 4),
+                        "new_budget_usd": new_b,
+                    },
                 )
         return {"ok": True, "budget_usd": new_b, "status": self.cockpit_status()}
 
@@ -2331,31 +2532,41 @@ class CockpitRuntime:
         if dec_norm not in ("approved", "rejected"):
             raise ValueError("decision must be 'approved' or 'rejected'.")
         pending = {
-            r["request_id"]: r for r in self.steering.status_snapshot().get("pending_dependencies", [])
+            r["request_id"]: r
+            for r in self.steering.status_snapshot().get("pending_dependencies", [])
         }
         resolved = self.steering.submit_dependency_approval(
             request_id,
             ApprovalDecision(decision=dec_norm, note=note, decided_by="human"),  # type: ignore[arg-type]
         )
         req = pending.get(request_id, {})
-        self._record_control_audit("dependency_decision", {
-            "request_id": request_id, "decision": dec_norm, "note": note,
-            "package": req.get("package"), "purpose": req.get("purpose"),
-            "requested_by": req.get("requested_by"), "node_id": req.get("node_id"),
-            "resolved": resolved,
-        })
+        self._record_control_audit(
+            "dependency_decision",
+            {
+                "request_id": request_id,
+                "decision": dec_norm,
+                "note": note,
+                "package": req.get("package"),
+                "purpose": req.get("purpose"),
+                "requested_by": req.get("requested_by"),
+                "node_id": req.get("node_id"),
+                "resolved": resolved,
+            },
+        )
         return {"ok": True, "resolved": resolved, "steering": self.steering.status_snapshot()}
 
-    def set_model_usage(self, alias: str, mode: str, *, clear_suspension: bool = False
-                        ) -> dict[str, Any]:
+    def set_model_usage(
+        self, alias: str, mode: str, *, clear_suspension: bool = False
+    ) -> dict[str, Any]:
         """Manual per-model switch from the cockpit (auto / always use / never use)."""
         if alias not in self.app_config.registry.models:
             raise ValueError(f"Unknown model alias '{alias}'.")
         if mode not in ("auto", "enabled", "disabled"):
             raise ValueError("mode must be 'auto', 'enabled' or 'disabled'.")
         self.model_health.set_manual(alias, mode, clear_suspension=clear_suspension)  # type: ignore[arg-type]
-        self._record_control_audit("model_usage", {"alias": alias, "mode": mode,
-                                                   "clear_suspension": clear_suspension})
+        self._record_control_audit(
+            "model_usage", {"alias": alias, "mode": mode, "clear_suspension": clear_suspension}
+        )
         return {"ok": True, "model_health": self.model_health.snapshot()}
 
     def _sync_hud_to_cli_workers(self, hud_snap: HudSnapshot) -> None:

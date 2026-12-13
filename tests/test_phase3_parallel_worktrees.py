@@ -71,13 +71,19 @@ def _make_phase3_router(handler) -> tuple[LLMRouter, _ThreadSafePromptRouterAdap
 def _init_git_repo(repo_dir: Path) -> str:
     repo_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "T"], cwd=str(repo_dir), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "t@t"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.name", "T"], cwd=str(repo_dir), check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "t@t"], cwd=str(repo_dir), check=True, capture_output=True
+    )
     (repo_dir / "src").mkdir(exist_ok=True)
     (repo_dir / "tests").mkdir(exist_ok=True)
     (repo_dir / "src" / "shared.py").write_text("VAL = 1\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=str(repo_dir), check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=str(repo_dir), check=True, capture_output=True
+    )
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=str(repo_dir), capture_output=True, text=True, check=True
     ).stdout.strip()
@@ -94,7 +100,9 @@ def test_worktree_manager_isolation_merge_conflict_and_cleanup(tmp_path: Path) -
     assert wt1.is_dir()
     (wt1 / "src" / "alpha.py").write_text("ALPHA = 1\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=str(wt1), check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "add alpha"], cwd=str(wt1), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "add alpha"], cwd=str(wt1), check=True, capture_output=True
+    )
     # Main repo does NOT have alpha.py yet!
     assert not (repo / "src" / "alpha.py").exists()
 
@@ -109,12 +117,16 @@ def test_worktree_manager_isolation_merge_conflict_and_cleanup(tmp_path: Path) -
     wt2 = Path(h2.worktree_path)
     (wt2 / "src" / "shared.py").write_text("VAL = 999\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=str(wt2), check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "wt2 edit"], cwd=str(wt2), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "wt2 edit"], cwd=str(wt2), check=True, capture_output=True
+    )
 
     # Competing edit on main repo
     (repo / "src" / "shared.py").write_text("VAL = 222\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "main edit"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "main edit"], cwd=str(repo), check=True, capture_output=True
+    )
 
     m_conf = wm.merge_branch(h2.branch_name, message="should conflict")
     assert m_conf.ok is False
@@ -235,7 +247,10 @@ def test_parallel_dag_with_critic_debate_worktrees_and_librarian(tmp_path: Path)
                             ToolCall(
                                 id="ca1",
                                 name="create_file",
-                                arguments={"path": "src/alpha.py", "content": "def alpha() -> int:\n    return 10\n"},
+                                arguments={
+                                    "path": "src/alpha.py",
+                                    "content": "def alpha() -> int:\n    return 10\n",
+                                },
                             )
                         ]
                     )
@@ -244,7 +259,10 @@ def test_parallel_dag_with_critic_debate_worktrees_and_librarian(tmp_path: Path)
                         ToolCall(
                             id="cb1",
                             name="create_file",
-                            arguments={"path": "src/beta.py", "content": "def beta() -> int:\n    return 20\n"},
+                            arguments={
+                                "path": "src/beta.py",
+                                "content": "def beta() -> int:\n    return 20\n",
+                            },
                         )
                     ]
                 )
@@ -336,7 +354,9 @@ def test_parallel_dag_with_critic_debate_worktrees_and_librarian(tmp_path: Path)
 
     # Librarian distilled project Wiki stamped with final commit_sha
     assert (tmp_path / "project_wiki" / "modules.md").is_file()
-    assert res.state.last_good_commit_sha in (tmp_path / "project_wiki" / "modules.md").read_text(encoding="utf-8")
+    assert res.state.last_good_commit_sha in (tmp_path / "project_wiki" / "modules.md").read_text(
+        encoding="utf-8"
+    )
 
     ev_types = [e.event_type for e in EventBus.read_events(res.events_path)]
     assert "CRITIC_REVIEW_FINISHED" in ev_types

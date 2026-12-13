@@ -212,7 +212,9 @@ def build_architect_task_prompt(
         )
 
     if replan_feedback:
-        sections.append(f"## REPLAN Context (Previous Attempt Tripped Circuit Breaker)\n{replan_feedback.strip()}")
+        sections.append(
+            f"## REPLAN Context (Previous Attempt Tripped Circuit Breaker)\n{replan_feedback.strip()}"
+        )
 
     if critic_feedback:
         sections.append(
@@ -422,7 +424,9 @@ class ArchitectAgent:
             system_prompt=revision_sys_prompt,
             router=self._agent.router,
             executor=self._agent.executor,
-            max_steps=max_steps_override if max_steps_override is not None else min(4, self._agent.max_steps),
+            max_steps=max_steps_override
+            if max_steps_override is not None
+            else min(4, self._agent.max_steps),
             audit_after_shell=False,
             model_override=self._agent.model_override,
         )

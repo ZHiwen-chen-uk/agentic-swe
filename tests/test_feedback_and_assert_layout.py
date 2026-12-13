@@ -17,7 +17,9 @@ from agentic_swe.orchestrator.verification import failure_digest, repair_long_te
 
 TRACEBACK = (
     "self = <tests.test_timed.TestTimedSerializer object at 0x01>\n"
-    "    def test_x(self):\n" + "        noise = 1\n" * 60
+    "    def test_x(self):\n"
+    + "        noise = 1\n"
+    * 60
     + ">       assert s.loads_with_key_index(signed) == (value, 0)\n"
     "src\\pkg\\timed.py:228: in loads_with_key_index\n"
     "    base64d, key_index = signer.verify_with_key_index(s, max_age=max_age)\n"
@@ -25,7 +27,8 @@ TRACEBACK = (
     "src\\pkg\\timed.py:228: TypeError\n"
 )
 PYTEST = (
-    "....F" * 40 + "\n=================================== FAILURES ===\n"
+    "....F" * 40
+    + "\n=================================== FAILURES ===\n"
     + "".join(f"_____ test_{i} _____\n{TRACEBACK}" for i in range(20))
     + "=========================== short test summary info ===\n"
     + "".join(f"FAILED tests/test_timed.py::test_{i} - TypeError: boom\n" for i in range(20))
@@ -47,11 +50,21 @@ RUFF = (
 
 def _checks() -> list[GateCheckResult]:
     return [
-        GateCheckResult(name="linter", passed=False, output="x" * 5000 + "\n" + RUFF,
-                        error="Command exited with code 1.", log_path="lint.log"),
+        GateCheckResult(
+            name="linter",
+            passed=False,
+            output="x" * 5000 + "\n" + RUFF,
+            error="Command exited with code 1.",
+            log_path="lint.log",
+        ),
         GateCheckResult(name="typecheck", passed=False, output=MYPY, error="exit 1"),
-        GateCheckResult(name="regression_tests", passed=False, output=PYTEST, error="exit 1",
-                        log_path="pytest.log"),
+        GateCheckResult(
+            name="regression_tests",
+            passed=False,
+            output=PYTEST,
+            error="exit 1",
+            log_path="pytest.log",
+        ),
         GateCheckResult(name="python_ast", passed=True, output="ok"),
     ]
 
@@ -61,8 +74,10 @@ def test_digest_surfaces_the_decisive_error_within_budget() -> None:
     digest = failure_digest(_checks())
     assert len(digest) <= 3600
     assert digest.startswith("[regression_tests]")  # behavior first
-    assert "20 x TypeError: Signer.verify_with_key_index() got an unexpected keyword argument" \
+    assert (
+        "20 x TypeError: Signer.verify_with_key_index() got an unexpected keyword argument"
         in digest
+    )
     assert "src\\pkg\\timed.py:228: TypeError  (x20)" in digest
     assert 'Unexpected keyword argument "max_age" for "verify_with_key_index"' in digest
     assert "(full log: pytest.log)" in digest
@@ -91,25 +106,57 @@ def test_tester_tool_gap_after_green_gate_stops_instead_of_reworking_code(tmp_pa
     from tests.test_serial_pipeline import _init_workspace, _make_multi_role_router
 
     root, run_dir = _init_workspace(tmp_path)
-    plan = {"summary": "add", "nodes": [{
-        "id": "n", "title": "Add", "description": "Implement add(a, b)",
-        "target_files": ["src/calc.py"], "test_files": ["tests/test_calc.py"],
-    }]}
+    plan = {
+        "summary": "add",
+        "nodes": [
+            {
+                "id": "n",
+                "title": "Add",
+                "description": "Implement add(a, b)",
+                "target_files": ["src/calc.py"],
+                "test_files": ["tests/test_calc.py"],
+            }
+        ],
+    }
     router, adapter, _ = _make_multi_role_router(
         architect_responses=[LLMResponse(content=json.dumps(plan))],
         coder_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="c1", name="create_file", arguments={
-                "path": "src/calc.py", "content": "def add(a, b):\n    return a + b\n"})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="create_file",
+                        arguments={
+                            "path": "src/calc.py",
+                            "content": "def add(a, b):\n    return a + b\n",
+                        },
+                    )
+                ]
+            ),
             LLMResponse(content='{"summary":"done"}'),
         ],
         tester_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="t1", name="create_file", arguments={
-                "path": "tests/test_calc.py",
-                "content": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"})]),
-            LLMResponse(content=json.dumps({
-                "passed": False, "summary": "pytest ok, static check unavailable",
-                "failure_output": "'pyright' 不是内部或外部命令，也不是可运行的程序或批处理文件。",
-            })),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="t1",
+                        name="create_file",
+                        arguments={
+                            "path": "tests/test_calc.py",
+                            "content": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+                        },
+                    )
+                ]
+            ),
+            LLMResponse(
+                content=json.dumps(
+                    {
+                        "passed": False,
+                        "summary": "pytest ok, static check unavailable",
+                        "failure_output": "'pyright' 不是内部或外部命令，也不是可运行的程序或批处理文件。",
+                    }
+                )
+            ),
         ],
     )
     result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir).run("add")
@@ -140,11 +187,13 @@ def _repo(tmp_path: Path, body: str) -> tuple[Path, Path]:
 
 def test_already_wrapped_assert_is_split_at_its_operator(tmp_path: Path) -> None:
     long_call = "serializer.loads_with_key_index(signed, return_timestamp=True)"
-    body = ("def test_t(serializer, signed, value, ts):\n"
-            "    if True:\n"
-            "        assert (\n"
-            f"            {long_call} == (value, ts, 0)\n"
-            "        )\n")
+    body = (
+        "def test_t(serializer, signed, value, ts):\n"
+        "    if True:\n"
+        "        assert (\n"
+        f"            {long_call} == (value, ts, 0)\n"
+        "        )\n"
+    )
     root, file = _repo(tmp_path, body)
     assert repair_long_test_assertions(root, _e501("tests/test_t.py", 4), {"tests/test_t.py"})
     text = file.read_text(encoding="utf-8")
@@ -154,8 +203,10 @@ def test_already_wrapped_assert_is_split_at_its_operator(tmp_path: Path) -> None
 
 
 def test_relayout_keeps_assert_messages_and_uses_the_reported_limit(tmp_path: Path) -> None:
-    body = ("def test_t(a_long_name, another_long_name):\n"
-            "    assert a_long_name == another_long_name, 'mismatch'\n")
+    body = (
+        "def test_t(a_long_name, another_long_name):\n"
+        "    assert a_long_name == another_long_name, 'mismatch'\n"
+    )
     root, file = _repo(tmp_path, body)
     diag = _e501("tests/test_t.py", 2, length=61, limit=40)
     assert repair_long_test_assertions(root, diag, {"tests/test_t.py"})
@@ -168,10 +219,12 @@ def test_relayout_keeps_assert_messages_and_uses_the_reported_limit(tmp_path: Pa
 def test_relayout_refuses_lines_with_comments_or_unsplittable_asserts(tmp_path: Path) -> None:
     with_comment = "def test_t(a, b):\n    assert a == b  # keep this note\n"
     root, file = _repo(tmp_path, with_comment)
-    assert not repair_long_test_assertions(root, _e501("tests/test_t.py", 2, 70, 30),
-                                           {"tests/test_t.py"})
+    assert not repair_long_test_assertions(
+        root, _e501("tests/test_t.py", 2, 70, 30), {"tests/test_t.py"}
+    )
     assert file.read_text(encoding="utf-8") == with_comment
 
     file.write_text("def test_t(xs):\n    assert all(x for x in xs)\n", encoding="utf-8")
-    assert not repair_long_test_assertions(root, _e501("tests/test_t.py", 2, 40, 10),
-                                           {"tests/test_t.py"})
+    assert not repair_long_test_assertions(
+        root, _e501("tests/test_t.py", 2, 40, 10), {"tests/test_t.py"}
+    )

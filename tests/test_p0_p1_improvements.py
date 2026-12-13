@@ -30,7 +30,9 @@ from agentic_swe.tools.schemas import ExecutorPolicy, validate_shell_command_pol
 
 def test_p0_shared_runtime_and_sensitive_path_exclusions(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "app.py").write_text("def greet() -> str:\n    return 'hi'\n", encoding="utf-8")
+    (tmp_path / "src" / "app.py").write_text(
+        "def greet() -> str:\n    return 'hi'\n", encoding="utf-8"
+    )
     (tmp_path / ".agent_workspace" / "runs" / "r1").mkdir(parents=True)
     (tmp_path / ".agent_workspace" / "runs" / "r1" / "state.json").write_text(
         '{"secret_marker": "LEAK_ME_NOT"}', encoding="utf-8"
@@ -102,7 +104,12 @@ def test_p0_shell_allowlist_mode_blocks_chaining_and_unlisted_commands(tmp_path:
     # Permitted commands (including venv-qualified python paths)
     assert validate_shell_command_policy("pytest -q tests/test_a.py", strict_policy) is None
     assert validate_shell_command_policy("python -m pytest -q", strict_policy) is None
-    assert validate_shell_command_policy(r".\.venv\Scripts\python.exe -m ruff check src", strict_policy) is None
+    assert (
+        validate_shell_command_policy(
+            r".\.venv\Scripts\python.exe -m ruff check src", strict_policy
+        )
+        is None
+    )
     assert validate_shell_command_policy("git status --short", strict_policy) is None
 
     # Blocked unlisted commands & shell chaining bypass attempts
@@ -264,7 +271,9 @@ def test_p1_search_and_replace_trailing_ws_indent_tolerance_and_ambiguity_guard(
         b"    def dup_b(self) -> int:\r\n"
         b"        return 42\r\n"
     )
-    ex = LocalExecutor(tmp_path, policy=ExecutorPolicy.for_role("coder", target_files=["src/sample.py"]))
+    ex = LocalExecutor(
+        tmp_path, policy=ExecutorPolicy.for_role("coder", target_files=["src/sample.py"])
+    )
 
     # 1. Trailing-whitespace mismatch succeeds cleanly & preserves CRLF
     r_ws = ex.search_and_replace(
@@ -429,9 +438,7 @@ def test_scrubber_preserves_python_secret_key_code_while_redacting_real_secrets(
 
     # Even with generic KV scrubbing enabled (run_shell output), benign test keys & Python refs stay intact
     shell_out = (
-        'secret_key="secret-key"\n'
-        "secret_key=self.secret_key\n"
-        "MY_API_KEY=supersecretvalue999\n"
+        'secret_key="secret-key"\nsecret_key=self.secret_key\nMY_API_KEY=supersecretvalue999\n'
     )
     scrubbed = scrub_secrets(shell_out, scrub_generic_kv=True)
     assert 'secret_key="secret-key"' in scrubbed
@@ -449,17 +456,26 @@ def test_chinese_output_guard_detection_and_zero_cost_for_chinese() -> None:
     )
 
     assert needs_chinese_localization("Implement max_future_age guard and public exception") is True
-    assert needs_chinese_localization(
-        "The locked test file failed due to a mismatch between expected and actual keys."
-    ) is True
-    assert needs_chinese_localization(
-        "为 `TimedSerializer` 新增 `max_future_age` 参数与 `BadFutureTimeSignature` 异常，修改 `src/itsdangerous/timed.py`"
-    ) is False
-    assert needs_chinese_localization(
-        "Traceback (most recent call last):\n"
-        '  File "src/itsdangerous/timed.py", line 42, in loads\n'
-        "AssertionError: expected BadFutureTimeSignature"
-    ) is False
+    assert (
+        needs_chinese_localization(
+            "The locked test file failed due to a mismatch between expected and actual keys."
+        )
+        is True
+    )
+    assert (
+        needs_chinese_localization(
+            "为 `TimedSerializer` 新增 `max_future_age` 参数与 `BadFutureTimeSignature` 异常，修改 `src/itsdangerous/timed.py`"
+        )
+        is False
+    )
+    assert (
+        needs_chinese_localization(
+            "Traceback (most recent call last):\n"
+            '  File "src/itsdangerous/timed.py", line 42, in loads\n'
+            "AssertionError: expected BadFutureTimeSignature"
+        )
+        is False
+    )
 
     class _FailIfCalledRouter:
         def complete_for_role(self, **_kwargs: object) -> object:
@@ -500,7 +516,9 @@ def test_chinese_output_guard_localizes_plan_critic_and_markdown_preserving_symb
     class _FakeTranslatorRouter:
         registry = SimpleNamespace(roles={"librarian": object(), "architect": object()})
 
-        def complete_for_role(self, *, role: str, request: object, node_id: str | None = None) -> object:
+        def complete_for_role(
+            self, *, role: str, request: object, node_id: str | None = None
+        ) -> object:
             calls.append({"role": role, "node_id": node_id})
             user_text = request.messages[-1].content  # type: ignore[attr-defined]
             if "Markdown" in user_text:
@@ -613,7 +631,9 @@ def test_parallel_pipeline_enforces_chinese_before_workbench_emission(tmp_path: 
             roles={"architect": object(), "critic": object(), "librarian": object()}
         )
 
-        def complete_for_role(self, *, role: str, request: object, node_id: str | None = None, **_kw: object) -> LLMResponse:
+        def complete_for_role(
+            self, *, role: str, request: object, node_id: str | None = None, **_kw: object
+        ) -> LLMResponse:
             if role == "architect":
                 return LLMResponse(
                     content=json.dumps(
@@ -710,5 +730,3 @@ def test_parallel_pipeline_enforces_chinese_before_workbench_emission(tmp_path: 
     critic_ev = next(e for e in bus.events if e.event_type == "CRITIC_REVIEW_FINISHED")
     assert "方案结构清晰" in critic_ev.data["summary"]
     assert "已核实 src/app.py" in critic_ev.data["reasoning_preview"]
-
-

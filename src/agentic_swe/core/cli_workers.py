@@ -514,7 +514,9 @@ def parse_cli_output(seat_id: str, stdout: str) -> tuple[str, int, int, int]:
         # Nested Codex item payload
         item = obj.get("item")
         if isinstance(item, dict):
-            if item.get("type") in ("agent_message", "message") and isinstance(item.get("text"), str):
+            if item.get("type") in ("agent_message", "message") and isinstance(
+                item.get("text"), str
+            ):
                 summaries.append(item["text"].strip())
             if isinstance(item.get("content"), str):
                 summaries.append(item["content"].strip())
@@ -542,7 +544,9 @@ def parse_cli_output(seat_id: str, stdout: str) -> tuple[str, int, int, int]:
                 part_texts = [
                     p.get("text", "").strip()
                     for p in val
-                    if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text", "").strip()
+                    if isinstance(p, dict)
+                    and isinstance(p.get("text"), str)
+                    and p.get("text", "").strip()
                 ]
                 if part_texts:
                     summaries.append("\n".join(part_texts))
@@ -857,7 +861,9 @@ class CLISubscriptionManager:
         """Switch between 'cli_first' (VIP CLIs primary) and 'api_first' (API Coders primary)."""
         norm = mode.strip().lower()
         if norm not in ("cli_first", "api_first"):
-            raise ValueError(f"Unsupported routing_mode '{mode}'. Expected 'cli_first' or 'api_first'.")
+            raise ValueError(
+                f"Unsupported routing_mode '{mode}'. Expected 'cli_first' or 'api_first'."
+            )
         with self._lock:
             self._ledger.routing_mode = norm  # type: ignore[assignment]
             self._save_ledger()
@@ -1126,7 +1132,9 @@ class CLISubscriptionManager:
         cooldown_sec: int = 120,
     ) -> str:
         """Apply short protective cooldown when a VIP CLI exits 0 without modifying any permitted src/ files."""
-        reason = detail.strip() or "CLI exited 0 without producing any permitted file edits under src/."
+        reason = (
+            detail.strip() or "CLI exited 0 without producing any permitted file edits under src/."
+        )
         cd_until = self.mark_cooldown(seat_id, duration_sec=cooldown_sec, reason=reason)
         self.record_usage(
             seat_id=seat_id,
@@ -1172,7 +1180,9 @@ class CLISubscriptionManager:
         if global_rules_prompt.strip():
             parts.append(f"\n{global_rules_prompt.strip()}")
         if acceptance_criteria:
-            parts.append("\nAcceptance Criteria:\n" + "\n".join(f"- {c}" for c in acceptance_criteria))
+            parts.append(
+                "\nAcceptance Criteria:\n" + "\n".join(f"- {c}" for c in acceptance_criteria)
+            )
         if amendment_notes:
             parts.append(f"\nContract Amendment Notes:\n{amendment_notes}")
         if failure_feedback:
@@ -1222,7 +1232,8 @@ class CLISubscriptionManager:
         wt = Path(worktree_path).resolve()
         argv, stdin_payload = build_cli_command(seat_id, bin_path, wt, prompt)
         hard_limit = (
-            self.hard_timeout_sec if hard_timeout_sec is None
+            self.hard_timeout_sec
+            if hard_timeout_sec is None
             else max(1.0, min(self.hard_timeout_sec, hard_timeout_sec))
         )
         idle_limit = min(self.idle_timeout_sec, hard_limit)

@@ -19,15 +19,27 @@ from agentic_swe.tools.scrubber import build_safe_shell_env, win_subprocess_kwar
 _REQUIREMENT_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _REQUIREMENTS_FILES = (
-    "requirements-dev.txt", "dev-requirements.txt", "requirements_dev.txt",
-    "requirements-test.txt", "test-requirements.txt", "requirements/dev.txt",
-    "requirements/test.txt", "requirements/tests.txt",
+    "requirements-dev.txt",
+    "dev-requirements.txt",
+    "requirements_dev.txt",
+    "requirements-test.txt",
+    "test-requirements.txt",
+    "requirements/dev.txt",
+    "requirements/test.txt",
+    "requirements/tests.txt",
 )
 # Commands / import names whose package is named differently.
 _COMMAND_PACKAGES = {
-    "py.test": "pytest", "yaml": "PyYAML", "cv2": "opencv-python", "PIL": "Pillow",
-    "sklearn": "scikit-learn", "bs4": "beautifulsoup4", "dateutil": "python-dateutil",
-    "dotenv": "python-dotenv", "jwt": "PyJWT", "attr": "attrs",
+    "py.test": "pytest",
+    "yaml": "PyYAML",
+    "cv2": "opencv-python",
+    "PIL": "Pillow",
+    "sklearn": "scikit-learn",
+    "bs4": "beautifulsoup4",
+    "dateutil": "python-dateutil",
+    "dotenv": "python-dotenv",
+    "jwt": "PyJWT",
+    "attr": "attrs",
 }
 # Tools the integration gate itself may run when the project declares them.
 GATE_TOOLS = ("pytest", "ruff", "mypy", "pyright")
@@ -139,8 +151,9 @@ def add_runtime_dependency(root: Path, requirement: str) -> bool:
             updated = "".join(lines)
             break
         if re.match(r"dependencies\s*=\s*\[\s*$", stripped):
-            close = next((j for j in range(i + 1, len(lines)) if lines[j].strip().startswith("]")),
-                         None)
+            close = next(
+                (j for j in range(i + 1, len(lines)) if lines[j].strip().startswith("]")), None
+            )
             if close is None:
                 return False
             lines.insert(close, f'    "{requirement}",{eol}')
@@ -177,9 +190,17 @@ def missing_distributions(python_exe: str, names: Iterable[str], *, cwd: Path) -
     )
     try:
         proc = subprocess.run(
-            [python_exe, "-c", script, *wanted], cwd=str(cwd), env=build_safe_shell_env(),
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=60, check=False, **win_subprocess_kwargs(),
+            [python_exe, "-c", script, *wanted],
+            cwd=str(cwd),
+            env=build_safe_shell_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+            **win_subprocess_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return []

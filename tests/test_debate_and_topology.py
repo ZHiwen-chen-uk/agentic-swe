@@ -114,8 +114,12 @@ def _init_calc_repo(repo: Path, *, with_test: bool = True, broken_impl: bool = F
             encoding="utf-8",
         )
     subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "t@example.com"], cwd=repo, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True
+    )
     subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
 
@@ -204,7 +208,9 @@ def test_anti_bloat_revision_hygiene_blocks_unrelated_edits_and_code_dictation()
         dispositions=[BlockerDisposition(finding_id="B1", disposition="accept_patch")],
         upsert_nodes=[
             TaskNodeSpec(id="n1", title="N1 v2", description="A fixed", target_files=["src/a.py"]),
-            TaskNodeSpec(id="n2", title="N2 drifted", description="Drifted!", target_files=["src/b.py"]),
+            TaskNodeSpec(
+                id="n2", title="N2 drifted", description="Drifted!", target_files=["src/b.py"]
+            ),
         ],
     )
     merged_drift = apply_plan_revision(base, rev_drift)
@@ -399,7 +405,9 @@ def test_rebuttal_settled_by_zero_tool_arbiter_without_capitulation(tmp_path: Pa
     assert cost_sum["planning_cost_usd"] > 0
 
 
-def test_l2_sustain_critic_grants_one_final_minimal_patch_while_l3_escalates(tmp_path: Path) -> None:
+def test_l2_sustain_critic_grants_one_final_minimal_patch_while_l3_escalates(
+    tmp_path: Path,
+) -> None:
     """Choice 1A: L2 gives Architect one <=2-step minimal patch when Arbiter sustains Critic; L3 escalates."""
     for tier, expect_status in (("L2", "completed"), ("L3", "waiting_for_approval")):
         repo = tmp_path / f"repo_{tier}"

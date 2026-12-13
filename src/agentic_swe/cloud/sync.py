@@ -167,9 +167,7 @@ class WorkspaceSyncManager:
             )
         return manifest
 
-    def import_bundle(
-        self, bundle_zip: str | Path, *, overwrite: bool = True
-    ) -> SyncImportResult:
+    def import_bundle(self, bundle_zip: str | Path, *, overwrite: bool = True) -> SyncImportResult:
         """Safely restore lightweight files from a sync zip bundle (blocking traversal & secrets)."""
         zpath = Path(bundle_zip).resolve()
         if not zpath.is_file():

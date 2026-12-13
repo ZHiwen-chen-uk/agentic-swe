@@ -375,7 +375,12 @@ class HudSqliteLedger:
             for src_name, fpath, mtime_ns, size_bytes in discovered:
                 pkey = str(fpath)
                 prev = checkpoints.get(pkey)
-                if prev is not None and prev[0] == mtime_ns and prev[1] == size_bytes and prev[2] >= size_bytes:
+                if (
+                    prev is not None
+                    and prev[0] == mtime_ns
+                    and prev[1] == size_bytes
+                    and prev[2] >= size_bytes
+                ):
                     continue
                 if remaining_budget <= 0:
                     pending_count += 1
@@ -565,9 +570,7 @@ class HudSqliteLedger:
                 p_name = plan_info[0] if plan_info else (v_read.plan if v_read else None)
                 p_price = plan_info[1] if plan_info else None
                 payback = (
-                    round(u_mo / p_price, 2)
-                    if (p_price and p_price > 0 and u_mo > 0)
-                    else None
+                    round(u_mo / p_price, 2) if (p_price and p_price > 0 and u_mo > 0) else None
                 )
 
                 src_stats.append(
@@ -782,11 +785,7 @@ def _ingest_jsonl_slice(
                     usage = msg.get("usage")
                     if not isinstance(usage, dict):
                         continue
-                    msg_id = str(
-                        msg.get("id")
-                        or obj.get("requestId")
-                        or f"o:{line_start}"
-                    )
+                    msg_id = str(msg.get("id") or obj.get("requestId") or f"o:{line_start}")
                     in_tok = max(0, int(usage.get("input_tokens") or 0))
                     out_tok = max(0, int(usage.get("output_tokens") or 0))
                     c_read = max(0, int(usage.get("cache_read_input_tokens") or 0))
@@ -885,10 +884,14 @@ def _ingest_jsonl_slice(
                         max(0, int(tot.get("reasoning_output_tokens") or 0)),
                     ]
                     prev_tot = state.get("codex_tot")
-                    is_reset = isinstance(prev_tot, list) and len(prev_tot) == 5 and (
-                        cur_tot[0] < int(prev_tot[0])
-                        or cur_tot[1] < int(prev_tot[1])
-                        or cur_tot[2] < int(prev_tot[2])
+                    is_reset = (
+                        isinstance(prev_tot, list)
+                        and len(prev_tot) == 5
+                        and (
+                            cur_tot[0] < int(prev_tot[0])
+                            or cur_tot[1] < int(prev_tot[1])
+                            or cur_tot[2] < int(prev_tot[2])
+                        )
                     )
                     state["codex_tot"] = cur_tot
 
@@ -1140,9 +1143,7 @@ def _compute_overall_risk(
     vendors: list[VendorQuotaReading],
     live_balances: dict[str, LiveBalanceReading],
 ) -> QuotaRiskStatus:
-    live_statuses: list[QuotaRiskStatus] = [
-        v.status for v in vendors if v.status != "stale"
-    ]
+    live_statuses: list[QuotaRiskStatus] = [v.status for v in vendors if v.status != "stale"]
     for bal in live_balances.values():
         warn_line = 10.0 if bal.currency == "CNY" else 2.0
         if not bal.available or bal.amount <= 0.0:

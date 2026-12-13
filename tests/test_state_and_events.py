@@ -20,14 +20,23 @@ from agentic_swe.tools.schemas import ExecutorPolicy
 
 def _init_git_repo(repo_dir: Path) -> None:
     subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo_dir), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "t@local"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Test"], cwd=str(repo_dir), check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "t@local"],
+        cwd=str(repo_dir),
+        check=True,
+        capture_output=True,
+    )
     (repo_dir / "src").mkdir(exist_ok=True)
     (repo_dir / "tests").mkdir(exist_ok=True)
     (repo_dir / "src" / "base.py").write_text("X = 1\n", encoding="utf-8")
     (repo_dir / "tests" / "test_contract.py").write_text("assert True\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=str(repo_dir), check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=str(repo_dir), check=True, capture_output=True
+    )
 
 
 def test_project_state_atomic_persistence_checkpoints_and_replan_merge(tmp_path: Path) -> None:
@@ -130,7 +139,11 @@ def test_event_bus_jsonl_scrubbing_subscribers_and_cost_bridge(tmp_path: Path) -
 
     assert len(received) == 2
     replayed = EventBus.read_events(events_file)
-    assert [e.event_type for e in replayed] == ["PIPELINE_STARTED", "COST_TICK", "PIPELINE_COMPLETED"]
+    assert [e.event_type for e in replayed] == [
+        "PIPELINE_STARTED",
+        "COST_TICK",
+        "PIPELINE_COMPLETED",
+    ]
     assert "sk-ant-secretvalue" not in replayed[0].summary
     assert "[REDACTED:ANTHROPIC_KEY]" in replayed[0].summary
     assert "sk-proj-abc123" not in str(replayed[0].data)
@@ -150,7 +163,9 @@ def test_executor_write_denylist_git_diff_and_squash_checkpoint(tmp_path: Path) 
     assert not tester.search_and_replace("tests/test_contract.py", "True", "False").ok
     assert tester.create_file("tests/test_debug.py", "def test_dbg():\n    assert 1 == 1\n").ok
 
-    tamper_cmd = f'"{sys.executable}" -c "open(\'tests/test_contract.py\', \'w\').write(\'WEAKENED\')"'
+    tamper_cmd = (
+        f"\"{sys.executable}\" -c \"open('tests/test_contract.py', 'w').write('WEAKENED')\""
+    )
     assert tester.run_shell(tamper_cmd).ok
     audit = tester.git_audit_changed_files(enforce_restore_forbidden=True)
     assert not audit.ok

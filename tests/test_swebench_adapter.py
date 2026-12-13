@@ -32,14 +32,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
-                          text=True).stdout.strip()
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 def _row(iid: str, **extra: Any) -> dict[str, Any]:
-    return {"instance_id": iid, "repo": "owner/proj", "base_commit": "abc", "version": "1.0",
-            "problem_statement": f"bug {iid}", "hints_text": "hint",
-            "FAIL_TO_PASS": "[\"secret\"]", "test_patch": "diff --git secret", **extra}
+    return {
+        "instance_id": iid,
+        "repo": "owner/proj",
+        "base_commit": "abc",
+        "version": "1.0",
+        "problem_statement": f"bug {iid}",
+        "hints_text": "hint",
+        "FAIL_TO_PASS": '["secret"]',
+        "test_patch": "diff --git secret",
+        **extra,
+    }
 
 
 def test_load_instances_pages_caches_and_hides_grading_fields(tmp_path: Path) -> None:
@@ -77,15 +86,18 @@ def _upstream(tmp_path: Path) -> tuple[Path, str]:
     _git(up, "add", "-A")
     _git(up, "commit", "-qm", "base")
     base = _git(up, "rev-parse", "HEAD")
-    (up / "pkg" / "core.py").write_text("def f():\n    return 2  # the real fix\n", encoding="utf-8")
+    (up / "pkg" / "core.py").write_text(
+        "def f():\n    return 2  # the real fix\n", encoding="utf-8"
+    )
     _git(up, "commit", "-qam", "fix")
     return up, base
 
 
 def test_prepare_repo_has_no_upstream_history_and_patch_excludes_tests(tmp_path: Path) -> None:
     up, base = _upstream(tmp_path)
-    inst = SWEBenchInstance(instance_id="o__p-1", repo="owner/proj", base_commit=base,
-                            problem_statement="bug")
+    inst = SWEBenchInstance(
+        instance_id="o__p-1", repo="owner/proj", base_commit=base, problem_statement="bug"
+    )
     repo = tmp_path / "work" / "repo"
     sha = prepare_repo(inst, repo, remote_url=str(up))
     assert _git(repo, "rev-list", "--count", "HEAD") == "1"
@@ -102,7 +114,9 @@ def test_prepare_repo_has_no_upstream_history_and_patch_excludes_tests(tmp_path:
     assert "+    return 3" in patch and "test_new" not in patch and patch.endswith("\n")
 
 
-def test_bench_test_runner_selects_changed_tests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bench_test_runner_selects_changed_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     up, _ = _upstream(tmp_path)
     monkeypatch.chdir(up)
     base = _git(up, "rev-parse", "HEAD")
@@ -112,13 +126,16 @@ def test_bench_test_runner_selects_changed_tests(tmp_path: Path, monkeypatch: py
     (up / "pkg" / "tests").mkdir()
     (up / "pkg" / "tests" / "test_inline.py").write_text("", encoding="utf-8")
     assert sorted(bench_test_runner.changed_test_files(base)) == [
-        "pkg/tests/test_inline.py", "tests/test_core.py"]
+        "pkg/tests/test_inline.py",
+        "tests/test_core.py",
+    ]
     assert bench_test_runner.django_label("tests/queries/test_q.py") == "queries.test_q"
 
 
 def test_benchmark_mode_never_waits_for_a_human() -> None:
     assert _auto_approve_plan(object()) == ApprovalDecision(
-        decision="approved", note="benchmark mode", decided_by="bench")
+        decision="approved", note="benchmark mode", decided_by="bench"
+    )
     assert _auto_reject(object(), object()).decision == "rejected"
     cfg = bench_pipeline_config(BenchConfig(out_dir=Path(".")), gate_test_command="run")
     assert not cfg.require_plan_approval and not cfg.auto_install_declared_deps
@@ -128,8 +145,13 @@ def test_benchmark_mode_never_waits_for_a_human() -> None:
 
 
 def test_goal_and_python_versions() -> None:
-    inst = SWEBenchInstance(instance_id="a", repo="django/django", base_commit="x",
-                            problem_statement="Crash in ORM", hints_text="look at query.py")
+    inst = SWEBenchInstance(
+        instance_id="a",
+        repo="django/django",
+        base_commit="x",
+        problem_statement="Crash in ORM",
+        hints_text="look at query.py",
+    )
     assert "Crash in ORM" in build_goal(inst, include_hints=False)
     assert "query.py" not in build_goal(inst, include_hints=False)
     assert "query.py" in build_goal(inst, include_hints=True)
@@ -150,23 +172,30 @@ def test_force_single_model_rewrites_every_role() -> None:
 
 def test_runner_records_failures_and_resumes(tmp_path: Path) -> None:
     up, base = _upstream(tmp_path)
-    inst = SWEBenchInstance(instance_id="o__p-1", repo="owner/proj", base_commit=base,
-                            problem_statement="bug")
+    inst = SWEBenchInstance(
+        instance_id="o__p-1", repo="owner/proj", base_commit=base, problem_statement="bug"
+    )
 
     def broken_router(_app: AppConfig, _tracker: object) -> Any:
         raise RuntimeError("no provider configured")
 
     cfg = BenchConfig(out_dir=tmp_path / "out", setup_env=False)
-    runner = SWEBenchRunner(cfg, app_config=AppConfig.load(project_root=ROOT),
-                            router_factory=broken_router,
-                            repo_preparer=lambda i, repo: prepare_repo(i, repo, remote_url=str(up)))
+    runner = SWEBenchRunner(
+        cfg,
+        app_config=AppConfig.load(project_root=ROOT),
+        router_factory=broken_router,
+        repo_preparer=lambda i, repo: prepare_repo(i, repo, remote_url=str(up)),
+    )
     logs: list[str] = []
     runner.run([inst], log=logs.append)
     metrics = [json.loads(x) for x in runner.metrics_path.read_text(encoding="utf-8").splitlines()]
     assert metrics[0]["status"] == "error" and "no provider" in metrics[0]["error"]
     pred = json.loads(runner.predictions_path.read_text(encoding="utf-8"))
-    assert pred == {"instance_id": "o__p-1", "model_name_or_path": "agentic-swe__roster",
-                    "model_patch": ""}
+    assert pred == {
+        "instance_id": "o__p-1",
+        "model_name_or_path": "agentic-swe__roster",
+        "model_patch": "",
+    }
     runner.run([inst], log=logs.append)
     assert any("already done" in line for line in logs)
     assert len(runner.metrics_path.read_text(encoding="utf-8").splitlines()) == 1
@@ -183,8 +212,9 @@ def test_snapshots_recover_product_patch_after_rollback(tmp_path: Path) -> None:
     from agentic_swe.eval.swebench import PatchSnapshots
 
     up, base = _upstream(tmp_path)
-    inst = SWEBenchInstance(instance_id="o__p-1", repo="owner/proj", base_commit=base,
-                            problem_statement="bug")
+    inst = SWEBenchInstance(
+        instance_id="o__p-1", repo="owner/proj", base_commit=base, problem_statement="bug"
+    )
     repo = tmp_path / "repo"
     sha = prepare_repo(inst, repo, remote_url=str(up))
     snaps = PatchSnapshots(repo, sha)
@@ -217,4 +247,5 @@ def test_benchmark_mode_lets_the_gate_outrank_tester_environment_errors() -> Non
     cfg = bench_pipeline_config(BenchConfig(out_dir=Path(".")), gate_test_command="run")
     assert cfg.gate_overrides_tester_environment
     from agentic_swe.orchestrator.pipeline import PipelineConfig
+
     assert not PipelineConfig().gate_overrides_tester_environment

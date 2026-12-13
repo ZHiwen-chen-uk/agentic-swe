@@ -217,7 +217,9 @@ class TopologyProfile(BaseModel):
         )
 
 
-def _walk_workspace_files(workspace_root: Path, layout: ProjectLayout) -> tuple[list[str], list[str]]:
+def _walk_workspace_files(
+    workspace_root: Path, layout: ProjectLayout
+) -> tuple[list[str], list[str]]:
     src_files: list[str] = []
     test_files: list[str] = []
     for root_dir, dirs, filenames in os.walk(workspace_root):
@@ -235,9 +237,7 @@ def _walk_workspace_files(workspace_root: Path, layout: ProjectLayout) -> tuple[
     return src_files, test_files
 
 
-def _match_test_files_for_sources(
-    localized_sources: list[str], all_tests: list[str]
-) -> list[str]:
+def _match_test_files_for_sources(localized_sources: list[str], all_tests: list[str]) -> list[str]:
     matched: list[str] = []
     stems = {Path(s).stem.lower() for s in localized_sources if Path(s).stem != "__init__"}
     for tf in all_tests:
@@ -300,8 +300,7 @@ def compute_deterministic_assessment(
                 except OSError:
                     continue
                 if any(
-                    re.search(rf"\b(?:def|class)\s+{re.escape(ident)}\b", txt)
-                    for ident in idents
+                    re.search(rf"\b(?:def|class)\s+{re.escape(ident)}\b", txt) for ident in idents
                 ):
                     hit_files.append(sf)
             for hf in hit_files[:6]:
@@ -329,7 +328,10 @@ def compute_deterministic_assessment(
         reasons.append(f"goal spans {len(mentioned_paths)} source files")
     elif touches_public_api or len(mentioned_paths) >= 2:
         # Check if multiple top-level packages or public API
-        pkgs = {p.split("/")[1] if p.startswith("src/") and "/" in p[4:] else p.split("/")[0] for p in mentioned_paths}
+        pkgs = {
+            p.split("/")[1] if p.startswith("src/") and "/" in p[4:] else p.split("/")[0]
+            for p in mentioned_paths
+        }
         if touches_public_api or len(pkgs) >= 2 or len(mentioned_paths) >= 3:
             floor = "L2"
             reasons.append("touches public API surface or cross-module boundaries")
@@ -348,7 +350,9 @@ def compute_deterministic_assessment(
 
     # Bump floor by 1 tier if workspace memory indicates prior circuit-breaker escalations
     mem_low = project_memory_prompt.lower()
-    if floor in ("L0", "L1") and ("escalated" in mem_low or "熔断" in mem_low or "circuit_breaker" in mem_low):
+    if floor in ("L0", "L1") and (
+        "escalated" in mem_low or "熔断" in mem_low or "circuit_breaker" in mem_low
+    ):
         bumped = next_higher_tier(floor)
         reasons.append(f"upgraded {floor}->{bumped} due to prior workspace escalation history")
         floor = bumped
@@ -453,7 +457,11 @@ def assess_task_difficulty(
     role_to_use = (
         "triage"
         if "triage" in router.registry.roles
-        else ("librarian" if "librarian" in router.registry.roles else next(iter(router.registry.roles), ""))
+        else (
+            "librarian"
+            if "librarian" in router.registry.roles
+            else next(iter(router.registry.roles), "")
+        )
     )
     if not role_to_use:
         return base
@@ -503,7 +511,9 @@ def assess_task_difficulty(
                 "parallelizable_parts": parsed.parallelizable_parts,
                 "sequential_reasoning": parsed.sequential_reasoning,
                 "ambiguity": parsed.ambiguity,
-                "rationale": f"{base.rationale} | LLM={parsed.tier}: {parsed.rationale}".strip(" |"),
+                "rationale": f"{base.rationale} | LLM={parsed.tier}: {parsed.rationale}".strip(
+                    " |"
+                ),
             }
         )
     except (LLMRouterError, ValidationError, ValueError):
@@ -523,7 +533,9 @@ def build_l0_single_node_plan(
     for rel in targets:
         fpath = workspace_root / rel
         if fpath.is_file():
-            slices.append(FileSliceRef(path=rel, start_line=1, end_line=160, reason="L0 localized target"))
+            slices.append(
+                FileSliceRef(path=rel, start_line=1, end_line=160, reason="L0 localized target")
+            )
 
     spec = TaskNodeSpec(
         id="node_l0_direct",
@@ -562,7 +574,9 @@ def annotate_plan_node_risk_metadata(
             or any(kw in blob_low for kw in _PUBLIC_API_KEYWORDS)
             or bool(spec.interface_contracts and len(plan.nodes) > 1)
         )
-        is_risk = spec.risk_tagged or global_risk or any(kw in blob_low for kw in _HIGH_RISK_KEYWORDS)
+        is_risk = (
+            spec.risk_tagged or global_risk or any(kw in blob_low for kw in _HIGH_RISK_KEYWORDS)
+        )
         updated.append(
             spec.model_copy(update={"touches_public_api": is_pub, "risk_tagged": is_risk})
         )

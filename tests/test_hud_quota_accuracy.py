@@ -42,10 +42,17 @@ while True:
         print(json.dumps({"id": msg["id"], "result": {"echo": msg.get("method")}}), flush=True)
 """
 
-_REQUESTS = "\n".join(json.dumps(x) for x in (
-    {"id": 1, "method": "initialize"}, {"method": "initialized"},
-    {"id": 2, "method": "account/rateLimits/read"},
-)) + "\n"
+_REQUESTS = (
+    "\n".join(
+        json.dumps(x)
+        for x in (
+            {"id": 1, "method": "initialize"},
+            {"method": "initialized"},
+            {"id": 2, "method": "account/rateLimits/read"},
+        )
+    )
+    + "\n"
+)
 
 
 def _answered_ids(stdout: str) -> set[int]:
@@ -66,19 +73,36 @@ def test_session_probe_gets_answers_from_an_eof_quitting_server() -> None:
 
 def test_codex_reader_uses_the_session_probe_by_default() -> None:
     import inspect
+
     src = inspect.getsource(h.read_codex_quota)
     assert "probe_fn or _jsonrpc_session_probe" in src
 
 
 def _token_count(ts: datetime, used5: float, used7: float, reset5: datetime) -> str:
-    return json.dumps({"timestamp": ts.isoformat().replace("+00:00", "Z"), "payload": {
-        "type": "token_count", "rate_limits": {
-            "limit_id": "codex",
-            "primary": {"used_percent": used5, "window_minutes": 300,
-                        "resets_at": int(reset5.timestamp())},
-            "secondary": {"used_percent": used7, "window_minutes": 10080,
-                          "resets_at": int((reset5 + timedelta(days=6)).timestamp())},
-        }}}) + "\n"
+    return (
+        json.dumps(
+            {
+                "timestamp": ts.isoformat().replace("+00:00", "Z"),
+                "payload": {
+                    "type": "token_count",
+                    "rate_limits": {
+                        "limit_id": "codex",
+                        "primary": {
+                            "used_percent": used5,
+                            "window_minutes": 300,
+                            "resets_at": int(reset5.timestamp()),
+                        },
+                        "secondary": {
+                            "used_percent": used7,
+                            "window_minutes": 10080,
+                            "resets_at": int((reset5 + timedelta(days=6)).timestamp()),
+                        },
+                    },
+                },
+            }
+        )
+        + "\n"
+    )
 
 
 def test_session_fallback_finds_the_newest_reading_in_an_old_day_directory(tmp_path: Path) -> None:
@@ -89,15 +113,18 @@ def test_session_fallback_finds_the_newest_reading_in_an_old_day_directory(tmp_p
         d = sessions / "2026" / "11" / f"{day:02d}"
         d.mkdir(parents=True)
         f = d / "rollout.jsonl"
-        f.write_text(_token_count(now - timedelta(days=3, hours=day), 11, 3,
-                                  now + timedelta(hours=1)), encoding="utf-8")
+        f.write_text(
+            _token_count(now - timedelta(days=3, hours=day), 11, 3, now + timedelta(hours=1)),
+            encoding="utf-8",
+        )
         os.utime(f, (time.time() - 86_400 * 3, time.time() - 86_400 * 3))
     # ...and a resumed session started in October that holds the newest reading.
     old = sessions / "2026" / "10" / "06"
     old.mkdir(parents=True)
     resumed = old / "rollout-resumed.jsonl"
-    resumed.write_text(_token_count(now - timedelta(minutes=2), 42, 61, now + timedelta(hours=3)),
-                       encoding="utf-8")
+    resumed.write_text(
+        _token_count(now - timedelta(minutes=2), 42, 61, now + timedelta(hours=3)), encoding="utf-8"
+    )
     wins, _plan, observed = h.read_codex_session_limits(tmp_path / ".codex", now=now)
     assert observed == "2026-12-05T11:58:00Z"
     assert [(w.short_label, w.used_pct) for w in wins] == [("5h", 42.0), ("7d", 61.0)]
@@ -105,10 +132,18 @@ def test_session_fallback_finds_the_newest_reading_in_an_old_day_directory(tmp_p
 
 def _window(used: float, *, observed: datetime, reset: datetime | None) -> h.QuotaWindow:
     return h.QuotaWindow(
-        window_id="codex:codex:primary", vendor="codex", seat_id="cli_codex", name="5h",
-        short_label="5h", used_pct=used, remaining_pct=100 - used,
-        reset_at=h.iso_utc(reset) if reset else None, window_seconds=18_000,
-        stale=True, observed_at=h.iso_utc(observed))
+        window_id="codex:codex:primary",
+        vendor="codex",
+        seat_id="cli_codex",
+        name="5h",
+        short_label="5h",
+        used_pct=used,
+        remaining_pct=100 - used,
+        reset_at=h.iso_utc(reset) if reset else None,
+        window_seconds=18_000,
+        stale=True,
+        observed_at=h.iso_utc(observed),
+    )
 
 
 def test_elapsed_windows_are_shown_as_reset_not_with_their_old_usage() -> None:

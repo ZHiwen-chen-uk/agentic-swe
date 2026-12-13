@@ -58,8 +58,9 @@ PYRIGHT_OUT = (
 def test_gate_runs_pyright_and_reports_it_as_a_static_check(tmp_path: Path) -> None:
     root, sha = _repo(tmp_path)
     fake = f'"{sys.executable}" -c "import sys; print({PYRIGHT_OUT!r}); sys.exit(1)"'
-    report = IntegrationGate(root, config=IntegrationGateConfig(pyright_command=fake),
-                             baseline_sha=sha).verify()
+    report = IntegrationGate(
+        root, config=IntegrationGateConfig(pyright_command=fake), baseline_sha=sha
+    ).verify()
     [check] = [c for c in report.checks if c.name == "pyright"]
     assert not check.passed and not report.passed
     digest = failure_digest(report.checks)
@@ -73,10 +74,12 @@ def test_gate_auto_adds_pyright_when_the_project_configures_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, sha = _repo(tmp_path)
-    (root / "pyproject.toml").write_text("[tool.pyright]\ntypeCheckingMode = 'standard'\n",
-                                         encoding="utf-8")
-    monkeypatch.setattr(IntegrationGate, "_target_has_module",
-                        lambda self, py, mod: mod == "pyright")
+    (root / "pyproject.toml").write_text(
+        "[tool.pyright]\ntypeCheckingMode = 'standard'\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        IntegrationGate, "_target_has_module", lambda self, py, mod: mod == "pyright"
+    )
     report = IntegrationGate(root, baseline_sha=sha).verify()
     [check] = [c for c in report.checks if c.name == "pyright"]
     assert check.command and check.command.endswith("-m pyright")
@@ -100,8 +103,9 @@ def test_human_waits_are_excluded_from_the_agent_clock() -> None:
     assert total_waited_sec() - before_total >= 0.25
     assert active_clock() - before_clock < 0.15
 
-    breaker = LoopCircuitBreaker(CircuitBreakerConfig(max_node_duration_sec=1.0),
-                                 clock_fn=active_clock)
+    breaker = LoopCircuitBreaker(
+        CircuitBreakerConfig(max_node_duration_sec=1.0), clock_fn=active_clock
+    )
     with human_wait():
         time.sleep(0.3)
     assert breaker.elapsed_sec < 0.15
@@ -119,20 +123,46 @@ def test_budget_and_dependency_prompts_count_as_human_wait() -> None:
 
 def test_unchanged_inputs_are_not_reviewed_twice(tmp_path: Path, monkeypatch) -> None:
     root, run_dir = _init_workspace(tmp_path)
-    plan = {"summary": "f", "nodes": [{
-        "id": "n", "title": "F", "description": "Implement add",
-        "target_files": ["src/calc.py"], "test_files": ["tests/test_calc.py"]}]}
+    plan = {
+        "summary": "f",
+        "nodes": [
+            {
+                "id": "n",
+                "title": "F",
+                "description": "Implement add",
+                "target_files": ["src/calc.py"],
+                "test_files": ["tests/test_calc.py"],
+            }
+        ],
+    }
     test_body = "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
     router, _, _ = _make_multi_role_router(
         architect_responses=[LLMResponse(content=json.dumps(plan))],
         coder_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="c", name="create_file", arguments={
-                "path": "src/calc.py", "content": "def add(a, b):\n    return a + b\n"})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c",
+                        name="create_file",
+                        arguments={
+                            "path": "src/calc.py",
+                            "content": "def add(a, b):\n    return a + b\n",
+                        },
+                    )
+                ]
+            ),
             LLMResponse(content='{"summary":"done"}'),
         ],
         tester_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="t", name="create_file", arguments={
-                "path": "tests/test_calc.py", "content": test_body})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="t",
+                        name="create_file",
+                        arguments={"path": "tests/test_calc.py", "content": test_body},
+                    )
+                ]
+            ),
             LLMResponse(content='{"passed":true,"summary":"green"}'),
             LLMResponse(content='{"passed":true,"summary":"nothing I can change"}'),
         ],
@@ -141,21 +171,31 @@ def test_unchanged_inputs_are_not_reviewed_twice(tmp_path: Path, monkeypatch) ->
 
     def review(self, **kwargs):
         reviews.append(1)
-        return AgentRunResult(status="completed", role="critic", parsed=DeliveryReview(
-            approved=False, summary="pyright evidence missing", repair_role="tester",
-            findings=[]))
+        return AgentRunResult(
+            status="completed",
+            role="critic",
+            parsed=DeliveryReview(
+                approved=False,
+                summary="pyright evidence missing",
+                repair_role="tester",
+                findings=[],
+            ),
+        )
 
     monkeypatch.setattr(CriticAgent, "review_delivery", review)
-    result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir,
-                            config=PipelineConfig(review_delivery=True)).run("f")
+    result = SerialPipeline(
+        workspace_root=root,
+        router=router,
+        run_dir=run_dir,
+        config=PipelineConfig(review_delivery=True),
+    ).run("f")
     assert result.status == "escalated", result.message
     assert len(reviews) == 1  # the second, identical review was never paid for
     node = result.state.nodes["n"]
     assert node.verification_evidence["recovery_preserved"] == "review_unchanged"
     assert "pyright evidence missing" in result.state.escalation_summary
     events = EventBus.read_events(result.events_path)
-    assert any(e.event_type == "DELIVERY_REVIEW_FINISHED" and e.data.get("reused")
-               for e in events)
+    assert any(e.event_type == "DELIVERY_REVIEW_FINISHED" and e.data.get("reused") for e in events)
     assert "return a + b" in (root / "src" / "calc.py").read_text(encoding="utf-8")
 
 
@@ -171,22 +211,26 @@ class _Adapter:
         if model.provider == "gemini":
             raise NonRetryableLLMError(
                 '[gemini] HTTP 402: {"error": {"message": "Your prepayment credits are depleted."}}',
-                status_code=402)
+                status_code=402,
+            )
         return LLMResponse(content="ok")
 
 
 def _router(tmp_path: Path, health: ModelHealthRegistry) -> tuple[LLMRouter, _Adapter]:
-    registry = ModelsRegistry.model_validate({
-        "models": {
-            "g1": {"provider": "gemini", "model_id": "g1"},
-            "g2": {"provider": "gemini", "model_id": "g2"},
-            "o1": {"provider": "openai", "model_id": "o1"},
-        },
-        "roles": {"critic": {"primary": "g1", "fallbacks": ["g2", "o1"]}},
-    })
+    registry = ModelsRegistry.model_validate(
+        {
+            "models": {
+                "g1": {"provider": "gemini", "model_id": "g1"},
+                "g2": {"provider": "gemini", "model_id": "g2"},
+                "o1": {"provider": "openai", "model_id": "o1"},
+            },
+            "roles": {"critic": {"primary": "g1", "fallbacks": ["g2", "o1"]}},
+        }
+    )
     adapter = _Adapter()
-    return LLMRouter(registry=registry, adapters={"gemini": adapter, "openai": adapter},
-                     model_health=health), adapter
+    return LLMRouter(
+        registry=registry, adapters={"gemini": adapter, "openai": adapter}, model_health=health
+    ), adapter
 
 
 def _ask(router: LLMRouter) -> LLMResponse:
@@ -241,10 +285,15 @@ def test_suspension_expires(tmp_path: Path) -> None:
 
 
 def test_static_check_set_includes_pyright() -> None:
-    report = IntegrationGateReport(passed=False, passed_test_count=3, failed_test_count=0, checks=[
-        GateCheckResult(name="pyright", passed=False),
-        GateCheckResult(name="regression_tests", passed=True),
-    ])
+    report = IntegrationGateReport(
+        passed=False,
+        passed_test_count=3,
+        failed_test_count=0,
+        checks=[
+            GateCheckResult(name="pyright", passed=False),
+            GateCheckResult(name="regression_tests", passed=True),
+        ],
+    )
     assert SerialPipeline._only_static_checks_failed(report)
 
 
@@ -266,14 +315,20 @@ def test_cockpit_status_exposes_model_health_and_switch(tmp_path: Path) -> None:
 
     token = app.auth_token
     headers = {"X-Cockpit-Token": token} if token else {}
-    resp = app.handle("POST", "/api/models/usage",
-                      body=json.dumps({"alias": alias, "mode": "disabled"}).encode(),
-                      headers=headers)
+    resp = app.handle(
+        "POST",
+        "/api/models/usage",
+        body=json.dumps({"alias": alias, "mode": "disabled"}).encode(),
+        headers=headers,
+    )
     assert resp.status == 200, resp.json()
     assert resp.json()["model_health"][alias]["manual"] == "disabled"
-    bad = app.handle("POST", "/api/models/usage",
-                     body=json.dumps({"alias": "no-such-model", "mode": "auto"}).encode(),
-                     headers=headers)
+    bad = app.handle(
+        "POST",
+        "/api/models/usage",
+        body=json.dumps({"alias": "no-such-model", "mode": "auto"}).encode(),
+        headers=headers,
+    )
     assert bad.status == 400
     audit = (cfg.paths.workspace_root / "control_audit.jsonl").read_text(encoding="utf-8")
     assert '"model_usage"' in audit

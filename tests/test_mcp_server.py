@@ -92,9 +92,7 @@ def _init_mini_git_repo(repo_dir: Path) -> str:
         capture_output=True,
     )
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
-    subprocess.run(
-        ["git", "commit", "-m", "init"], cwd=repo_dir, check=True, capture_output=True
-    )
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo_dir, check=True, capture_output=True)
     sha = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=repo_dir,
@@ -119,12 +117,10 @@ def test_mcp_protocol_framing_and_stdio_roundtrip(tmp_path: Path) -> None:
             "params": {"protocolVersion": "2025-03-26"},
         }
     ).encode("utf-8")
-    notif = json.dumps(
-        {"jsonrpc": "2.0", "method": "notifications/initialized"}
-    ).encode("utf-8")
-    tools_body = json.dumps(
-        {"jsonrpc": "2.0", "id": "req-tools", "method": "tools/list"}
-    ).encode("utf-8")
+    notif = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode("utf-8")
+    tools_body = json.dumps({"jsonrpc": "2.0", "id": "req-tools", "method": "tools/list"}).encode(
+        "utf-8"
+    )
     cl_frame = f"Content-Length: {len(tools_body)}\r\n\r\n".encode("ascii") + tools_body
 
     stdin_buf = io.BytesIO(init_req + b"\n" + notif + b"\n" + cl_frame)

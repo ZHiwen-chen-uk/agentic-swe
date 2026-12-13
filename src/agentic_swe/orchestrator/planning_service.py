@@ -156,7 +156,8 @@ class PlanningService:
                 )
                 state.status = terminal
                 state.escalation_summary = (
-                    res.error or f"方案决策官异常中止（状态：{localize_status_label(res.status)}）。"
+                    res.error
+                    or f"方案决策官异常中止（状态：{localize_status_label(res.status)}）。"
                 )
                 self._sync_cost(state)
                 state.save(state_path)

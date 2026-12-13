@@ -565,9 +565,7 @@ class MCPWorkbenchService:
 
     def control_pipeline(
         self,
-        action: Literal[
-            "status", "start", "retry_node", "pause", "resume", "inject_hint", "abort"
-        ],
+        action: Literal["status", "start", "retry_node", "pause", "resume", "inject_hint", "abort"],
         *,
         workspace_root: str | Path | None = None,
         goal: str = "",
@@ -602,9 +600,7 @@ class MCPWorkbenchService:
         if action in ("pause", "resume", "inject_hint", "abort"):
             if self.live_runtime is not None:
                 return self.live_runtime.apply_steering(action, hint)
-            remote = self._post_remote_cockpit(
-                "/api/steering", {"action": action, "hint": hint}
-            )
+            remote = self._post_remote_cockpit("/api/steering", {"action": action, "hint": hint})
             if remote is not None:
                 return {"delegated_to_cockpit": True, **remote}
             if self._standalone_runtime is not None:
@@ -660,9 +656,7 @@ class MCPWorkbenchService:
             if remote is not None:
                 return {"delegated_to_cockpit": True, **remote}
             if retry_mode == "verify":
-                return self.run_verification_gate(
-                    ws, node_id=node_id.strip(), mark_verified=True
-                )
+                return self.run_verification_gate(ws, node_id=node_id.strip(), mark_verified=True)
             rt = self._ensure_local_runtime()
             return rt.retry_node(run_id=run_id, node_id=node_id.strip(), mode=retry_mode)
 

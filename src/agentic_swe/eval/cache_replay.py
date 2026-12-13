@@ -239,21 +239,36 @@ def run(transcript_dir: Path, batch: int) -> str:
             )
 
     n = sum(1 for _ in files)
-    out = [f"# Cache replay ({n} agent runs, {folding_runs} hit the folding threshold, batch={batch})", ""]
-    out += ["## Totals (chars; tokens ≈ chars/4)", "",
-            "| policy | requests | prompt chars | prefix breaks | auto cached | anthropic cached | anthropic rel. input cost |",
-            "|---|---|---|---|---|---|---|"]
+    out = [
+        f"# Cache replay ({n} agent runs, {folding_runs} hit the folding threshold, batch={batch})",
+        "",
+    ]
+    out += [
+        "## Totals (chars; tokens ≈ chars/4)",
+        "",
+        "| policy | requests | prompt chars | prefix breaks | auto cached | anthropic cached | anthropic rel. input cost |",
+        "|---|---|---|---|---|---|---|",
+    ]
     for p in POLICIES:
         t = totals[p]
         # Anthropic billing: base 1.0, cache read 0.1, cache write 1.25
-        anth_cost = (t.prompt_chars - t.anth_cached - t.anth_written) + 1.25 * t.anth_written + 0.1 * t.anth_cached
+        anth_cost = (
+            (t.prompt_chars - t.anth_cached - t.anth_written)
+            + 1.25 * t.anth_written
+            + 0.1 * t.anth_cached
+        )
         out.append(
             f"| {p} | {t.requests} | {t.prompt_chars:,} | {t.prefix_breaks} | "
             f"{_pct(t.auto_cached, t.prompt_chars)} | {_pct(t.anth_cached, t.prompt_chars)} | "
             f"{_pct(int(anth_cost), t.prompt_chars)} |"
         )
-    out += ["", "## Per role (auto cached / anthropic cached)", "",
-            "| role | legacy | sticky |", "|---|---|---|"]
+    out += [
+        "",
+        "## Per role (auto cached / anthropic cached)",
+        "",
+        "| role | legacy | sticky |",
+        "|---|---|---|",
+    ]
     for role, d in sorted(per_role.items()):
         lg, sk = d["legacy"], d["sticky"]
         out.append(
@@ -261,9 +276,14 @@ def run(transcript_dir: Path, batch: int) -> str:
             f"{_pct(sk.auto_cached, sk.prompt_chars)} / {_pct(sk.anth_cached, sk.prompt_chars)} |"
         )
     if rows:
-        out += ["", "## Agent runs that hit the folding threshold (legacy → sticky)", "",
-                "| run | role | requests | prefix breaks | auto cached | anthropic cached |",
-                "|---|---|---|---|---|---|", *rows]
+        out += [
+            "",
+            "## Agent runs that hit the folding threshold (legacy → sticky)",
+            "",
+            "| run | role | requests | prefix breaks | auto cached | anthropic cached |",
+            "|---|---|---|---|---|---|",
+            *rows,
+        ]
     return "\n".join(out)
 
 

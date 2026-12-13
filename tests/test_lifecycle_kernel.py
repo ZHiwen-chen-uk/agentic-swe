@@ -87,9 +87,19 @@ ALL_STATES: list[NodeState] = [
 ]
 
 SIMPLE_EVENTS: list[Event] = [
-    Started(), Requeued(), CoderTurnStarted(), StartTesterTurn(), ReviewStarted(),
-    ReverifyRequired(), FastTrackGateFailed(), DependencyDeclined(), EnvironmentFailed(),
-    Checkpointed(), ExternallyVerified(), MergePending(), Crashed(),
+    Started(),
+    Requeued(),
+    CoderTurnStarted(),
+    StartTesterTurn(),
+    ReviewStarted(),
+    ReverifyRequired(),
+    FastTrackGateFailed(),
+    DependencyDeclined(),
+    EnvironmentFailed(),
+    Checkpointed(),
+    ExternallyVerified(),
+    MergePending(),
+    Crashed(),
     *(SoftRestarted(v, a) for v in (False, True) for a in (False, True)),
     *(CoderTurnFinished(p) for p in (False, True)),
     *(DeliveryRejected(r) for r in ("coder", "tester")),
@@ -222,12 +232,17 @@ def _legacy_route(next_role: str, e: VerificationFailed) -> str:
     tester_report = None if e.tester_origin == "none" else e.tester_origin
     delivery_ok = not e.delivery_rejected
     routed = (
-        "tester" if (not delivery_ok and next_role == "tester")
-        or e.audit_violation or e.unapplied_amendments
+        "tester"
+        if (not delivery_ok and next_role == "tester")
+        or e.audit_violation
+        or e.unapplied_amendments
         or (tester_report is not None and tester_report == "test")
         or e.gate_origin == "test"
-        or (e.gate_passed and not e.tester_claimed_pass
-            and (tester_report is None or tester_report == "unknown"))
+        or (
+            e.gate_passed
+            and not e.tester_claimed_pass
+            and (tester_report is None or tester_report == "unknown")
+        )
         else "coder"
     )
     return "tester" if e.tool_gap else routed
@@ -250,10 +265,14 @@ events_strategy = st.one_of(
     st.sampled_from(SIMPLE_EVENTS),
     st.builds(
         VerificationFailed,
-        delivery_rejected=st.booleans(), audit_violation=st.booleans(),
-        unapplied_amendments=st.booleans(), tester_origin=st.sampled_from(TESTER_ORIGINS),
-        gate_origin=st.sampled_from(GATE_ORIGINS), gate_passed=st.booleans(),
-        tester_claimed_pass=st.booleans(), tool_gap=st.booleans(),
+        delivery_rejected=st.booleans(),
+        audit_violation=st.booleans(),
+        unapplied_amendments=st.booleans(),
+        tester_origin=st.sampled_from(TESTER_ORIGINS),
+        gate_origin=st.sampled_from(GATE_ORIGINS),
+        gate_passed=st.booleans(),
+        tester_claimed_pass=st.booleans(),
+        tool_gap=st.booleans(),
     ),
 )
 
@@ -284,8 +303,9 @@ class NodeLifecycleMachine(RuleBasedStateMachine):
 
 
 TestNodeLifecycleMachine = NodeLifecycleMachine.TestCase
-TestNodeLifecycleMachine.settings = settings(max_examples=300, stateful_step_count=40,
-                                             deadline=None)
+TestNodeLifecycleMachine.settings = settings(
+    max_examples=300, stateful_step_count=40, deadline=None
+)
 
 
 @given(st.lists(events_strategy, max_size=60))
@@ -371,11 +391,18 @@ def test_externally_verified_node_is_completed_without_a_dangling_verify_flag() 
 
 
 def test_legacy_non_canonical_fields_normalize_to_their_meaning() -> None:
-    node = TaskNode(id="n", title="t", description="d", status="pending",
-                    next_role="tester", resume_stage="coder")  # written by old parallel code
+    node = TaskNode(
+        id="n",
+        title="t",
+        description="d",
+        status="pending",
+        next_role="tester",
+        resume_stage="coder",
+    )  # written by old parallel code
     assert read_state(node) == Pending("tester", "normal")
-    node = TaskNode(id="n", title="t", description="d", status="completed",
-                    external_repair_validation=True)
+    node = TaskNode(
+        id="n", title="t", description="d", status="completed", external_repair_validation=True
+    )
     assert read_state(node) == Completed()
 
 
@@ -399,11 +426,15 @@ def _lifecycle_writes(tree: ast.AST) -> list[int]:
             if isinstance(target, ast.Attribute):
                 base = ast.unparse(target.value)
                 if target.attr in LIFECYCLE_FIELDS or (
-                    target.attr == "status" and ("node" in base or "nodes[" in base or base == "item")
+                    target.attr == "status"
+                    and ("node" in base or "nodes[" in base or base == "item")
                 ):
                     hits.append(target.lineno)
-            if (isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
-                    and target.slice.value == PRESERVED_KEY):
+            if (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.slice, ast.Constant)
+                and target.slice.value == PRESERVED_KEY
+            ):
                 hits.append(target.lineno)
     return hits
 
@@ -419,8 +450,10 @@ def test_only_the_kernel_writes_node_lifecycle_fields() -> None:
 
 
 def test_fitness_check_detects_a_direct_write() -> None:
-    tree = ast.parse("node.next_role = 'tester'\nstate.nodes[n].status = 'failed'\n"
-                     "node.verification_evidence['recovery_preserved'] = 'x'\nstate.status = 'ok'\n")
+    tree = ast.parse(
+        "node.next_role = 'tester'\nstate.nodes[n].status = 'failed'\n"
+        "node.verification_evidence['recovery_preserved'] = 'x'\nstate.status = 'ok'\n"
+    )
     assert _lifecycle_writes(tree) == [1, 2, 3]
 
 

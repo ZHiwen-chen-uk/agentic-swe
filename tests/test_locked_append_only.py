@@ -68,9 +68,24 @@ def test_weakening_a_locked_file_is_reported() -> None:
 
 def _ruff_output(root: Path, select: str) -> str:
     return subprocess.run(
-        [sys.executable, "-m", "ruff", "check", "--no-fix", "--no-cache",
-         "--output-format", "full", "--select", select, "tests"],
-        cwd=root, capture_output=True, text=True, encoding="utf-8", check=False,
+        [
+            sys.executable,
+            "-m",
+            "ruff",
+            "check",
+            "--no-fix",
+            "--no-cache",
+            "--output-format",
+            "full",
+            "--select",
+            select,
+            "tests",
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
     ).stdout
 
 
@@ -116,8 +131,13 @@ def test_supplemental_file_is_assigned_once_per_node(tmp_path: Path) -> None:
         architect_responses=[], coder_responses=[], tester_responses=[]
     )
     pipeline = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir)
-    node = TaskNode(id="n", title="N", description="D",
-                    test_files=["tests/test_calc.py"], locked_test_files=["tests/test_calc.py"])
+    node = TaskNode(
+        id="n",
+        title="N",
+        description="D",
+        test_files=["tests/test_calc.py"],
+        locked_test_files=["tests/test_calc.py"],
+    )
     first = pipeline._assign_supplemental_test_file(node)
     assert first and first.startswith("tests/test_swe_")
     node.locked_test_files.append(first)
@@ -126,10 +146,20 @@ def test_supplemental_file_is_assigned_once_per_node(tmp_path: Path) -> None:
 
 
 def _plan() -> str:
-    return json.dumps({"summary": "add", "nodes": [{
-        "id": "n", "title": "Add", "description": "Implement add(a, b)",
-        "target_files": ["src/calc.py"], "test_files": ["tests/test_calc.py"],
-    }]})
+    return json.dumps(
+        {
+            "summary": "add",
+            "nodes": [
+                {
+                    "id": "n",
+                    "title": "Add",
+                    "description": "Implement add(a, b)",
+                    "target_files": ["src/calc.py"],
+                    "test_files": ["tests/test_calc.py"],
+                }
+            ],
+        }
+    )
 
 
 _TEST_ADD = "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
@@ -139,19 +169,50 @@ def _two_round_router(tester_round_2: list[LLMResponse]):
     return _make_multi_role_router(
         architect_responses=[LLMResponse(content=_plan())],
         coder_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="c1", name="create_file", arguments={
-                "path": "src/calc.py", "content": "def add(a, b):\n    return a - b\n"})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="create_file",
+                        arguments={
+                            "path": "src/calc.py",
+                            "content": "def add(a, b):\n    return a - b\n",
+                        },
+                    )
+                ]
+            ),
             LLMResponse(content='{"summary":"v1"}'),
-            LLMResponse(tool_calls=[ToolCall(id="c2", name="search_and_replace", arguments={
-                "path": "src/calc.py", "old_text": "a - b", "new_text": "a + b"})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c2",
+                        name="search_and_replace",
+                        arguments={"path": "src/calc.py", "old_text": "a - b", "new_text": "a + b"},
+                    )
+                ]
+            ),
             LLMResponse(content='{"summary":"fixed"}'),
         ],
         tester_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="t1", name="create_file", arguments={
-                "path": "tests/test_calc.py", "content": _TEST_ADD})]),
-            LLMResponse(content=json.dumps({
-                "passed": False, "summary": "add is wrong", "failure_origin": "implementation",
-                "locked_test_files": ["tests/test_calc.py"]})),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="t1",
+                        name="create_file",
+                        arguments={"path": "tests/test_calc.py", "content": _TEST_ADD},
+                    )
+                ]
+            ),
+            LLMResponse(
+                content=json.dumps(
+                    {
+                        "passed": False,
+                        "summary": "add is wrong",
+                        "failure_origin": "implementation",
+                        "locked_test_files": ["tests/test_calc.py"],
+                    }
+                )
+            ),
             *tester_round_2,
         ],
     )
@@ -159,13 +220,25 @@ def _two_round_router(tester_round_2: list[LLMResponse]):
 
 def test_tester_can_append_coverage_to_its_locked_file(tmp_path: Path) -> None:
     root, run_dir = _init_workspace(tmp_path)
-    router, _, _ = _two_round_router([
-        LLMResponse(tool_calls=[ToolCall(id="t2", name="search_and_replace", arguments={
-            "path": "tests/test_calc.py", "old_text": "    assert add(2, 3) == 5\n",
-            "new_text": "    assert add(2, 3) == 5\n\n\ndef test_add_zero():\n"
-                        "    assert add(0, 0) == 0\n"})]),
-        LLMResponse(content='{"passed":true,"summary":"all pass"}'),
-    ])
+    router, _, _ = _two_round_router(
+        [
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="t2",
+                        name="search_and_replace",
+                        arguments={
+                            "path": "tests/test_calc.py",
+                            "old_text": "    assert add(2, 3) == 5\n",
+                            "new_text": "    assert add(2, 3) == 5\n\n\ndef test_add_zero():\n"
+                            "    assert add(0, 0) == 0\n",
+                        },
+                    )
+                ]
+            ),
+            LLMResponse(content='{"passed":true,"summary":"all pass"}'),
+        ]
+    )
     result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir).run("add")
     assert result.status == "completed", result.message
     text = (root / "tests/test_calc.py").read_text(encoding="utf-8")
@@ -176,23 +249,39 @@ def test_tester_can_append_coverage_to_its_locked_file(tmp_path: Path) -> None:
 
 def test_weakening_a_locked_test_is_restored_before_the_gate(tmp_path: Path) -> None:
     root, run_dir = _init_workspace(tmp_path)
-    router, _, _ = _two_round_router([
-        LLMResponse(tool_calls=[ToolCall(id="t2", name="search_and_replace", arguments={
-            "path": "tests/test_calc.py", "old_text": "== 5", "new_text": "is not None"})]),
-        LLMResponse(content='{"passed":true,"summary":"weakened"}'),
-    ])
+    router, _, _ = _two_round_router(
+        [
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="t2",
+                        name="search_and_replace",
+                        arguments={
+                            "path": "tests/test_calc.py",
+                            "old_text": "== 5",
+                            "new_text": "is not None",
+                        },
+                    )
+                ]
+            ),
+            LLMResponse(content='{"passed":true,"summary":"weakened"}'),
+        ]
+    )
     result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir).run("add")
     assert result.status == "completed", result.message
     assert (root / "tests/test_calc.py").read_text(encoding="utf-8") == _TEST_ADD
-    violations = [e for e in EventBus.read_events(result.events_path)
-                  if e.event_type == "AUDIT_VIOLATION"]
+    violations = [
+        e for e in EventBus.read_events(result.events_path) if e.event_type == "AUDIT_VIOLATION"
+    ]
     assert violations and violations[0].data["locked_test_violations"]
 
 
 def _todo_typecheck() -> str:
     """A stand-in type checker that fails while src/calc.py still contains TODO."""
-    return (f'"{sys.executable}" -c "import pathlib,sys; '
-            f"sys.exit('TODO' in pathlib.Path('src/calc.py').read_text())\"")
+    return (
+        f'"{sys.executable}" -c "import pathlib,sys; '
+        f"sys.exit('TODO' in pathlib.Path('src/calc.py').read_text())\""
+    )
 
 
 def _lint_pyproject(root: Path) -> None:
@@ -201,8 +290,10 @@ def _lint_pyproject(root: Path) -> None:
     )
 
 
-_MESSY_TEST = ("import sys\nimport os\n\nfrom calc import add\n\n\ndef test_add():\n"
-               "    \n    assert add(2, 3) == 5 and os and sys\n")
+_MESSY_TEST = (
+    "import sys\nimport os\n\nfrom calc import add\n\n\ndef test_add():\n"
+    "    \n    assert add(2, 3) == 5 and os and sys\n"
+)
 
 
 def test_layout_lint_is_fixed_even_when_typecheck_also_fails(tmp_path: Path) -> None:
@@ -211,23 +302,48 @@ def test_layout_lint_is_fixed_even_when_typecheck_also_fails(tmp_path: Path) -> 
     router, _, _ = _make_multi_role_router(
         architect_responses=[LLMResponse(content=_plan())],
         coder_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="c1", name="create_file", arguments={
-                "path": "src/calc.py", "content": "def add(a, b):  # TODO\n    return a + b\n"})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="create_file",
+                        arguments={
+                            "path": "src/calc.py",
+                            "content": "def add(a, b):  # TODO\n    return a + b\n",
+                        },
+                    )
+                ]
+            ),
             LLMResponse(content='{"summary":"v1"}'),
-            LLMResponse(tool_calls=[ToolCall(id="c2", name="search_and_replace", arguments={
-                "path": "src/calc.py", "old_text": "  # TODO", "new_text": ""})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c2",
+                        name="search_and_replace",
+                        arguments={"path": "src/calc.py", "old_text": "  # TODO", "new_text": ""},
+                    )
+                ]
+            ),
             LLMResponse(content='{"summary":"typed"}'),
         ],
         tester_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="t1", name="create_file", arguments={
-                "path": "tests/test_calc.py", "content": _MESSY_TEST})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="t1",
+                        name="create_file",
+                        arguments={"path": "tests/test_calc.py", "content": _MESSY_TEST},
+                    )
+                ]
+            ),
             LLMResponse(content='{"passed":true,"summary":"tests passed"}'),
             LLMResponse(content='{"passed":true,"summary":"tests passed"}'),
         ],
     )
     config = PipelineConfig(gate=IntegrationGateConfig(typecheck_command=_todo_typecheck()))
-    result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir,
-                            config=config).run("add")
+    result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir, config=config).run(
+        "add"
+    )
     assert result.status == "completed", result.message
     events = EventBus.read_events(result.events_path)
     assert any(e.event_type == "TEST_FORMAT_REPAIRED" for e in events)
@@ -241,21 +357,41 @@ def test_breaker_preserves_work_when_only_static_checks_fail(tmp_path: Path) -> 
     router, _, _ = _make_multi_role_router(
         architect_responses=[LLMResponse(content=_plan())],
         coder_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="c1", name="create_file", arguments={
-                "path": "src/calc.py", "content": "def add(a, b):  # TODO\n    return a + b\n"})]),
-            *coder_round, *coder_round,
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="create_file",
+                        arguments={
+                            "path": "src/calc.py",
+                            "content": "def add(a, b):  # TODO\n    return a + b\n",
+                        },
+                    )
+                ]
+            ),
+            *coder_round,
+            *coder_round,
         ],
         tester_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="t1", name="create_file", arguments={
-                "path": "tests/test_calc.py", "content": _TEST_ADD})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="t1",
+                        name="create_file",
+                        arguments={"path": "tests/test_calc.py", "content": _TEST_ADD},
+                    )
+                ]
+            ),
             LLMResponse(content='{"passed":true,"summary":"tests passed"}'),
             LLMResponse(content='{"passed":true,"summary":"tests passed"}'),
         ],
     )
-    config = PipelineConfig(max_fix_rounds=2,
-                            gate=IntegrationGateConfig(typecheck_command=_todo_typecheck()))
-    result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir,
-                            config=config).run("add")
+    config = PipelineConfig(
+        max_fix_rounds=2, gate=IntegrationGateConfig(typecheck_command=_todo_typecheck())
+    )
+    result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir, config=config).run(
+        "add"
+    )
     assert result.status == "escalated", result.message
     node = result.state.nodes["n"]
     assert node.verification_evidence["recovery_preserved"] == "static_checks"
@@ -270,7 +406,9 @@ def test_failing_tests_still_roll_back_and_replan() -> None:
 
     def report(*checks: tuple[str, bool], passed: int = 3, failed: int = 0):
         return IntegrationGateReport(
-            passed=False, passed_test_count=passed, failed_test_count=failed,
+            passed=False,
+            passed_test_count=passed,
+            failed_test_count=failed,
             checks=[GateCheckResult(name=n, passed=ok, output="") for n, ok in checks],
         )
 
@@ -286,23 +424,43 @@ def test_layout_lint_in_tester_file_is_fixed_without_another_round(tmp_path: Pat
     (root / "pyproject.toml").write_text(
         '[tool.ruff]\nline-length=88\n[tool.ruff.lint]\nselect=["I", "W"]\n', encoding="utf-8"
     )
-    messy = "import sys\nimport os\n\nfrom calc import add\n\n\ndef test_add():\n" \
-            "    \n    assert add(2, 3) == 5 and os and sys\n"
+    messy = (
+        "import sys\nimport os\n\nfrom calc import add\n\n\ndef test_add():\n"
+        "    \n    assert add(2, 3) == 5 and os and sys\n"
+    )
     router, adapter, _ = _make_multi_role_router(
         architect_responses=[LLMResponse(content=_plan())],
         coder_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="c1", name="create_file", arguments={
-                "path": "src/calc.py", "content": "def add(a, b):\n    return a + b\n"})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="create_file",
+                        arguments={
+                            "path": "src/calc.py",
+                            "content": "def add(a, b):\n    return a + b\n",
+                        },
+                    )
+                ]
+            ),
             LLMResponse(content='{"summary":"done"}'),
         ],
         tester_responses=[
-            LLMResponse(tool_calls=[ToolCall(id="t1", name="create_file", arguments={
-                "path": "tests/test_calc.py", "content": messy})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="t1",
+                        name="create_file",
+                        arguments={"path": "tests/test_calc.py", "content": messy},
+                    )
+                ]
+            ),
             LLMResponse(content='{"passed":true,"summary":"tests passed"}'),
         ],
     )
     result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir).run("add")
     assert result.status == "completed", result.message
     assert len(adapter.seen_requests["m-tester"]) == 2  # one Tester turn, no repair round
-    assert any(e.event_type == "TEST_FORMAT_REPAIRED"
-               for e in EventBus.read_events(result.events_path))
+    assert any(
+        e.event_type == "TEST_FORMAT_REPAIRED" for e in EventBus.read_events(result.events_path)
+    )

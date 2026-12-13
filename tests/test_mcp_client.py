@@ -212,9 +212,7 @@ def test_stdio_mcp_bridge_env_isolation_scrubbing_and_role_policy(
         packet = packer.pack(
             role="coder",
             node_id="node_oauth",
-            context_refs=ContextRefs(
-                mcp_resources=["ext_rag::wiki://specs/oauth2 (OAuth2 Spec)"]
-            ),
+            context_refs=ContextRefs(mcp_resources=["ext_rag::wiki://specs/oauth2 (OAuth2 Spec)"]),
         )
         assert len(packet.slices) == 1
         assert packet.slices[0].kind == "mcp_resource"

@@ -245,9 +245,7 @@ class InMemoryRAGStore(BaseRAGStore):
     def _tokenize(text: str) -> set[str]:
         latin = set(re.findall(r"[a-zA-Z0-9_]{3,}", text.lower()))
         cjk_runs = re.findall(r"[\u4e00-\u9fff]{2,}", text)
-        cjk_bigrams = {
-            run[i : i + 2] for run in cjk_runs for i in range(max(1, len(run) - 1))
-        }
+        cjk_bigrams = {run[i : i + 2] for run in cjk_runs for i in range(max(1, len(run) - 1))}
         return latin | cjk_bigrams
 
     def search(self, query: str, *, top_k: int = 3) -> list[RAGEntry]:
@@ -296,7 +294,9 @@ class SymbolExtractor:
         read_denylist: list[str] | None = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
-        self.read_denylist = list(read_denylist if read_denylist is not None else DEFAULT_READ_DENYLIST)
+        self.read_denylist = list(
+            read_denylist if read_denylist is not None else DEFAULT_READ_DENYLIST
+        )
 
     def _safe_resolve(self, rel_path: str) -> tuple[Path, str] | None:
         if not rel_path or "\x00" in rel_path:
@@ -448,7 +448,9 @@ class SymbolExtractor:
             return None
 
         leaf = symbol_name.split(".")[-1]
-        pat = re.compile(rf"\b(?:def|class|function|interface|struct|fn|const|let)\s+{re.escape(leaf)}\b")
+        pat = re.compile(
+            rf"\b(?:def|class|function|interface|struct|fn|const|let)\s+{re.escape(leaf)}\b"
+        )
         for idx, line in enumerate(lines):
             if pat.search(line):
                 end = min(len(lines), idx + 35)
@@ -589,12 +591,8 @@ class ContextPacker:
         default_wiki_dirs = [self.workspace_root / "wiki", self.workspace_root / "docs"]
         self.wiki_repo = WikiRepository(wiki_dirs if wiki_dirs is not None else default_wiki_dirs)
         self.rag_store = rag_store or InMemoryRAGStore()
-        self.symbol_extractor = SymbolExtractor(
-            self.workspace_root, read_denylist=read_denylist
-        )
-        self.repo_map_builder = RepoMapBuilder(
-            self.workspace_root, read_denylist=read_denylist
-        )
+        self.symbol_extractor = SymbolExtractor(self.workspace_root, read_denylist=read_denylist)
+        self.repo_map_builder = RepoMapBuilder(self.workspace_root, read_denylist=read_denylist)
         self.role_default_wiki_sections = role_default_wiki_sections or {}
         self.extra_secrets = list(extra_secrets or [])
         self.mcp_bridge = mcp_bridge
@@ -612,11 +610,7 @@ class ContextPacker:
         """Return configured enabled MCP server aliases, or `None` when no bridge is attached."""
         if self.mcp_bridge is None:
             return None
-        return {
-            alias
-            for alias, cfg in self.mcp_bridge.registry.servers.items()
-            if cfg.enabled
-        }
+        return {alias for alias, cfg in self.mcp_bridge.registry.servers.items() if cfg.enabled}
 
     def pack(
         self,
@@ -633,9 +627,7 @@ class ContextPacker:
     ) -> ContextPacket:
         """Assemble a scrubbed, budget-bounded verbatim ContextPacket for a role."""
         effective_budget = (
-            budget_chars
-            if budget_chars is not None
-            else (16_000 if role == "tester" else 24_000)
+            budget_chars if budget_chars is not None else (16_000 if role == "tester" else 24_000)
         )
         interface_only = role in ("tester", "architect", "critic")
 

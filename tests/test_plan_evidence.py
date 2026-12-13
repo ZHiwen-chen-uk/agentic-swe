@@ -45,31 +45,62 @@ def test_gate_reports_the_tools_it_will_run(tmp_path: Path) -> None:
     (tmp_path / "tests").mkdir()
     assert IntegrationGate(tmp_path).verification_tools() == {"pytest"}
     py = f'"{sys.executable}"'
-    gate = IntegrationGate(tmp_path, config=IntegrationGateConfig(
-        typecheck_command=f"{py} -m mypy src", pyright_command=f"{py} -m pyright",
-        linter_command=f"{py} -m ruff check ."))
+    gate = IntegrationGate(
+        tmp_path,
+        config=IntegrationGateConfig(
+            typecheck_command=f"{py} -m mypy src",
+            pyright_command=f"{py} -m pyright",
+            linter_command=f"{py} -m ruff check .",
+        ),
+    )
     assert gate.verification_tools() == {"pytest", "mypy", "pyright", "ruff"}
     no_pytest = IntegrationGate(tmp_path, config=IntegrationGateConfig(test_command="make check"))
     assert "pytest" not in no_pytest.verification_tools()
 
 
 def _plan(criteria: list[str]) -> str:
-    return json.dumps({"summary": "add", "nodes": [{
-        "id": "n", "title": "Add", "description": "Implement add(a, b)",
-        "target_files": ["src/calc.py"], "test_files": ["tests/test_calc.py"],
-        "acceptance_criteria": criteria,
-    }]})
+    return json.dumps(
+        {
+            "summary": "add",
+            "nodes": [
+                {
+                    "id": "n",
+                    "title": "Add",
+                    "description": "Implement add(a, b)",
+                    "target_files": ["src/calc.py"],
+                    "test_files": ["tests/test_calc.py"],
+                    "acceptance_criteria": criteria,
+                }
+            ],
+        }
+    )
 
 
 _CODER = [
-    LLMResponse(tool_calls=[ToolCall(id="c1", name="create_file", arguments={
-        "path": "src/calc.py", "content": "def add(a, b):\n    return a + b\n"})]),
+    LLMResponse(
+        tool_calls=[
+            ToolCall(
+                id="c1",
+                name="create_file",
+                arguments={"path": "src/calc.py", "content": "def add(a, b):\n    return a + b\n"},
+            )
+        ]
+    ),
     LLMResponse(content='{"summary":"done"}'),
 ]
 _TESTER = [
-    LLMResponse(tool_calls=[ToolCall(id="t1", name="create_file", arguments={
-        "path": "tests/test_calc.py",
-        "content": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"})]),
+    LLMResponse(
+        tool_calls=[
+            ToolCall(
+                id="t1",
+                name="create_file",
+                arguments={
+                    "path": "tests/test_calc.py",
+                    "content": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+                },
+            )
+        ]
+    ),
     LLMResponse(content='{"passed":true,"summary":"green"}'),
 ]
 
@@ -77,9 +108,13 @@ _TESTER = [
 def test_unprovable_plan_is_sent_back_to_the_architect(tmp_path: Path) -> None:
     root, run_dir = _init_workspace(tmp_path)
     router, adapter, _ = _make_multi_role_router(
-        architect_responses=[LLMResponse(content=_plan([BEHAVIOR, STRICT])),
-                             LLMResponse(content=_plan([BEHAVIOR]))],
-        coder_responses=_CODER, tester_responses=_TESTER)
+        architect_responses=[
+            LLMResponse(content=_plan([BEHAVIOR, STRICT])),
+            LLMResponse(content=_plan([BEHAVIOR])),
+        ],
+        coder_responses=_CODER,
+        tester_responses=_TESTER,
+    )
     result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir).run("add")
     assert result.status == "completed", result.message
     assert result.state.nodes["n"].acceptance_criteria == [BEHAVIOR]
@@ -91,8 +126,11 @@ def test_unprovable_plan_is_sent_back_to_the_architect(tmp_path: Path) -> None:
     second_text = "\n".join(m.content or "" for m in second.messages)
     assert "`pyright`" in second_text and "门禁不会运行" in second_text
 
-    failed = [e for e in EventBus.read_events(result.events_path)
-              if e.event_type == "DAG_VALIDATION_FAILED"]
+    failed = [
+        e
+        for e in EventBus.read_events(result.events_path)
+        if e.event_type == "DAG_VALIDATION_FAILED"
+    ]
     assert failed and any("pyright" in err for err in failed[0].data["errors"])
 
 
@@ -101,8 +139,9 @@ def test_declared_tool_is_installed_so_the_plan_stays_valid(
 ) -> None:
     root, run_dir = _init_workspace(tmp_path)
     (root / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\n\n[dependency-groups]\ntyping = ["pyright"]\n\n'
-        "[tool.pyright]\n", encoding="utf-8")
+        '[project]\nname = "demo"\n\n[dependency-groups]\ntyping = ["pyright"]\n\n[tool.pyright]\n',
+        encoding="utf-8",
+    )
     installed: list[str] = []
 
     def install(self, specs, *, timeout_sec=600.0):
@@ -111,15 +150,23 @@ def test_declared_tool_is_installed_so_the_plan_stays_valid(
 
     monkeypatch.setattr(dep_mod.EnvironmentBootstrapper, "install_packages", install)
     monkeypatch.setattr(DependencyService, "_venv", lambda self: tmp_path)
-    monkeypatch.setattr(dep_mod, "missing_distributions",
-                        lambda py, names, cwd: [n for n in names if n == "pyright" and not installed])
-    monkeypatch.setattr(IntegrationGate, "_target_has_module",
-                        lambda self, py, mod: mod == "pyright" and bool(installed))
+    monkeypatch.setattr(
+        dep_mod,
+        "missing_distributions",
+        lambda py, names, cwd: [n for n in names if n == "pyright" and not installed],
+    )
+    monkeypatch.setattr(
+        IntegrationGate,
+        "_target_has_module",
+        lambda self, py, mod: mod == "pyright" and bool(installed),
+    )
     monkeypatch.setattr(IntegrationGate, "verify", lambda self, **kw: _green_report(self))
 
     router, adapter, _ = _make_multi_role_router(
         architect_responses=[LLMResponse(content=_plan([BEHAVIOR, "`pyright` 无错误。"]))],
-        coder_responses=_CODER, tester_responses=_TESTER)
+        coder_responses=_CODER,
+        tester_responses=_TESTER,
+    )
     result = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir).run("add")
     assert result.status == "completed", result.message
     assert installed == ["pyright"]
@@ -135,7 +182,13 @@ def _green_report(gate: IntegrationGate):
 
     digest = manifest_digest(workspace_manifest(gate.workspace_root))
     return IntegrationGateReport(
-        passed=True, passed_test_count=1, failed_test_count=0,
-        input_digest=digest, output_digest=digest,
-        checks=[GateCheckResult(name="regression_tests", passed=True),
-                GateCheckResult(name="pyright", passed=True)])
+        passed=True,
+        passed_test_count=1,
+        failed_test_count=0,
+        input_digest=digest,
+        output_digest=digest,
+        checks=[
+            GateCheckResult(name="regression_tests", passed=True),
+            GateCheckResult(name="pyright", passed=True),
+        ],
+    )

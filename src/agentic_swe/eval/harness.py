@@ -160,7 +160,9 @@ class EvalHarness:
             if res.status != "completed":
                 failure_reason = res.message or f"Pipeline ended with status={res.status}"
             else:
-                failure_reason = gate_report.combined_failure_output[:600] or "Hidden eval tests failed."
+                failure_reason = (
+                    gate_report.combined_failure_output[:600] or "Hidden eval tests failed."
+                )
 
         return TaskEvalResult(
             task_id=task.task_id,
@@ -226,7 +228,9 @@ class EvalHarness:
             tool_error_rate=round(sum(r.tool_error_rate for r in results) / n, 4) if n > 0 else 0.0,
             total_truncations=sum(r.truncation_count for r in results),
             total_redundant_reads=sum(r.redundant_read_count for r in results),
-            avg_cache_hit_rate=round(sum(r.cache_hit_rate for r in results) / n, 4) if n > 0 else 0.0,
+            avg_cache_hit_rate=round(sum(r.cache_hit_rate for r in results) / n, 4)
+            if n > 0
+            else 0.0,
             top_error_fingerprints=dict(fp_counter.most_common(10)),
             results=results,
         )
@@ -235,8 +239,6 @@ class EvalHarness:
             (self.output_dir / "eval_report.json").write_text(
                 report.model_dump_json(indent=2), encoding="utf-8"
             )
-            (self.output_dir / "eval_report.md").write_text(
-                report.to_markdown(), encoding="utf-8"
-            )
+            (self.output_dir / "eval_report.md").write_text(report.to_markdown(), encoding="utf-8")
 
         return report

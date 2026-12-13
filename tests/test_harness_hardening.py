@@ -331,7 +331,9 @@ def test_pipeline_rolls_back_wip_commit_when_tester_hits_llm_error(tmp_path: Pat
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     (repo / "tests").mkdir(parents=True)
-    (repo / "src" / "app.py").write_text("def greet() -> str:\n    return 'old'\n", encoding="utf-8")
+    (repo / "src" / "app.py").write_text(
+        "def greet() -> str:\n    return 'old'\n", encoding="utf-8"
+    )
 
     registry = ModelsRegistry(
         models={
@@ -588,8 +590,7 @@ def test_base_agent_truncation_boost_compaction_and_finalization_nudge(tmp_path:
             tool_name="read_file",
             content=(
                 "[read_file] OK\nFile: src/sample.py (lines 1-50 of 50)\n"
-                'code = re.search(r"\\[full_log:\\s*([^\\]]+)\\]", text)\n'
-                + ("x" * 200)
+                'code = re.search(r"\\[full_log:\\s*([^\\]]+)\\]", text)\n' + ("x" * 200)
             ),
         ),
         LLMMessage(role="tool", tool_name="list_dir", content="src/"),
@@ -630,9 +631,7 @@ def test_read_only_audit_mode_and_cockpit_agent_traces(tmp_path: Path) -> None:
 
     registry = ModelsRegistry(
         models={
-            "arch": ModelConfig(
-                alias="arch", provider="gemini", model_id="arch", api_key_env="K"
-            )
+            "arch": ModelConfig(alias="arch", provider="gemini", model_id="arch", api_key_env="K")
         },
         roles={"architect": RoleRouteConfig(primary="arch", max_tokens=16384)},
     )
@@ -932,7 +931,9 @@ def test_cockpit_budget_apis_mid_run_pause_dialog_and_ui_tokens(tmp_path: Path) 
     )
     assert upd.status == 200
     assert upd.json()["budget_usd"] == 4.5
-    assert app.handle("GET", "/api/cockpit/status").json()["live_budget"]["default_budget_usd"] == 4.5
+    assert (
+        app.handle("GET", "/api/cockpit/status").json()["live_budget"]["default_budget_usd"] == 4.5
+    )
 
     # 2. Launch run with explicit $1.00 max budget -> hits 90% -> Windows dialog approves +$2.50 -> succeeds!
     start_resp = app.handle(
@@ -1017,9 +1018,9 @@ def test_base_agent_final_step_schema_repair_and_unstructured_nudge(tmp_path: Pa
             return resps.pop(0)
 
     router = LLMRouter(registry=registry, adapters={"gemini": _RepairAdapter()})
-    res = BaseAgent(role="architect", system_prompt="sys", router=router, executor=ex, max_steps=3).run(
-        "plan", output_model=_StrictPlan, max_validation_retries=2
-    )
+    res = BaseAgent(
+        role="architect", system_prompt="sys", router=router, executor=ex, max_steps=3
+    ).run("plan", output_model=_StrictPlan, max_validation_retries=2)
     assert res.status == "completed", res.error
     assert res.parsed is not None and res.parsed.node_count == 2
     assert len(seen_reqs) == 4
@@ -1201,7 +1202,9 @@ def test_isolated_budget_dialog_subprocess_smoke() -> None:
         },
         ensure_ascii=False,
     )
-    create_no_window = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)) if os.name == "nt" else 0
+    create_no_window = (
+        int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)) if os.name == "nt" else 0
+    )
     proc = subprocess.run(
         [py_exe, "-m", "agentic_swe.dashboard.budget_dialog", "--auto-close-ms", "120"],
         input=payload,
@@ -1225,7 +1228,7 @@ def test_cli_classify_ignores_source_literals_on_exit_zero_and_parses_agy_output
                     "type": "item.completed",
                     "item": {
                         "type": "agent_message",
-                        "text": 'Edited cli_workers.py: handled 401 unauthorized, 429 rate limit, and `codex login`.',
+                        "text": "Edited cli_workers.py: handled 401 unauthorized, 429 rate limit, and `codex login`.",
                     },
                 }
             ),
@@ -1238,7 +1241,7 @@ def test_cli_classify_ignores_source_literals_on_exit_zero_and_parses_agy_output
         ]
     )
     codex_stderr = (
-        '2026-11-28T20:49:10Z ERROR codex_core::tools::router: '
+        "2026-11-28T20:49:10Z ERROR codex_core::tools::router: "
         'error=exec_command failed: CreateProcess { message: "Rejected(sandbox)" }\n'
     )
     kind, cd_sec, reason = classify_cli_failure(
@@ -1261,9 +1264,7 @@ def test_cli_classify_ignores_source_literals_on_exit_zero_and_parses_agy_output
     # 3. Gemini/Antigravity nested candidates envelope extracts text & usage cleanly
     agy_payload = json.dumps(
         {
-            "candidates": [
-                {"content": {"parts": [{"text": "Updated src/calc.py cleanly."}]}}
-            ],
+            "candidates": [{"content": {"parts": [{"text": "Updated src/calc.py cleanly."}]}}],
             "usageMetadata": {
                 "promptTokenCount": 1800,
                 "candidatesTokenCount": 240,
@@ -1337,7 +1338,9 @@ def test_vip_cli_empty_diff_triggers_cooldown_and_failover_to_api_coder(tmp_path
                         ]
                     )
                 return LLMResponse(
-                    content=json.dumps({"summary": "已完成 src/calc.py 编写", "modified_files": ["src/calc.py"]})
+                    content=json.dumps(
+                        {"summary": "已完成 src/calc.py 编写", "modified_files": ["src/calc.py"]}
+                    )
                 )
             if role_alias == cfg.registry.roles["tester"].primary:
                 if step == 1:
@@ -1459,7 +1462,10 @@ def test_global_settings_persistence_prompt_injection_and_cockpit_apis(tmp_path:
 
     reloaded = GlobalSettingsStore(cfg.paths.workspace_root / "global_settings.json")
     assert reloaded.get().custom_global_instructions == "- 所有结论必须附带具体文件路径"
-    assert runtime.cockpit_status()["global_settings"]["custom_global_instructions"] == "- 所有结论必须附带具体文件路径"
+    assert (
+        runtime.cockpit_status()["global_settings"]["custom_global_instructions"]
+        == "- 所有结论必须附带具体文件路径"
+    )
 
     # 2. Verify ParallelDAGPipeline injects global_rules_prompt into both Architect and Critic system prompts!
     repo = tmp_path / "gs_repo"
@@ -1522,7 +1528,3 @@ def test_global_settings_persistence_prompt_injection_and_cockpit_apis(tmp_path:
         "PIPELINE_STATUS_LABELS",
     ):
         assert token in html
-
-
-
-

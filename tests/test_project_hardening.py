@@ -41,7 +41,8 @@ def test_amendment_counts_as_applied_only_when_every_target_really_changed() -> 
     applied = SerialPipeline._applied_amendment_digests
     before = {"tests/a.py": "sha256:1", "tests/b.py": "missing"}
     assert applied(before, {"tests/a.py": "sha256:2", "tests/b.py": "sha256:3"}) == {
-        "tests/a.py": "sha256:2", "tests/b.py": "sha256:3"
+        "tests/a.py": "sha256:2",
+        "tests/b.py": "sha256:3",
     }
     assert applied(before, {"tests/a.py": "sha256:2", "tests/b.py": "missing"}) is None
     assert applied({"tests/a.py": "unreadable"}, {"tests/a.py": "sha256:2"}) is None
@@ -61,15 +62,26 @@ def test_amendment_scope_guard_rejects_a_directory_target(tmp_path: Path) -> Non
         approvals.append(request.request_id)
         raise AssertionError("an out-of-scope amendment reached the reviewer")
 
-    pipeline = SerialPipeline(workspace_root=root, router=router, run_dir=run_dir,
-                              config=PipelineConfig(), amendment_callback=approve)
+    pipeline = SerialPipeline(
+        workspace_root=root,
+        router=router,
+        run_dir=run_dir,
+        config=PipelineConfig(),
+        amendment_callback=approve,
+    )
     node = TaskNode(id="n", title="N", description="D", test_files=["tests/pkg"])
-    state = ProjectState(goal="g", workspace_root=str(root), nodes={"n": node},
-                         execution_order=["n"])
-    request = ContractAmendmentRequest(node_id="n", target_test_files=["tests/pkg"],
-                                       reason="r", proposed_change="p")
+    state = ProjectState(
+        goal="g", workspace_root=str(root), nodes={"n": node}, execution_order=["n"]
+    )
+    request = ContractAmendmentRequest(
+        node_id="n", target_test_files=["tests/pkg"], reason="r", proposed_change="p"
+    )
     result = pipeline._resolve_contract_amendment(
-        request, state=state, node=node, event_bus=EventBus(),
-        state_path=tmp_path / "state.json", events_path=tmp_path / "events.jsonl",
+        request,
+        state=state,
+        node=node,
+        event_bus=EventBus(),
+        state_path=tmp_path / "state.json",
+        events_path=tmp_path / "events.jsonl",
     )
     assert result is None and request.status == "rejected" and approvals == []

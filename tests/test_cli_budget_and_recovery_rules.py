@@ -38,16 +38,22 @@ def _pipeline(tmp_path: Path, runner, **config):
         adapters={k: adapter for k in ("anthropic", "openai", "gemini", "openai_compatible")},
     )
     manager = CLISubscriptionManager(
-        storage_path=tmp_path / "cli.json", runner_fn=runner,
+        storage_path=tmp_path / "cli.json",
+        runner_fn=runner,
         binary_resolver_fn=lambda sid, _ov: f"/fake/{sid}",
     )
     bus = EventBus(run_id="r", events_path=tmp_path / "events.jsonl")
     pipeline = SerialPipeline(
-        workspace_root=ws, router=router, run_dir=tmp_path / "run", event_bus=bus,
+        workspace_root=ws,
+        router=router,
+        run_dir=tmp_path / "run",
+        event_bus=bus,
         cli_worker_manager=manager,
-        config=PipelineConfig(max_fix_rounds=2,
-                              gate=IntegrationGateConfig(enable_ruff=False, enable_mypy=False),
-                              **config),
+        config=PipelineConfig(
+            max_fix_rounds=2,
+            gate=IntegrationGateConfig(enable_ruff=False, enable_mypy=False),
+            **config,
+        ),
     )
     return pipeline, adapter, bus, ws
 
@@ -58,8 +64,9 @@ def test_timed_out_cli_keeps_syntax_valid_in_scope_work(tmp_path: Path) -> None:
     def runner(seat_id, argv, cwd, stdin, hard_to, idle_to):
         calls.append(seat_id)
         (cwd / "src" / "calc.py").write_text(VALID, encoding="utf-8")
-        return RawCLIRunOutcome(returncode=1, stdout="", stderr="", duration_ms=300_000,
-                                timed_out=True)
+        return RawCLIRunOutcome(
+            returncode=1, stdout="", stderr="", duration_ms=300_000, timed_out=True
+        )
 
     pipeline, adapter, bus, ws = _pipeline(tmp_path, runner)
     result = pipeline.run("Implement calc.add", run_id="r")
@@ -78,8 +85,9 @@ def test_timed_out_cli_with_broken_file_is_rolled_back_and_fails_over(tmp_path: 
         calls.append(seat_id)
         if seat_id == "cli_antigravity":
             (cwd / "src" / "calc.py").write_text("def add(a, b:\n", encoding="utf-8")
-            return RawCLIRunOutcome(returncode=1, stdout="", stderr="", duration_ms=300_000,
-                                    timed_out=True)
+            return RawCLIRunOutcome(
+                returncode=1, stdout="", stderr="", duration_ms=300_000, timed_out=True
+            )
         assert not (cwd / "src" / "calc.py").exists()
         (cwd / "src" / "calc.py").write_text(VALID, encoding="utf-8")
         return RawCLIRunOutcome(returncode=0, stdout="done", stderr="", duration_ms=900)
@@ -114,8 +122,10 @@ def test_cli_is_skipped_when_too_little_time_remains(tmp_path: Path) -> None:
     result = pipeline.run("Implement calc.add", run_id="r")
     assert result.status == "completed", result.message
     assert adapter.api_coder_called
-    assert any(e.event_type == "WORKER_FAILOVER" and e.data.get("failure_kind") == "insufficient_time"
-               for e in bus.events)
+    assert any(
+        e.event_type == "WORKER_FAILOVER" and e.data.get("failure_kind") == "insufficient_time"
+        for e in bus.events
+    )
 
 
 def test_one_rule_decides_which_stops_keep_the_workspace() -> None:

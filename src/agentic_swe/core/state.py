@@ -24,9 +24,12 @@ def _replace_state_atomically(source: str, target: Path) -> None:
             os.replace(source, target)
             return
         except OSError as exc:
-            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == len(_REPLACE_RETRY_DELAYS):
+            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == len(
+                _REPLACE_RETRY_DELAYS
+            ):
                 raise
             time.sleep(_REPLACE_RETRY_DELAYS[attempt])
+
 
 NodeStatus = Literal["pending", "in_progress", "completed", "failed", "blocked", "skipped"]
 
@@ -137,8 +140,15 @@ class NodeFailureRecord(BaseModel):
     """Structured diagnostic captured from a failed Coder/Tester/Gate turn."""
 
     round_num: int = Field(ge=1)
-    source: Literal["coder", "tester", "integration_gate", "security_audit", "circuit_breaker",
-                    "environment", "test_authoring"]
+    source: Literal[
+        "coder",
+        "tester",
+        "integration_gate",
+        "security_audit",
+        "circuit_breaker",
+        "environment",
+        "test_authoring",
+    ]
     fingerprint_id: str | None = None
     category: str = "unknown"
     summary: str
@@ -435,8 +445,9 @@ class ProjectState(BaseModel):
                     break
                 except OSError as exc:
                     # Another process (e.g. the dashboard) may be replacing the file right now.
-                    if (getattr(exc, "winerror", None) not in {5, 32, 33}
-                            or attempt == len(_REPLACE_RETRY_DELAYS)):
+                    if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == len(
+                        _REPLACE_RETRY_DELAYS
+                    ):
                         raise
                     time.sleep(_REPLACE_RETRY_DELAYS[attempt])
         return cls.model_validate_json(raw)

@@ -88,20 +88,36 @@ class RecoveryService:
         if source == "environment" or environment_failure(raw_error):
             # Preserve useful code and tests; an environment outage cannot justify a replan/reset.
             advance(node, EnvironmentFailed())
-            node.last_failure = NodeFailureRecord(round_num=round_num, source="environment",
-                                                  category="environment", summary=raw_error[-600:],
-                                                  raw_excerpt=raw_error[-4000:], log_path=log_path)
+            node.last_failure = NodeFailureRecord(
+                round_num=round_num,
+                source="environment",
+                category="environment",
+                summary=raw_error[-600:],
+                raw_excerpt=raw_error[-4000:],
+                log_path=log_path,
+            )
             node.failure_history.append(node.last_failure)
             state.status = "escalated"
-            state.escalation_summary = "测试环境故障，已保留当前改动；修复环境后可恢复运行。\n" + raw_error[-1200:]
+            state.escalation_summary = (
+                "测试环境故障，已保留当前改动；修复环境后可恢复运行。\n" + raw_error[-1200:]
+            )
             self._sync_cost(state)
             state.save(state_path)
-            event_bus.emit("PIPELINE_ESCALATED", node_id=node.id,
-                           summary=state.escalation_summary, log_path=log_path,
-                           data={"failure_origin": "environment", "replan_count": state.replan_count})
-            return PipelineResult(status=state.status, state=state, state_path=str(state_path),
-                                  events_path=str(events_path), completed_nodes=state.completed_node_ids(),
-                                  message=state.escalation_summary), None
+            event_bus.emit(
+                "PIPELINE_ESCALATED",
+                node_id=node.id,
+                summary=state.escalation_summary,
+                log_path=log_path,
+                data={"failure_origin": "environment", "replan_count": state.replan_count},
+            )
+            return PipelineResult(
+                status=state.status,
+                state=state,
+                state_path=str(state_path),
+                events_path=str(events_path),
+                completed_nodes=state.completed_node_ids(),
+                message=state.escalation_summary,
+            ), None
 
         decision = breaker.record_failure(
             raw_error,
@@ -153,8 +169,9 @@ class RecoveryService:
                 "evidence": decision.evidence,
             },
         )
-        stop = advance(node, BreakerTripped(timeout=decision.reason == "timeout",
-                                            preserve_work=preserve_work))
+        stop = advance(
+            node, BreakerTripped(timeout=decision.reason == "timeout", preserve_work=preserve_work)
+        )
         if not stop.rolls_back:
             preserved = stop.state.preserved if isinstance(stop.state, Blocked) else None
             state.status = "escalated"
@@ -166,11 +183,20 @@ class RecoveryService:
             )
             self._sync_cost(state)
             state.save(state_path)
-            event_bus.emit("PIPELINE_ESCALATED", node_id=node.id, summary=state.escalation_summary,
-                           data={"reason": decision.reason, "workspace_preserved": True})
-            return PipelineResult(status=state.status, state=state, state_path=str(state_path),
-                                  events_path=str(events_path), completed_nodes=state.completed_node_ids(),
-                                  message=state.escalation_summary), None
+            event_bus.emit(
+                "PIPELINE_ESCALATED",
+                node_id=node.id,
+                summary=state.escalation_summary,
+                data={"reason": decision.reason, "workspace_preserved": True},
+            )
+            return PipelineResult(
+                status=state.status,
+                state=state,
+                state_path=str(state_path),
+                events_path=str(events_path),
+                completed_nodes=state.completed_node_ids(),
+                message=state.escalation_summary,
+            ), None
         rb = admin_exec.git_rollback(node_base_sha)
         event_bus.emit(
             "ROLLBACK_EXECUTED",
@@ -186,8 +212,11 @@ class RecoveryService:
             data={"reason": decision.reason, "evidence": decision.evidence},
         )
 
-        if (source != "test_authoring" and decision.recommended_action == "replan"
-                and state.replan_count < state.max_replans):
+        if (
+            source != "test_authoring"
+            and decision.recommended_action == "replan"
+            and state.replan_count < state.max_replans
+        ):
             state.replan_count += 1
             replan_rec = ReplanRecord(
                 replan_index=state.replan_count,

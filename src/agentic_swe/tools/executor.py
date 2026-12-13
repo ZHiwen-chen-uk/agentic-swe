@@ -340,9 +340,7 @@ class _WindowsJobObject:
         ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 
-def _kill_process_tree(
-    proc: subprocess.Popen[Any], job: _WindowsJobObject | None = None
-) -> None:
+def _kill_process_tree(proc: subprocess.Popen[Any], job: _WindowsJobObject | None = None) -> None:
     """Force-terminate process and all descendants (prevents Windows orphan leaks)."""
     if job is not None:
         job.terminate_and_close()
@@ -409,8 +407,10 @@ class LocalExecutor(BaseExecutor):
         if role == "coder" and allow == ["src"]:
             new_allow = list(self.layout.source_roots)
         elif role == "tester" and allow == ["tests"]:
-            new_allow = [*self.layout.test_roots,
-                         *(self.layout.source_roots if self.layout.inline_tests else [])]
+            new_allow = [
+                *self.layout.test_roots,
+                *(self.layout.source_roots if self.layout.inline_tests else []),
+            ]
         else:
             return
         self.policy = self.policy.model_copy(update={"write_allowlist": new_allow})
@@ -429,9 +429,7 @@ class LocalExecutor(BaseExecutor):
             resolved = (self.workspace_root / candidate).resolve(strict=False)
 
         if not resolved.is_relative_to(self.workspace_root):
-            raise PermissionError(
-                f"Path escapes workspace boundary: '{rel_path}' -> '{resolved}'"
-            )
+            raise PermissionError(f"Path escapes workspace boundary: '{rel_path}' -> '{resolved}'")
 
         # Also inspect intermediate path segments for symlinks escaping workspace
         rel_obj = resolved.relative_to(self.workspace_root)
@@ -445,7 +443,10 @@ class LocalExecutor(BaseExecutor):
         if not self.policy.write_allowlist:
             return False, f"Role '{self.policy.role}' has read-only permissions."
         if self.policy.role == "tester" and is_test_infrastructure(rel_posix):
-            return False, f"Protected test infrastructure '{rel_posix}' requires independent maintenance."
+            return (
+                False,
+                f"Protected test infrastructure '{rel_posix}' requires independent maintenance.",
+            )
 
         if self._is_read_denied(rel_posix):
             return False, f"Path '{rel_posix}' matches protected denylist."
@@ -558,9 +559,7 @@ class LocalExecutor(BaseExecutor):
             return ToolResult(ok=False, tool="read_file", error=f"File not found: '{rel_posix}'.")
 
         if end_line < start_line:
-            return ToolResult(
-                ok=False, tool="read_file", error="end_line must be >= start_line."
-            )
+            return ToolResult(ok=False, tool="read_file", error="end_line must be >= start_line.")
 
         max_span = 400
         clamped_end = min(end_line, start_line + max_span - 1)
@@ -569,19 +568,21 @@ class LocalExecutor(BaseExecutor):
             raw_bytes = resolved.read_bytes()
             if b"\x00" in raw_bytes[:8192]:
                 return ToolResult(
-                    ok=False, tool="read_file", error=f"Binary file cannot be read as text: '{rel_posix}'."
+                    ok=False,
+                    tool="read_file",
+                    error=f"Binary file cannot be read as text: '{rel_posix}'.",
                 )
             text = raw_bytes.decode("utf-8", errors="replace")
         except OSError as exc:
-            return ToolResult(ok=False, tool="read_file", error=f"Failed to read '{rel_posix}': {exc}")
+            return ToolResult(
+                ok=False, tool="read_file", error=f"Failed to read '{rel_posix}': {exc}"
+            )
 
         lines = text.splitlines()
         total_lines = len(lines)
         start_idx = max(0, start_line - 1)
         end_idx = min(total_lines, clamped_end)
-        numbered = [
-            f"{i + 1:>5} | {lines[i]}" for i in range(start_idx, end_idx)
-        ]
+        numbered = [f"{i + 1:>5} | {lines[i]}" for i in range(start_idx, end_idx)]
         header = f"File: {rel_posix} (showing lines {start_line}-{end_idx} of {total_lines})"
         if end_line > clamped_end:
             header += f" [clamped to {max_span} lines/call]"
@@ -605,9 +606,7 @@ class LocalExecutor(BaseExecutor):
             return ToolResult(ok=False, tool="list_dir", error=str(exc))
 
         if self._is_read_denied(rel_posix):
-            return ToolResult(
-                ok=False, tool="list_dir", error=f"Access denied for '{rel_posix}'."
-            )
+            return ToolResult(ok=False, tool="list_dir", error=f"Access denied for '{rel_posix}'.")
         if not resolved.is_dir():
             return ToolResult(ok=False, tool="list_dir", error=f"Directory not found: '{path}'.")
 
@@ -954,18 +953,14 @@ class LocalExecutor(BaseExecutor):
         indent_hits: list[int] = []
         for i in range(len(file_lines) - n_old + 1):
             window = file_lines[i : i + n_old]
-            win_dedented = [
-                ln.rstrip() for ln in textwrap.dedent("\n".join(window)).split("\n")
-            ]
+            win_dedented = [ln.rstrip() for ln in textwrap.dedent("\n".join(window)).split("\n")]
             if win_dedented == old_dedented_lines:
                 indent_hits.append(i)
 
         if len(indent_hits) == 1:
             idx = indent_hits[0]
             window = file_lines[idx : idx + n_old]
-            non_blank_indents = [
-                len(ln) - len(ln.lstrip(" \t")) for ln in window if ln.strip()
-            ]
+            non_blank_indents = [len(ln) - len(ln.lstrip(" \t")) for ln in window if ln.strip()]
             min_indent_len = min(non_blank_indents) if non_blank_indents else 0
             first_non_blank = next((ln for ln in window if ln.strip()), "")
             target_indent = first_non_blank[:min_indent_len]
@@ -1084,8 +1079,11 @@ class LocalExecutor(BaseExecutor):
         """Append a blocked network attempt to the run's audit file (benchmark evidence)."""
         try:
             self.log_dir.mkdir(parents=True, exist_ok=True)
-            entry = {"role": self.policy.role, "command": scrub_secrets(command)[:500],
-                     "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            entry = {
+                "role": self.policy.role,
+                "command": scrub_secrets(command)[:500],
+                "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
             with (self.log_dir / "network_audit.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
         except OSError:
@@ -1117,7 +1115,9 @@ class LocalExecutor(BaseExecutor):
             except PermissionError as exc:
                 return ToolResult(ok=False, tool="run_shell", error=str(exc))
 
-        effective_timeout = timeout_sec if timeout_sec is not None else self.policy.shell_timeout_sec
+        effective_timeout = (
+            timeout_sec if timeout_sec is not None else self.policy.shell_timeout_sec
+        )
         safe_env = build_safe_shell_env(venv_path=self.venv_path, extra_env=self.extra_env or None)
         if self.policy.deny_network:
             safe_env.update(NETWORK_OFF_ENV)
@@ -1188,7 +1188,9 @@ class LocalExecutor(BaseExecutor):
 
     # === Git Security Audit & Checkpoint Primitives ===
 
-    def _run_git(self, args: list[str], timeout_sec: float = 30.0) -> subprocess.CompletedProcess[str]:
+    def _run_git(
+        self, args: list[str], timeout_sec: float = 30.0
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["git", *args],
             cwd=str(self.workspace_root),
@@ -1309,7 +1311,9 @@ class LocalExecutor(BaseExecutor):
             )
             if add_proc.returncode != 0:
                 return ToolResult(
-                    ok=False, tool="git_snapshot", error=f"git add failed: {add_proc.stderr.strip()}"
+                    ok=False,
+                    tool="git_snapshot",
+                    error=f"git add failed: {add_proc.stderr.strip()}",
                 )
             diff_cached = self._run_git(["diff", "--cached", "--quiet"])
             if diff_cached.returncode != 0:
@@ -1474,7 +1478,9 @@ class LocalExecutor(BaseExecutor):
                         try:
                             raw_bytes = abs_f.read_bytes()
                             if b"\x00" not in raw_bytes[:4096]:
-                                preview_lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+                                preview_lines = raw_bytes.decode(
+                                    "utf-8", errors="replace"
+                                ).splitlines()
                                 added = "\n".join(f"+{ln}" for ln in preview_lines[:200])
                                 chunks.append(f"diff --new-file a/{rel_p} b/{rel_p}\n{added}")
                         except OSError:

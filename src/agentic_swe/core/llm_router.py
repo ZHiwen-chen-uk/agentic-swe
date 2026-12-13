@@ -120,9 +120,7 @@ def _raise_for_http_status(resp: httpx.Response, provider: str) -> None:
                 retry_after = float(raw_ra)
             except ValueError:
                 retry_after = None
-        raise RetryableLLMError(
-            msg, status_code=resp.status_code, retry_after_sec=retry_after
-        )
+        raise RetryableLLMError(msg, status_code=resp.status_code, retry_after_sec=retry_after)
     raise NonRetryableLLMError(msg, status_code=resp.status_code)
 
 
@@ -387,9 +385,7 @@ class AnthropicAdapter(BaseLLMAdapter):
                     wire_messages
                     and wire_messages[-1]["role"] == "user"
                     and isinstance(wire_messages[-1]["content"], list)
-                    and all(
-                        b.get("type") == "tool_result" for b in wire_messages[-1]["content"]
-                    )
+                    and all(b.get("type") == "tool_result" for b in wire_messages[-1]["content"])
                 ):
                     wire_messages[-1]["content"].append(tr_block)
                 else:
@@ -942,6 +938,4 @@ class LLMRouter:
                         )
                     break
 
-        raise LLMRouterError(
-            f"All models failed for role '{role}': " + " | ".join(errors)
-        )
+        raise LLMRouterError(f"All models failed for role '{role}': " + " | ".join(errors))

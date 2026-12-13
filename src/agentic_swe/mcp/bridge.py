@@ -264,7 +264,8 @@ class MCPToolBridge:
                 ok=False,
                 tool=tool_name,
                 output=output_text,
-                error=output_text[:400] or f"MCP tool '{bound.original_name}' reported isError=True.",
+                error=output_text[:400]
+                or f"MCP tool '{bound.original_name}' reported isError=True.",
                 truncated=truncated,
                 log_path=log_path,
                 metadata={"mcp_server": bound.server_alias, "mcp_tool": bound.original_name},
@@ -327,9 +328,7 @@ class MCPToolBridge:
             _cfg, sess = self._get_session(server_alias)
             contents = sess.read_resource(uri)
         except MCPError as exc:
-            logger.debug(
-                "Failed reading MCP resource '%s::%s': %s", server_alias, uri, exc
-            )
+            logger.debug("Failed reading MCP resource '%s::%s': %s", server_alias, uri, exc)
             return None
 
         texts = [c.text for c in contents if c.text.strip()]

@@ -106,7 +106,8 @@ def validate_task_dag(
     layout = ProjectLayout.detect(workspace_root) if workspace_root is not None else ProjectLayout()
     src_hint = ", ".join(f"'{r}/'" for r in layout.source_roots)
     test_hint = ", ".join(f"'{r}/'" for r in layout.test_roots) + (
-        " or a package `tests/` directory" if layout.inline_tests else "")
+        " or a package `tests/` directory" if layout.inline_tests else ""
+    )
     nodes_by_id: dict[str, TaskNodeSpec] = {}
     declaration_index: dict[str, int] = {}
 
@@ -210,7 +211,9 @@ def validate_task_dag(
                 )
                 continue
             if is_test_infrastructure(norm):
-                errors.append(f"Node '{nid}' cannot assign protected test infrastructure '{norm}' to Tester.")
+                errors.append(
+                    f"Node '{nid}' cannot assign protected test infrastructure '{norm}' to Tester."
+                )
                 continue
             ts_files.append(norm)
         norm_tests[nid] = ts_files
@@ -254,7 +257,9 @@ def validate_task_dag(
             for fslice in spec.context_refs.file_slices:
                 norm_s, err_s = _normalize_path(fslice.path)
                 if err_s or norm_s is None:
-                    errors.append(f"Node '{nid}' invalid context file_slice '{fslice.path}': {err_s}")
+                    errors.append(
+                        f"Node '{nid}' invalid context file_slice '{fslice.path}': {err_s}"
+                    )
                     continue
                 if norm_s not in upstream_files and not (ws / norm_s).is_file():
                     errors.append(

@@ -16,14 +16,24 @@ from agentic_swe.core.llm_router import ToolDefinition
 AgentRole = Literal["architect", "critic", "coder", "tester", "librarian"]
 
 # These files control test discovery/imports and must not be authored by a test worker.
-TEST_INFRASTRUCTURE_NAMES = frozenset({
-    "conftest.py", "pytest.ini", ".pytest.ini", "pyproject.toml", "setup.cfg",
-    "tox.ini", "sitecustomize.py", "usercustomize.py", "__init__.py",
-})
+TEST_INFRASTRUCTURE_NAMES = frozenset(
+    {
+        "conftest.py",
+        "pytest.ini",
+        ".pytest.ini",
+        "pyproject.toml",
+        "setup.cfg",
+        "tox.ini",
+        "sitecustomize.py",
+        "usercustomize.py",
+        "__init__.py",
+    }
+)
 
 
 def is_test_infrastructure(path: str) -> bool:
     return path.replace("\\", "/").rsplit("/", 1)[-1].lower() in TEST_INFRASTRUCTURE_NAMES
+
 
 # Shared exclusion policy enforced consistently across executor, RepoMap, and ContextPacker.
 DEFAULT_SKIP_DIRS: frozenset[str] = frozenset(
@@ -129,7 +139,10 @@ def is_path_read_denied(rel_posix: str, denylist: list[str] | None = None) -> bo
             or fnmatch.fnmatch(filename, pat)
             or norm == base_pat
             or (base_pat and norm.startswith(base_pat + "/"))
-            or any(fnmatch.fnmatch(seg, pat) or (base_pat and fnmatch.fnmatch(seg, base_pat)) for seg in parts)
+            or any(
+                fnmatch.fnmatch(seg, pat) or (base_pat and fnmatch.fnmatch(seg, base_pat))
+                for seg in parts
+            )
         ):
             return True
     return False
@@ -188,9 +201,11 @@ def validate_shell_command_policy(command: str, policy: ExecutorPolicy) -> str |
     if policy.deny_network:
         for pat in NETWORK_COMMAND_PATTERNS:
             if re.search(pat, command, re.IGNORECASE):
-                return (f"{NETWORK_BLOCK_MARKER} Network access is disabled here (matched "
-                        f"{pat!r}). Work only with the checked-out repository and the installed "
-                        "environment; do not download code, packages or upstream fixes.")
+                return (
+                    f"{NETWORK_BLOCK_MARKER} Network access is disabled here (matched "
+                    f"{pat!r}). Work only with the checked-out repository and the installed "
+                    "environment; do not download code, packages or upstream fixes."
+                )
 
     if not policy.shell_allowlist_mode:
         return None
@@ -225,8 +240,7 @@ def validate_shell_command_policy(command: str, policy: ExecutorPolicy) -> str |
             return None
 
     return (
-        f"Command '{stripped[:120]}' is not in allowed_shell_prefixes "
-        f"(shell_allowlist_mode=True)."
+        f"Command '{stripped[:120]}' is not in allowed_shell_prefixes (shell_allowlist_mode=True)."
     )
 
 
@@ -339,8 +353,11 @@ class ExecutorPolicy(BaseModel):
             return cls(
                 role="tester",
                 write_allowlist=["tests"] if target_files is None or target_files else [],
-                write_denylist=[*w_deny, *(f"tests/**/{n}" for n in TEST_INFRASTRUCTURE_NAMES),
-                                *(f"tests/{n}" for n in TEST_INFRASTRUCTURE_NAMES)],
+                write_denylist=[
+                    *w_deny,
+                    *(f"tests/**/{n}" for n in TEST_INFRASTRUCTURE_NAMES),
+                    *(f"tests/{n}" for n in TEST_INFRASTRUCTURE_NAMES),
+                ],
                 target_files=target_files,
                 read_denylist=deny,
                 allow_shell=True,
@@ -371,7 +388,9 @@ class ExecutorPolicy(BaseModel):
 class ReadFileArgs(BaseModel):
     path: str = Field(..., description="Relative file path inside the workspace.")
     start_line: int = Field(default=1, ge=1, description="1-based inclusive start line.")
-    end_line: int = Field(default=200, ge=1, description="1-based inclusive end line (max 400 lines per call).")
+    end_line: int = Field(
+        default=200, ge=1, description="1-based inclusive end line (max 400 lines per call)."
+    )
 
 
 class ListDirArgs(BaseModel):
@@ -382,31 +401,45 @@ class ListDirArgs(BaseModel):
 class RipgrepSearchArgs(BaseModel):
     pattern: str = Field(..., min_length=1, description="Regex or literal search pattern.")
     path: str = Field(default=".", description="Relative file or directory to search.")
-    glob: str | None = Field(default=None, description="Optional filename glob filter, e.g. '*.py'.")
-    max_results: int = Field(default=50, ge=1, le=200, description="Maximum matching lines to return.")
+    glob: str | None = Field(
+        default=None, description="Optional filename glob filter, e.g. '*.py'."
+    )
+    max_results: int = Field(
+        default=50, ge=1, le=200, description="Maximum matching lines to return."
+    )
 
 
 class SearchReplaceArgs(BaseModel):
     path: str = Field(..., description="Relative path of existing file to modify.")
-    old_text: str = Field(..., min_length=1, description="Exact unique snippet to find and replace.")
+    old_text: str = Field(
+        ..., min_length=1, description="Exact unique snippet to find and replace."
+    )
     new_text: str = Field(..., description="Replacement snippet.")
 
 
 class CreateFileArgs(BaseModel):
-    path: str = Field(..., description="Relative path of new file to create (must not already exist).")
+    path: str = Field(
+        ..., description="Relative path of new file to create (must not already exist)."
+    )
     content: str = Field(..., description="Full content of the new file.")
 
 
 class OverwriteFileArgs(BaseModel):
-    path: str = Field(..., description="Relative path of file to overwrite (restricted escape hatch).")
+    path: str = Field(
+        ..., description="Relative path of file to overwrite (restricted escape hatch)."
+    )
     content: str = Field(..., description="Full replacement content.")
     reason: str = Field(default="", description="Brief justification for full overwrite.")
 
 
 class RunShellArgs(BaseModel):
     command: str = Field(..., min_length=1, description="Non-interactive shell command to execute.")
-    timeout_sec: float | None = Field(default=None, gt=0.0, le=600.0, description="Optional command timeout.")
-    cwd: str | None = Field(default=None, description="Optional relative working directory inside workspace.")
+    timeout_sec: float | None = Field(
+        default=None, gt=0.0, le=600.0, description="Optional command timeout."
+    )
+    cwd: str | None = Field(
+        default=None, description="Optional relative working directory inside workspace."
+    )
 
 
 _READ_TOOLS: list[tuple[str, str, type[BaseModel]]] = [

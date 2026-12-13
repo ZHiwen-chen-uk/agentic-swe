@@ -218,9 +218,7 @@ def test_cockpit_multi_project_switching_restart_and_reset_preserves_memory(
     assert data_b["status"]["chat_messages"][0]["text"] == "在 Beta 项目实现路由鉴权"
     assert data_b["status"]["agent_traces"]["architect"]["output_summary"] == "Beta 规划摘要"
 
-    know_b = app.handle(
-        "GET", f"/api/knowledge/snapshot?workspace={proj_b}"
-    ).json()
+    know_b = app.handle("GET", f"/api/knowledge/snapshot?workspace={proj_b}").json()
     b_headings = [h for f in know_b["wiki"]["files"] for h in f["headings"]]
     assert "Beta 鉴权设计" in b_headings
     assert "Alpha 缓存架构" not in b_headings
@@ -250,7 +248,9 @@ def test_cockpit_multi_project_switching_restart_and_reset_preserves_memory(
     assert restarted_status["active_run_id"] == "run_a01"
     assert restarted_status["state"]["plan_summary"] == "Alpha 缓存模块已完成。"
     assert len(restarted_status["chat_messages"]) == 1
-    assert restarted_status["workspace_memory"]["wiki_file_count"] == 2  # architecture.md + workspace_history.md
+    assert (
+        restarted_status["workspace_memory"]["wiki_file_count"] == 2
+    )  # architecture.md + workspace_history.md
 
     # 4. Resetting workbench clears screen pointers/chat WITHOUT deleting Wiki or run_records
     reset_res = restarted_runtime.reset_workspace_state()
@@ -341,7 +341,9 @@ def test_start_run_blocks_parent_directory_and_startup_auto_redirects_to_child(
     assert start_resp.status == 409
     err_payload = start_resp.json()
     assert err_payload["code"] == "WORKSPACE_CONFIRMATION_REQUIRED"
-    assert Path(err_payload["workspace_inspection"]["recommended_path"]).resolve() == child.resolve()
+    assert (
+        Path(err_payload["workspace_inspection"]["recommended_path"]).resolve() == child.resolve()
+    )
     assert runtime.cockpit_status()["running"] is False
     assert not (bench / ".git").exists()
 
@@ -370,9 +372,7 @@ def test_start_run_blocks_parent_directory_and_startup_auto_redirects_to_child(
     sel_resp = app.handle(
         "POST",
         "/api/workspace/select",
-        json.dumps(
-            {"workspace_root": str(child), "remove_previous": str(bench)}
-        ).encode("utf-8"),
+        json.dumps({"workspace_root": str(child), "remove_previous": str(bench)}).encode("utf-8"),
         headers=headers,
     )
     assert sel_resp.status == 200
@@ -417,7 +417,11 @@ def test_multi_session_per_project_lifecycle_and_legacy_migration(tmp_path: Path
                 "workspace_key": handle_a.workspace_key,
                 "last_run_id": "run_legacy_1",
                 "chat_messages": [
-                    {"role_label": "你 (研发目标)", "text": "优化数据库连接池超时逻辑", "cls": "user"}
+                    {
+                        "role_label": "你 (研发目标)",
+                        "text": "优化数据库连接池超时逻辑",
+                        "cls": "user",
+                    }
                 ],
             },
             ensure_ascii=False,
@@ -547,5 +551,11 @@ def test_multi_session_per_project_lifecycle_and_legacy_migration(tmp_path: Path
 
     # 8. Cockpit HTML contains multi-session controls & bottom-left HUD dock
     html = app.handle("GET", "/").text
-    for expected_id in ("headerNewSessionBtn", "activeSessionPill", "billingWheelCard", "agentHudEdgeDock", "hudHoverPopover"):
+    for expected_id in (
+        "headerNewSessionBtn",
+        "activeSessionPill",
+        "billingWheelCard",
+        "agentHudEdgeDock",
+        "hudHoverPopover",
+    ):
         assert expected_id in html

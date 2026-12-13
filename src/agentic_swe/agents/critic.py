@@ -313,7 +313,11 @@ class CriticAgent:
         )
 
     def review_delivery(
-        self, *, node: TaskNode, git_diff: str, verification: str,
+        self,
+        *,
+        node: TaskNode,
+        git_diff: str,
+        verification: str,
         steering_callback: Callable[[int], SteeringSignal | None] | None = None,
         step_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentRunResult[DeliveryReview]:
@@ -340,9 +344,13 @@ class CriticAgent:
                 "\n\n【工作台语言硬约束】请务必使用简体中文填写 `summary` 以及每条 finding 的 "
                 "`claim`、`recommendation` 和 `verified_evidence` 说明（文件路径与代码符号原样保留）。"
             )
-        return self._agent.run(prompt, node_id=f"critic_delivery_{node.id}",
-                               output_model=DeliveryReview, steering_callback=steering_callback,
-                               step_callback=step_callback)
+        return self._agent.run(
+            prompt,
+            node_id=f"critic_delivery_{node.id}",
+            output_model=DeliveryReview,
+            steering_callback=steering_callback,
+            step_callback=step_callback,
+        )
 
     def arbitrate_amendment(
         self,

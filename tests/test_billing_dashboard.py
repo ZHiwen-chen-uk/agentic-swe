@@ -58,7 +58,10 @@ def test_model_config_billing_account_grouping_and_default_urls() -> None:
     registry = _make_registry()
     assert registry.get_model("gemini-2.5-pro").resolve_account_id() == "gemini"
     assert registry.get_model("gemini-2.5-flash").resolve_account_id() == "gemini"
-    assert registry.get_model("gemini-2.5-pro").resolve_billing_url() == "https://aistudio.google.com/spend"
+    assert (
+        registry.get_model("gemini-2.5-pro").resolve_billing_url()
+        == "https://aistudio.google.com/spend"
+    )
     assert registry.get_model("claude-sonnet").resolve_account_id() == "anthropic"
     assert registry.get_model("local-qwen").is_local_free() is True
     assert registry.get_model("local-qwen").resolve_account_id() == "local"
@@ -108,8 +111,20 @@ def test_billing_service_shared_wallet_deduction_cache_savings_and_thresholds(
             "run_id": "r1",
             "role": "architect",
             "cost_usd": 2.0,
-            "tokens": {"input": 800_000, "cache_read": 0, "cache_write": 0, "output": 100_000, "reasoning": 0},
-            "data": {"model_alias": "gemini-2.5-pro", "provider": "gemini", "model_id": "gemini-2.5-pro", "latency_ms": 500, "success": True},
+            "tokens": {
+                "input": 800_000,
+                "cache_read": 0,
+                "cache_write": 0,
+                "output": 100_000,
+                "reasoning": 0,
+            },
+            "data": {
+                "model_alias": "gemini-2.5-pro",
+                "provider": "gemini",
+                "model_id": "gemini-2.5-pro",
+                "latency_ms": 500,
+                "success": True,
+            },
         },
         # Post-calibration tick on gemini-2.5-pro ($1.50) with 1M cached reads -> saves (1.25 - 0.31) = $0.94!
         {
@@ -119,8 +134,20 @@ def test_billing_service_shared_wallet_deduction_cache_savings_and_thresholds(
             "run_id": "r1",
             "role": "architect",
             "cost_usd": 1.5,
-            "tokens": {"input": 200_000, "cache_read": 1_000_000, "cache_write": 0, "output": 94_000, "reasoning": 0},
-            "data": {"model_alias": "gemini-2.5-pro", "provider": "gemini", "model_id": "gemini-2.5-pro", "latency_ms": 400, "success": True},
+            "tokens": {
+                "input": 200_000,
+                "cache_read": 1_000_000,
+                "cache_write": 0,
+                "output": 94_000,
+                "reasoning": 0,
+            },
+            "data": {
+                "model_alias": "gemini-2.5-pro",
+                "provider": "gemini",
+                "model_id": "gemini-2.5-pro",
+                "latency_ms": 400,
+                "success": True,
+            },
         },
         # Post-calibration tick on gemini-2.5-flash ($0.50) -> shares SAME "gemini" wallet!
         {
@@ -130,13 +157,23 @@ def test_billing_service_shared_wallet_deduction_cache_savings_and_thresholds(
             "run_id": "r1",
             "role": "tester",
             "cost_usd": 0.5,
-            "tokens": {"input": 100_000, "cache_read": 0, "cache_write": 0, "output": 50_000, "reasoning": 0},
-            "data": {"model_alias": "gemini-2.5-flash", "provider": "gemini", "model_id": "gemini-2.5-flash", "latency_ms": 150, "success": True},
+            "tokens": {
+                "input": 100_000,
+                "cache_read": 0,
+                "cache_write": 0,
+                "output": 50_000,
+                "reasoning": 0,
+            },
+            "data": {
+                "model_alias": "gemini-2.5-flash",
+                "provider": "gemini",
+                "model_id": "gemini-2.5-flash",
+                "latency_ms": 150,
+                "success": True,
+            },
         },
     ]
-    run1_events.write_text(
-        "\n".join(json.dumps(row) for row in raw_lines) + "\n", encoding="utf-8"
-    )
+    run1_events.write_text("\n".join(json.dumps(row) for row in raw_lines) + "\n", encoding="utf-8")
 
     # Also test CostTracker direct CostRecord file compatibility
     direct_ledger = tmp_path / "logs" / "direct_costs.jsonl"
@@ -190,7 +227,9 @@ def test_billing_service_shared_wallet_deduction_cache_savings_and_thresholds(
     assert local.status == "free"
 
     # Now calibrate gemini low ($2.50 with warn=$3.00 -> after $2.00 spend, $0.50 <= 0.4*3.0 -> critical!)
-    store.upsert(account_id="gemini", balance_usd=2.50, calibrated_at=cal_ts, warn_threshold_usd=3.0)
+    store.upsert(
+        account_id="gemini", balance_usd=2.50, calibrated_at=cal_ts, warn_threshold_usd=3.0
+    )
     snap_crit = service.build_snapshot(now=now)
     gem_crit = next(a for a in snap_crit.accounts if a.account_id == "gemini")
     assert gem_crit.estimated_remaining_usd == pytest.approx(0.5, abs=1e-6)

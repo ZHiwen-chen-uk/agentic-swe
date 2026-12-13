@@ -286,9 +286,7 @@ class ChineseOutputGuard:
             return result
 
         pending = {
-            k: v
-            for k, v in fields.items()
-            if isinstance(v, str) and needs_chinese_localization(v)
+            k: v for k, v in fields.items() if isinstance(v, str) and needs_chinese_localization(v)
         }
         if not pending:
             return result
@@ -390,9 +388,7 @@ class ChineseOutputGuard:
             new_contracts = [
                 contract.model_copy(
                     update={
-                        "description": localized.get(
-                            f"n{idx}_c{c_i}_desc", contract.description
-                        )
+                        "description": localized.get(f"n{idx}_c{c_i}_desc", contract.description)
                     }
                 )
                 for c_i, contract in enumerate(node.interface_contracts)
@@ -475,8 +471,6 @@ class ChineseOutputGuard:
             update={
                 "reason": localized.get("reason", verdict.reason),
                 "note": localized.get("note", verdict.note),
-                "verified_evidence": localized.get(
-                    "verified_evidence", verdict.verified_evidence
-                ),
+                "verified_evidence": localized.get("verified_evidence", verdict.verified_evidence),
             }
         )

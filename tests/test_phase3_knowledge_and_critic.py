@@ -63,7 +63,9 @@ def test_repo_map_multilanguage_hop_pruning_and_context_packer_integration(tmp_p
         "def handle_request(raw: str) -> str:\n    return UserService().get_name(raw)\n",
         encoding="utf-8",
     )
-    (tmp_path / "src" / "unrelated.py").write_text("def island() -> int:\n    return 0\n", encoding="utf-8")
+    (tmp_path / "src" / "unrelated.py").write_text(
+        "def island() -> int:\n    return 0\n", encoding="utf-8"
+    )
     (tmp_path / "src" / "frontend.ts").write_text(
         "export interface TaskCard { id: string; }\nexport function renderCard(t: TaskCard) { return t.id; }\n",
         encoding="utf-8",
@@ -156,7 +158,9 @@ def test_wiki_manager_staleness_and_async_librarian_human_preference_gate(tmp_pa
         }
     )
     router = _make_router("librarian", [LLMResponse(content=digest_json)])
-    ex = LocalExecutor(tmp_path, policy=ExecutorPolicy(role="librarian", write_allowlist=[], allow_shell=False))
+    ex = LocalExecutor(
+        tmp_path, policy=ExecutorPolicy(role="librarian", write_allowlist=[], allow_shell=False)
+    )
     lib = LibrarianAgent(
         router=router,
         executor=ex,
@@ -200,13 +204,17 @@ def test_wiki_manager_staleness_and_async_librarian_human_preference_gate(tmp_pa
 
 def test_critic_agent_readonly_fact_check_and_amendment_arbitration(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
+    (tmp_path / "src" / "calc.py").write_text(
+        "def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8"
+    )
 
     # Critic uses read_file to inspect src/calc.py before issuing a Blocker finding
     router = _make_router(
         "critic",
         [
-            LLMResponse(tool_calls=[ToolCall(id="r1", name="read_file", arguments={"path": "src/calc.py"})]),
+            LLMResponse(
+                tool_calls=[ToolCall(id="r1", name="read_file", arguments={"path": "src/calc.py"})]
+            ),
             LLMResponse(
                 content=json.dumps(
                     {
@@ -247,12 +255,20 @@ def test_critic_agent_readonly_fact_check_and_amendment_arbitration(tmp_path: Pa
     )
 
     ex = LocalExecutor(tmp_path, policy=ExecutorPolicy.for_role("critic"))
-    assert {t.name for t in ex.get_tool_definitions()} == {"read_file", "list_dir", "ripgrep_search"}
+    assert {t.name for t in ex.get_tool_definitions()} == {
+        "read_file",
+        "list_dir",
+        "ripgrep_search",
+    }
 
     critic = CriticAgent(router=router, executor=ex)
     plan = ArchitectPlan(
         summary="Update calc",
-        nodes=[TaskNodeSpec(id="n1", title="Calc", description="Change add", target_files=["src/calc.py"])],
+        nodes=[
+            TaskNodeSpec(
+                id="n1", title="Calc", description="Change add", target_files=["src/calc.py"]
+            )
+        ],
     )
     res = critic.review_plan(goal="Update calc", plan=plan)
     assert res.status == "completed"

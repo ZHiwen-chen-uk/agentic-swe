@@ -343,9 +343,7 @@ def _parse_cost_tick_line(raw_obj: dict[str, Any]) -> NormalizedCostTick | None:
         model_id = str(data.get("model_id") or model_alias)
         latency_ms = int(data.get("latency_ms") or 0)
         success = bool(data.get("success", True))
-        dedup_key = str(
-            raw_obj.get("event_id") or f"{ts}|{run_id}|{role}|{model_alias}|{cost_usd}"
-        )
+        dedup_key = str(raw_obj.get("event_id") or f"{ts}|{run_id}|{role}|{model_alias}|{cost_usd}")
         return NormalizedCostTick(
             dedup_key=dedup_key,
             timestamp=ts,
@@ -483,7 +481,9 @@ class BillingService:
         model_cfg = self.registry.models.get(tick.model_alias)
         if model_cfg is None:
             return 0.0
-        delta_per_1m = max(0.0, model_cfg.pricing_per_1m.input - model_cfg.pricing_per_1m.cache_read)
+        delta_per_1m = max(
+            0.0, model_cfg.pricing_per_1m.input - model_cfg.pricing_per_1m.cache_read
+        )
         return (tick.cache_read_tokens * delta_per_1m) / 1_000_000.0
 
     def _resolve_tick_account(self, tick: NormalizedCostTick) -> str:
@@ -681,10 +681,14 @@ class BillingService:
 
             # Resolve console URL (baseline override > models.yaml > provider default)
             cfg_url = next((c.resolve_billing_url() for c in cfgs if c.resolve_billing_url()), None)
-            billing_url = (baseline.billing_url if baseline and baseline.billing_url else cfg_url)
+            billing_url = baseline.billing_url if baseline and baseline.billing_url else cfg_url
 
             cfg_budget = next(
-                (c.billing.monthly_budget_usd for c in cfgs if c.billing.monthly_budget_usd is not None),
+                (
+                    c.billing.monthly_budget_usd
+                    for c in cfgs
+                    if c.billing.monthly_budget_usd is not None
+                ),
                 None,
             )
             monthly_budget = (
@@ -694,7 +698,11 @@ class BillingService:
             )
 
             cfg_warn = next(
-                (c.billing.warn_threshold_usd for c in cfgs if c.billing.warn_threshold_usd is not None),
+                (
+                    c.billing.warn_threshold_usd
+                    for c in cfgs
+                    if c.billing.warn_threshold_usd is not None
+                ),
                 None,
             )
             warn_threshold = (
@@ -740,7 +748,9 @@ class BillingService:
                 est_remaining = round(max(0.0, raw_rem), 6)
                 calibrated_remaining_sum += est_remaining
                 if baseline.balance_usd > 0:
-                    rem_pct = round(max(0.0, min(100.0, (est_remaining / baseline.balance_usd) * 100.0)), 1)
+                    rem_pct = round(
+                        max(0.0, min(100.0, (est_remaining / baseline.balance_usd) * 100.0)), 1
+                    )
                 else:
                     rem_pct = 0.0
 
@@ -749,7 +759,11 @@ class BillingService:
                     if warn_threshold is not None
                     else round(baseline.balance_usd * 0.2, 4)
                 )
-                if overdrawn or est_remaining <= 0.0 or (eff_warn > 0 and est_remaining <= eff_warn * 0.4):
+                if (
+                    overdrawn
+                    or est_remaining <= 0.0
+                    or (eff_warn > 0 and est_remaining <= eff_warn * 0.4)
+                ):
                     status = "critical"
                 elif est_remaining <= eff_warn:
                     status = "warning"
@@ -758,7 +772,11 @@ class BillingService:
             elif not is_local_free and live_amt is not None and live_cur is not None:
                 acct_mode = "live_api"
                 currency = live_cur
-                warn_line = 10.0 if live_cur == "CNY" else (warn_threshold if warn_threshold is not None else 2.0)
+                warn_line = (
+                    10.0
+                    if live_cur == "CNY"
+                    else (warn_threshold if warn_threshold is not None else 2.0)
+                )
                 if not live_avail or live_amt <= 0.0:
                     status = "critical"
                 elif live_amt <= warn_line:
@@ -781,12 +799,16 @@ class BillingService:
                 runs_out_iso = (now_utc + timedelta(days=days_left)).isoformat()
 
             acc_all_in = agg["input_tokens"] + agg["cache_read_tokens"] + agg["cache_write_tokens"]
-            acc_hit_rate = round(agg["cache_read_tokens"] / acc_all_in, 4) if acc_all_in > 0 else 0.0
+            acc_hit_rate = (
+                round(agg["cache_read_tokens"] / acc_all_in, 4) if acc_all_in > 0 else 0.0
+            )
 
             accounts.append(
                 AccountBillingSummary(
                     account_id=acc_id,
-                    display_name=_ACCOUNT_DISPLAY_NAMES.get(acc_id, acc_id.replace("-", " ").title()),
+                    display_name=_ACCOUNT_DISPLAY_NAMES.get(
+                        acc_id, acc_id.replace("-", " ").title()
+                    ),
                     provider=provider,
                     models=model_names,
                     api_key_envs=key_envs,
@@ -854,7 +876,9 @@ class BillingService:
 
         role_summaries: list[RoleUsageSummary] = []
         for r in role_stats.values():
-            share = round((r["total_spend_usd"] / total_spend) * 100.0, 1) if total_spend > 0 else 0.0
+            share = (
+                round((r["total_spend_usd"] / total_spend) * 100.0, 1) if total_spend > 0 else 0.0
+            )
             role_summaries.append(
                 RoleUsageSummary(
                     role=r["role"],
