@@ -1,0 +1,5 @@
+# Mechanical, behaviour-neutral commits hidden from git blame.
+# Enable locally with: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# style: apply ruff format to the whole codebase
+22ccd14a17f2f4acc32b2eecbcf4f56024713275
