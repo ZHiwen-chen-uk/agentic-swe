@@ -619,7 +619,7 @@ def test_base_agent_truncation_boost_compaction_and_finalization_nudge(tmp_path:
         role="architect", system_prompt="sys", router=router_n, executor=ex, max_steps=3
     ).run("plan", output_model=_MiniPlan)
     assert res_n.status == "completed"
-    assert nudge_reqs[2].tools == []
+    assert nudge_reqs[2].tool_choice == "none" and nudge_reqs[2].tools == nudge_reqs[0].tools
     assert "[FINAL STEP BUDGET REACHED" in nudge_reqs[2].messages[-1].content
 
 
@@ -1023,8 +1023,8 @@ def test_base_agent_final_step_schema_repair_and_unstructured_nudge(tmp_path: Pa
     assert res.status == "completed", res.error
     assert res.parsed is not None and res.parsed.node_count == 2
     assert len(seen_reqs) == 4
-    assert seen_reqs[2].tools == []
-    assert seen_reqs[3].tools == []
+    assert seen_reqs[2].tool_choice == "none" and seen_reqs[2].tools == seen_reqs[0].tools
+    assert seen_reqs[3].tool_choice == "none" and seen_reqs[3].tools == seen_reqs[0].tools
     assert "[SCHEMA VALIDATION ERROR]" in seen_reqs[3].messages[-1].content
 
     # 2. Exhausted repair retries at max_steps surfaces real validation_failed (never swallows under max_steps_exceeded)
@@ -1074,7 +1074,7 @@ def test_base_agent_final_step_schema_repair_and_unstructured_nudge(tmp_path: Pa
         max_steps=3,
     ).run("audit", output_model=None)
     assert res_audit.status == "completed"
-    assert audit_reqs[2].tools == []
+    assert audit_reqs[2].tool_choice == "none" and audit_reqs[2].tools == audit_reqs[0].tools
     assert "[FINAL STEP BUDGET REACHED" in audit_reqs[2].messages[-1].content
 
 

@@ -86,6 +86,8 @@ class LLMRequest(BaseModel):
     temperature: float | None = None
     max_tokens: int = Field(default=4096, gt=0)
     json_schema: dict[str, Any] | None = None
+    # "none" forbids tool calls while still sending the (cache-stable) tool list.
+    tool_choice: Literal["auto", "none"] = "auto"
 
 
 class LLMResponse(BaseModel):
@@ -242,6 +244,8 @@ class OpenAIAdapter(BaseLLMAdapter):
                 }
                 for t in request.tools
             ]
+            if request.tool_choice == "none":
+                payload["tool_choice"] = "none"
         if request.json_schema:
             payload["response_format"] = {
                 "type": "json_schema",
@@ -297,6 +301,33 @@ class OpenAIAdapter(BaseLLMAdapter):
         )
 
 
+_ANTHROPIC_MAX_CACHE_BREAKPOINTS = 4
+
+
+def _cap_anthropic_cache_breakpoints(payload: dict[str, Any]) -> None:
+    """Keep at most 4 cache_control markers (API limit), preferring tools/system and the newest
+    message breakpoint; surplus markers on older messages are dropped."""
+    fixed = [b for b in payload.get("tools") or [] if "cache_control" in b]
+    fixed += [b for b in payload.get("system") or [] if "cache_control" in b]
+    msg_blocks = [
+        b
+        for m in payload.get("messages") or []
+        if isinstance(m.get("content"), list)
+        for b in m["content"]
+        if "cache_control" in b
+    ]
+    budget = max(0, _ANTHROPIC_MAX_CACHE_BREAKPOINTS - len(fixed))
+    if len(msg_blocks) <= budget:
+        return
+    # Always keep the newest marker; fill the rest from the oldest (stable task snapshot first).
+    keep = {id(msg_blocks[-1])} if budget else set()
+    for b in msg_blocks[: max(0, budget - 1)]:
+        keep.add(id(b))
+    for b in msg_blocks:
+        if id(b) not in keep:
+            b.pop("cache_control", None)
+
+
 class AnthropicAdapter(BaseLLMAdapter):
     """Adapter for Anthropic Messages API with ephemeral prompt caching support."""
 
@@ -345,11 +376,13 @@ class AnthropicAdapter(BaseLLMAdapter):
                     block["cache_control"] = {"type": "ephemeral"}
                 system_blocks.append(block)
             elif msg.role == "tool":
-                tr_block = {
+                tr_block: dict[str, Any] = {
                     "type": "tool_result",
                     "tool_use_id": msg.tool_call_id or "call_unknown",
                     "content": msg.content,
                 }
+                if msg.cache_control and model.supports_prompt_cache:
+                    tr_block["cache_control"] = {"type": "ephemeral"}
                 if (
                     wire_messages
                     and wire_messages[-1]["role"] == "user"
@@ -374,6 +407,8 @@ class AnthropicAdapter(BaseLLMAdapter):
                             "input": tc.arguments,
                         }
                     )
+                if msg.cache_control and model.supports_prompt_cache and blocks:
+                    blocks[-1]["cache_control"] = {"type": "ephemeral"}
                 wire_messages.append(
                     {"role": "assistant", "content": blocks or [{"type": "text", "text": ""}]}
                 )
@@ -404,6 +439,10 @@ class AnthropicAdapter(BaseLLMAdapter):
             if model.supports_prompt_cache and tool_defs:
                 tool_defs[-1]["cache_control"] = {"type": "ephemeral"}
             payload["tools"] = tool_defs
+            if request.tool_choice == "none":
+                payload["tool_choice"] = {"type": "none"}
+
+        _cap_anthropic_cache_breakpoints(payload)
 
         t0 = time.perf_counter()
         resp = self._post(url, headers, payload, timeout_sec)
@@ -672,6 +711,8 @@ class GeminiAdapter(BaseLLMAdapter):
                     ]
                 }
             ]
+            if request.tool_choice == "none":
+                payload["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
 
         t0 = time.perf_counter()
         resp = self._post(url, headers, payload, timeout_sec)

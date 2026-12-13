@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import time
+import uuid
 from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError
@@ -77,6 +82,75 @@ def _extract_json_candidate(raw_text: str) -> str:
     return stripped
 
 
+class _TranscriptRecorder:
+    """Opt-in raw transcript dump (env ``AGENT_TRANSCRIPT_DIR``) for offline cache replay.
+
+    Records the *unfolded*, append-only dynamic tail step by step, so any folding / caching
+    policy can be replayed later against the exact same trajectory without API calls.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._written = 0
+
+    @classmethod
+    def from_env(cls, role: str, node_id: str | None) -> _TranscriptRecorder | None:
+        root = os.environ.get("AGENT_TRANSCRIPT_DIR")
+        if not root:
+            return None
+        safe_node = re.sub(r"[^A-Za-z0-9_.-]", "_", node_id or "node")
+        path = Path(root) / f"{int(time.time() * 1000)}_{role}_{safe_node}_{uuid.uuid4().hex[:6]}.jsonl"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return None
+        return cls(path)
+
+    def _write(self, obj: dict[str, Any]) -> None:
+        try:
+            with self._path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        except OSError:
+            logger.debug("transcript write failed: %s", self._path, exc_info=True)
+
+    def start(self, agent: BaseAgent, system: str, task: str, tools: list[Any]) -> None:
+        self._write(
+            {
+                "type": "start",
+                "role": agent.role,
+                "system": system,
+                "task": task,
+                "tools": [t.model_dump() for t in tools],
+                "keep_recent_tool_messages": agent.keep_recent_tool_messages,
+                "compact_trigger_chars": agent.compact_trigger_chars,
+                "compact_char_threshold": agent.compact_char_threshold,
+            }
+        )
+
+    def step(
+        self, step: int, raw_tail: list[LLMMessage], nudge: str | None, tools_forbidden: bool
+    ) -> None:
+        new = [m.model_dump(exclude={"cache_control"}) for m in raw_tail[self._written :]]
+        self._written = len(raw_tail)
+        self._write(
+            {
+                "type": "step",
+                "step": step,
+                "new": new,
+                "nudge": nudge,
+                "tools_forbidden": tools_forbidden,
+            }
+        )
+
+
+@dataclass
+class _FoldState:
+    """Per-run folding watermark: tail indices below ``fold_upto`` are frozen."""
+
+    fold_upto: int = 0
+    folded: dict[int, LLMMessage] = field(default_factory=dict)
+
+
 class BaseAgent:
     """Reusable single-role agent loop built on LLMRouter + BaseExecutor.
 
@@ -84,6 +158,8 @@ class BaseAgent:
       1. Static Prefix  (system message, cache_control=True)  - immutable
       2. Task Snapshot  (initial user message, cache_control=True) - immutable
       3. Dynamic Tail   (assistant / tool / steering / retry turns) - append-only
+         (old tool outputs folded in sticky batches; newest message carries a rolling
+          cache breakpoint; tools stay constant, final steps use tool_choice="none")
     """
 
     def __init__(
@@ -97,6 +173,7 @@ class BaseAgent:
         keep_recent_tool_messages: int = 6,
         compact_trigger_chars: int = 40_000,
         compact_char_threshold: int = 800,
+        compact_batch_size: int = 3,
         audit_after_shell: bool = True,
         model_override: str | None = None,
         max_consecutive_tool_error_steps: int = 4,
@@ -110,48 +187,72 @@ class BaseAgent:
         self.keep_recent_tool_messages = keep_recent_tool_messages
         self.compact_trigger_chars = compact_trigger_chars
         self.compact_char_threshold = compact_char_threshold
+        self.compact_batch_size = max(1, compact_batch_size)
         self.audit_after_shell = audit_after_shell
         self.model_override = model_override
         self.max_consecutive_tool_error_steps = max(2, max_consecutive_tool_error_steps)
         self.max_tokens = max_tokens
 
-    def _compact_dynamic_tail(self, tail: list[LLMMessage]) -> tuple[list[LLMMessage], int]:
-        """Fold older verbose tool outputs while keeping recent tool turns verbatim."""
-        total_chars = sum(len(m.content) for m in tail)
-        if total_chars <= self.compact_trigger_chars:
-            return tail, 0
+    def _is_foldable(self, msg: LLMMessage) -> bool:
+        return msg.role == "tool" and len(msg.content) > self.compact_char_threshold
 
+    @staticmethod
+    def _fold_message(msg: LLMMessage) -> LLMMessage:
+        # Anchor [full_log: ...] strictly to a standalone footer line so reading source
+        # files containing regex literals never corrupts `log_ref`.
+        log_matches = re.findall(r"(?m)^\[full_log:\s*([^\]]+)\]\s*$", msg.content)
+        log_ref = log_matches[-1].strip() if log_matches else "N/A"
+        non_empty_lines = [ln.strip() for ln in msg.content.splitlines() if ln.strip()]
+        header_summary = " | ".join(non_empty_lines[:2])[:220]
+        folded = (
+            f"[COMPACTED earlier tool output: tool={msg.tool_name or 'unknown'}, "
+            f"original_chars={len(msg.content)}, full_log={log_ref}] "
+            f"Header: {header_summary}"
+        )
+        return msg.model_copy(update={"content": folded})
+
+    def _fold_tail(
+        self,
+        tail: list[LLMMessage],
+        state: _FoldState,
+        *,
+        batch_size: int,
+    ) -> tuple[list[LLMMessage], int]:
+        """Fold older verbose tool outputs with a sticky, batched watermark.
+
+        Provider prompt caches match on the longest unchanged prefix, so rewriting a message
+        in the middle of the tail invalidates everything after it. Folds are therefore:
+          * sticky   - once a message is folded it stays byte-identical for the rest of the run;
+          * batched  - the watermark only advances once at least ``batch_size`` messages are
+                       foldable, so the prefix changes once per batch instead of every step.
+        """
+        effective = [state.folded.get(i, m) for i, m in enumerate(tail)]
+        if sum(len(m.content) for m in effective) <= self.compact_trigger_chars:
+            return effective, 0
+
+        keep = max(1, self.keep_recent_tool_messages)
         tool_indices = [idx for idx, msg in enumerate(tail) if msg.role == "tool"]
-        if len(tool_indices) <= self.keep_recent_tool_messages:
-            return tail, 0
+        if len(tool_indices) <= keep:
+            return effective, 0
 
-        protected = set(tool_indices[-self.keep_recent_tool_messages :])
-        compacted_count = 0
-        out: list[LLMMessage] = []
+        boundary = tool_indices[-keep]  # first protected (verbatim) tool message
+        candidates = [
+            i
+            for i in range(state.fold_upto, boundary)
+            if i not in state.folded and self._is_foldable(tail[i])
+        ]
+        if not candidates or len(candidates) < max(1, batch_size):
+            return effective, 0
 
-        for idx, msg in enumerate(tail):
-            if (
-                msg.role == "tool"
-                and idx not in protected
-                and len(msg.content) > self.compact_char_threshold
-            ):
-                # Anchor [full_log: ...] strictly to a standalone footer line so reading source
-                # files containing regex literals never corrupts `log_ref`.
-                log_matches = re.findall(r"(?m)^\[full_log:\s*([^\]]+)\]\s*$", msg.content)
-                log_ref = log_matches[-1].strip() if log_matches else "N/A"
-                non_empty_lines = [ln.strip() for ln in msg.content.splitlines() if ln.strip()]
-                header_summary = " | ".join(non_empty_lines[:2])[:220]
-                folded = (
-                    f"[COMPACTED earlier tool output: tool={msg.tool_name or 'unknown'}, "
-                    f"original_chars={len(msg.content)}, full_log={log_ref}] "
-                    f"Header: {header_summary}"
-                )
-                out.append(msg.model_copy(update={"content": folded}))
-                compacted_count += 1
-            else:
-                out.append(msg)
+        for i in candidates:
+            state.folded[i] = self._fold_message(tail[i])
+            effective[i] = state.folded[i]
+        state.fold_upto = boundary
+        return effective, len(candidates)
 
-        return out, compacted_count
+    def _compact_dynamic_tail(self, tail: list[LLMMessage]) -> tuple[list[LLMMessage], int]:
+        """One-shot fold of everything outside the protected window (stateless helper)."""
+        return self._fold_tail(tail, _FoldState(), batch_size=1)
 
     def run(
         self,
@@ -176,9 +277,13 @@ class BaseAgent:
         )
         # Layer 3 (Dynamic Tail): strictly appended
         dynamic_tail: list[LLMMessage] = []
+        fold_state = _FoldState()
 
         tools = self.executor.get_tool_definitions()
         json_schema = output_model.model_json_schema() if output_model is not None else None
+        recorder = _TranscriptRecorder.from_env(self.role, node_id)
+        if recorder is not None:
+            recorder.start(self, self.system_prompt, task_prompt, tools)
 
         steps = 0
         tool_calls_count = 0
@@ -240,8 +345,14 @@ class BaseAgent:
             if steered is not None:
                 return steered
 
-            effective_tail, newly_compacted = self._compact_dynamic_tail(dynamic_tail)
+            effective_tail, newly_compacted = self._fold_tail(
+                dynamic_tail, fold_state, batch_size=self.compact_batch_size
+            )
             total_compacted += newly_compacted
+            if effective_tail:
+                # Rolling cache breakpoint on the newest tail message: the next step reads the
+                # whole conversation so far from cache instead of re-billing the tail.
+                effective_tail[-1] = effective_tail[-1].model_copy(update={"cache_control": True})
             messages = [static_prefix, task_snapshot, *effective_tail]
 
             # Finalization nudge: on the last allowed exploration step (max_steps >= 3),
@@ -252,7 +363,10 @@ class BaseAgent:
                 and bool(tools)
                 and not in_validation_repair
             )
-            step_tools = [] if (is_final_nudge or in_validation_repair) else tools
+            # Keep the tool list byte-identical on every step (tools sit at the very front of the
+            # provider cache prefix); forbid calls via tool_choice instead of dropping them.
+            tools_forbidden = (is_final_nudge or in_validation_repair) and bool(tools)
+            nudge_text: str | None = None
             if is_final_nudge:
                 nudge_text = (
                     f"[FINAL STEP BUDGET REACHED ({steps}/{self.max_steps})] "
@@ -266,12 +380,16 @@ class BaseAgent:
                     )
                 )
                 messages.append(LLMMessage(role="user", content=nudge_text))
+            if recorder is not None:
+                recorder.step(steps, dynamic_tail, nudge_text, tools_forbidden)
 
             req_kwargs: dict[str, Any] = {
                 "messages": messages,
-                "tools": step_tools,
+                "tools": tools,
                 "json_schema": json_schema,
             }
+            if tools_forbidden:
+                req_kwargs["tool_choice"] = "none"
             if dynamic_max_tokens is not None:
                 req_kwargs["max_tokens"] = dynamic_max_tokens
             req = LLMRequest(**req_kwargs)
@@ -305,6 +423,10 @@ class BaseAgent:
                     tool_traces=tool_traces,
                     error=str(exc),
                 )
+
+            if tools_forbidden and resp.tool_calls:
+                # Adapter/provider ignored tool_choice="none": never execute tools past the budget.
+                resp = resp.model_copy(update={"tool_calls": []})
 
             if resp.reasoning:
                 reasoning_trace.append(resp.reasoning)
