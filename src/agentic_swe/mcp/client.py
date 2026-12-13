@@ -105,6 +105,14 @@ class MCPClientSession:
             v = os.environ.get(env_key, "").strip()
             if len(v) >= 6:
                 vals.append(v)
+        for k, raw_val in self.config.env.items():
+            v = str(raw_val).strip()
+            k_low = k.lower()
+            is_sensitive_key = any(
+                tok in k_low for tok in ("key", "token", "secret", "password", "auth", "cred")
+            )
+            if len(v) >= 6 and (is_sensitive_key or len(v) >= 16):
+                vals.append(v)
         return vals
 
     def _build_stdio_env(self) -> dict[str, str]:

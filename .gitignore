@@ -17,6 +17,7 @@ env/
 # Secrets & local runtime state
 .env
 .env.local
+mcp_servers.yaml
 *.key
 *.pem
 logs/

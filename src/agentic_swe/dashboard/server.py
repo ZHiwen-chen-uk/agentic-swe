@@ -39,11 +39,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 from pydantic import BaseModel, Field, ValidationError
 
 from agentic_swe import __version__
-from agentic_swe.config import AppConfig, ProviderType
+from agentic_swe.config import AppConfig, MCPAllowedRole, MCPTransport, ProviderType
 from agentic_swe.core.billing import BillingService
 from agentic_swe.core.state import TopologyMode
 from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.knowledge.workspace_memory import WorkspaceConfirmationRequiredError
+from agentic_swe.mcp.manager import ExternalClientId
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +229,54 @@ class UpdateGlobalSettingsRequest(BaseModel):
     allow_english_error_messages: bool | None = None
     custom_global_instructions: str | None = Field(default=None, max_length=8000)
     reset: bool = False
+
+
+class UpsertMCPServerRequest(BaseModel):
+    alias: str = Field(..., min_length=1, max_length=32)
+    previous_alias: str | None = Field(default=None, max_length=32)
+    transport: MCPTransport = "stdio"
+    enabled: bool = True
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    cwd: str | None = None
+    url: str | None = None
+    env_updates: dict[str, str] = Field(default_factory=dict)
+    remove_env_keys: list[str] = Field(default_factory=list)
+    replace_env: bool = False
+    env_allowlist: list[str] = Field(default_factory=list)
+    headers_env: dict[str, str] = Field(default_factory=dict)
+    allowed_roles: list[MCPAllowedRole] | None = None
+    tool_allowlist: list[str] = Field(default_factory=list)
+    tool_denylist: list[str] = Field(default_factory=list)
+    timeout_sec: float = Field(default=30.0, gt=0.0, le=300.0)
+
+
+class ToggleMCPServerRequest(BaseModel):
+    alias: str = Field(..., min_length=1, max_length=32)
+    enabled: bool
+
+
+class DeleteMCPServerRequest(BaseModel):
+    alias: str = Field(..., min_length=1, max_length=32)
+
+
+class ImportMCPServersRequest(BaseModel):
+    raw_json: str = Field(..., min_length=2, max_length=32_000)
+    default_roles: list[MCPAllowedRole] | None = None
+    fallback_alias: str = Field(default="imported-mcp", max_length=32)
+    overwrite: bool = True
+
+
+class ProbeMCPServerRequest(BaseModel):
+    alias: str | None = Field(default=None, max_length=32)
+    draft: dict[str, Any] | None = None
+    timeout_sec: float = Field(default=12.0, gt=0.0, le=25.0)
+
+
+class ConfigureMCPClientRequest(BaseModel):
+    client_id: ExternalClientId
+    action: Literal["install", "remove"] = "install"
+    bind_workspace: bool = False
 
 
 @dataclass(frozen=True)
@@ -486,6 +535,18 @@ class DashboardApp:
                     HTTPStatus.OK, self.runtime.knowledge_snapshot(workspace_root=ws)
                 )
 
+            if path == "/api/mcp/status":
+                if self.runtime is None:
+                    return self._json_resp(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "Cockpit runtime not configured."},
+                    )
+                bind_ws = qs.get("bind_workspace", ["0"])[0] in ("1", "true", "yes")
+                return self._json_resp(
+                    HTTPStatus.OK,
+                    self.runtime.mcp_status(bind_workspace_preview=bind_ws),
+                )
+
             return self._json_resp(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
 
         if verb == "POST":
@@ -543,6 +604,13 @@ class DashboardApp:
                 "/api/sessions/select",
                 "/api/sessions/rename",
                 "/api/sessions/delete",
+                "/api/mcp/servers/upsert",
+                "/api/mcp/servers/toggle",
+                "/api/mcp/servers/delete",
+                "/api/mcp/servers/import",
+                "/api/mcp/servers/probe",
+                "/api/mcp/clients/configure",
+                "/api/mcp/self_test",
                 "/mcp",
             ):
                 return self._json_resp(
@@ -910,6 +978,94 @@ class DashboardApp:
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError, KeyError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/mcp/servers/upsert" and self.runtime is not None:
+                try:
+                    req = UpsertMCPServerRequest.model_validate(raw_data)
+                    res = self.runtime.upsert_mcp_server(
+                        alias=req.alias,
+                        previous_alias=req.previous_alias,
+                        transport=req.transport,
+                        enabled=req.enabled,
+                        command=req.command,
+                        args=req.args,
+                        cwd=req.cwd,
+                        url=req.url,
+                        env_updates=req.env_updates,
+                        remove_env_keys=req.remove_env_keys,
+                        replace_env=req.replace_env,
+                        env_allowlist=req.env_allowlist,
+                        headers_env=req.headers_env,
+                        allowed_roles=req.allowed_roles,
+                        tool_allowlist=req.tool_allowlist,
+                        tool_denylist=req.tool_denylist,
+                        timeout_sec=req.timeout_sec,
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/mcp/servers/toggle" and self.runtime is not None:
+                try:
+                    req = ToggleMCPServerRequest.model_validate(raw_data)
+                    res = self.runtime.toggle_mcp_server(req.alias, req.enabled)
+                    return self._json_resp(HTTPStatus.OK, res)
+                except KeyError as exc:
+                    return self._json_resp(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/mcp/servers/delete" and self.runtime is not None:
+                try:
+                    req = DeleteMCPServerRequest.model_validate(raw_data)
+                    res = self.runtime.delete_mcp_server(req.alias)
+                    return self._json_resp(HTTPStatus.OK, res)
+                except KeyError as exc:
+                    return self._json_resp(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/mcp/servers/import" and self.runtime is not None:
+                try:
+                    req = ImportMCPServersRequest.model_validate(raw_data)
+                    res = self.runtime.import_mcp_servers_json(
+                        req.raw_json,
+                        default_roles=req.default_roles,
+                        fallback_alias=req.fallback_alias,
+                        overwrite=req.overwrite,
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError, TypeError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/mcp/servers/probe" and self.runtime is not None:
+                try:
+                    req = ProbeMCPServerRequest.model_validate(raw_data)
+                    res = self.runtime.probe_mcp_server(
+                        alias=req.alias,
+                        draft=req.draft,
+                        timeout_sec=req.timeout_sec,
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except KeyError as exc:
+                    return self._json_resp(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                except (ValidationError, ValueError, TypeError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/mcp/clients/configure" and self.runtime is not None:
+                try:
+                    req = ConfigureMCPClientRequest.model_validate(raw_data)
+                    res = self.runtime.configure_external_mcp_client(
+                        req.client_id,
+                        action=req.action,
+                        bind_workspace=req.bind_workspace,
+                    )
+                    return self._json_resp(HTTPStatus.OK, res)
+                except (ValidationError, ValueError, TypeError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/mcp/self_test" and self.runtime is not None:
+                return self._json_resp(HTTPStatus.OK, self.runtime.self_test_mcp_server())
 
             return self._json_resp(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
 

@@ -544,3 +544,8 @@ def test_multi_session_per_project_lifecycle_and_legacy_migration(tmp_path: Path
     assert r_del1.json()["active_session_id"] != first_sid
     assert len(r_del1.json()["sessions"]) == 1
     assert r_del1.json()["status"]["chat_messages"] == []
+
+    # 8. Cockpit HTML contains multi-session controls & bottom-left HUD dock
+    html = app.handle("GET", "/").text
+    for expected_id in ("headerNewSessionBtn", "activeSessionPill", "billingWheelCard", "agentHudEdgeDock", "hudHoverPopover"):
+        assert expected_id in html

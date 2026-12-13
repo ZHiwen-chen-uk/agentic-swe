@@ -97,175 +97,253 @@
     }
 
     .sidebar-section {
-      padding: 10px 12px; flex: 1; min-height: 0; overflow-y: auto;
+      padding: 10px 10px 6px; flex: 1; min-height: 0; overflow-y: auto;
       border-top: 1px solid rgba(36,49,73,0.45);
     }
     .sidebar-label {
       font-size: 11px; font-weight: 700; color: var(--muted);
       text-transform: uppercase; letter-spacing: 0.04em;
       display: flex; justify-content: space-between; align-items: center;
-      margin-bottom: 8px;
-    }
-    .ws-recent-item {
-      display: flex; align-items: center; gap: 7px; width: 100%;
-      padding: 6px 8px; border-radius: 7px; border: 1px solid transparent;
-      background: transparent; color: #b7c6e0; font-size: 12px;
-      cursor: pointer; text-align: left; margin-bottom: 3px;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    }
-    .ws-recent-item:hover { background: rgba(255,255,255,0.04); }
-    .ws-recent-item.active {
-      background: var(--accent-soft); border-color: rgba(91,140,255,0.35); color: #dce8ff;
+      margin-bottom: 8px; padding: 0 2px;
     }
 
-    /* Bottom-Left Billing Usage Wheel (轮盘) */
+    /* === Project -> Multi-Session Tree in Left Sidebar === */
+    .ws-project-group {
+      margin-bottom: 6px;
+    }
+    .ws-project-row {
+      display: flex; align-items: center; gap: 2px;
+      border-radius: 8px; padding: 2px 3px;
+      border: 1px solid transparent;
+      transition: background 0.14s, border-color 0.14s;
+    }
+    .ws-project-row:hover { background: rgba(255,255,255,0.04); }
+    .ws-project-row.active {
+      background: rgba(91,140,255,0.10);
+      border-color: rgba(91,140,255,0.26);
+    }
+    .ws-project-toggle {
+      width: 18px; height: 22px; flex-shrink: 0;
+      border: none; background: transparent; color: var(--muted);
+      font-size: 10px; cursor: pointer; display: grid; place-items: center;
+      border-radius: 5px; padding: 0;
+    }
+    .ws-project-toggle:hover { background: rgba(255,255,255,0.08); color: var(--text); }
+    .ws-project-btn {
+      flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+      border: none; background: transparent; color: #c7d4ea;
+      font-size: 12px; font-weight: 600; cursor: pointer; text-align: left;
+      padding: 4px 2px; overflow: hidden;
+    }
+    .ws-project-row.active .ws-project-btn { color: #e8f0ff; }
+    .ws-project-name {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .ws-sess-count {
+      font-family: var(--mono); font-size: 10px; font-weight: 600;
+      padding: 1px 5px; border-radius: 999px;
+      background: rgba(255,255,255,0.06); color: var(--muted); flex-shrink: 0;
+    }
+    .ws-project-new-btn {
+      width: 22px; height: 22px; flex-shrink: 0;
+      border: none; border-radius: 6px;
+      background: transparent; color: var(--muted);
+      font-size: 13px; font-weight: 700; line-height: 1;
+      cursor: pointer; display: grid; place-items: center;
+      opacity: 0.65; transition: opacity 0.14s, background 0.14s, color 0.14s;
+    }
+    .ws-project-row:hover .ws-project-new-btn,
+    .ws-project-row.active .ws-project-new-btn { opacity: 1; }
+    .ws-project-new-btn:hover { background: rgba(91,140,255,0.22); color: #dbeafe; }
+
+    .ws-session-list {
+      margin: 3px 0 4px 14px;
+      padding-left: 8px;
+      border-left: 1px solid rgba(148,163,184,0.16);
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .ws-session-item {
+      display: flex; align-items: center; gap: 6px;
+      padding: 5px 6px; border-radius: 7px;
+      border: 1px solid transparent;
+      color: #9db0ce; font-size: 11.5px; cursor: pointer;
+      transition: background 0.13s, color 0.13s, border-color 0.13s;
+      position: relative;
+    }
+    .ws-session-item:hover { background: rgba(255,255,255,0.05); color: #e2eaf8; }
+    .ws-session-item.active {
+      background: var(--accent-soft);
+      border-color: rgba(91,140,255,0.34);
+      color: #eef4ff; font-weight: 600;
+    }
+    .ws-sess-dot {
+      width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+      background: #475569;
+    }
+    .ws-sess-dot.running {
+      background: #3ddc84;
+      box-shadow: 0 0 6px rgba(61,220,132,0.85);
+      animation: hudEdgeBreath 1.4s ease-in-out infinite;
+    }
+    .ws-sess-dot.completed { background: #3ddc84; }
+    .ws-sess-dot.escalated, .ws-sess-dot.aborted { background: #ff453a; }
+    .ws-sess-dot.paused, .ws-sess-dot.waiting_for_approval { background: #ffd23f; }
+    .ws-sess-title {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      line-height: 1.3;
+    }
+    .ws-sess-actions {
+      display: none; align-items: center; gap: 2px; flex-shrink: 0;
+    }
+    .ws-session-item:hover .ws-sess-actions,
+    .ws-session-item.active .ws-sess-actions { display: inline-flex; }
+    .ws-sess-act {
+      width: 18px; height: 18px; border: none; border-radius: 4px;
+      background: transparent; color: var(--muted); font-size: 11px;
+      cursor: pointer; display: grid; place-items: center; padding: 0;
+    }
+    .ws-sess-act:hover { background: rgba(255,255,255,0.12); color: #f8fafc; }
+    .ws-sess-act.danger:hover { background: rgba(239,68,68,0.22); color: #fca5a5; }
+    .session-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      max-width: 190px; padding: 4px 9px; border-radius: 8px;
+      background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+      color: #cbd5e1; font-size: 11.5px; font-weight: 600; cursor: pointer;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      transition: border-color 0.14s, background 0.14s;
+    }
+    .session-pill:hover { border-color: var(--accent); background: rgba(91,140,255,0.1); color: #eef4ff; }
+
+    /* === Bottom-Left Agent HUD Dock (replaces legacy Billing Wheel; Apple-minimalist frosted style) === */
     .billing-wheel-card {
-      margin: 10px;
-      padding: 12px;
+      position: relative;
+      margin: 8px 10px 10px;
+      padding: 9px 10px 8px;
       border-radius: 14px;
-      background: linear-gradient(180deg, #141c2c 0%, #101624 100%);
-      border: 1px solid var(--border);
+      background: rgba(18, 18, 22, 0.92);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      box-shadow:
+        0 8px 24px rgba(0, 0, 0, 0.42),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.09);
       cursor: pointer;
-      transition: border-color 0.2s, transform 0.15s;
+      user-select: none;
+      flex-shrink: 0;
+      transition: background 0.18s ease, box-shadow 0.18s ease, transform 0.16s ease;
     }
-    .billing-wheel-card:hover { border-color: var(--accent); transform: translateY(-1px); }
-    .wheel-header {
-      display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;
+    .billing-wheel-card:hover {
+      background: rgba(24, 24, 30, 0.97);
+      box-shadow:
+        0 10px 28px rgba(0, 0, 0, 0.55),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.16);
     }
-    .wheel-header span { font-size: 11px; font-weight: 700; color: var(--muted); }
+    .hud-edge-rim {
+      position: absolute;
+      top: 0;
+      left: 16px;
+      right: 16px;
+      height: 2px;
+      border-radius: 999px;
+      opacity: 0.85;
+      filter: blur(0.35px);
+      pointer-events: none;
+      animation: hudEdgeBreath 4.2s ease-in-out infinite;
+    }
+    @keyframes hudEdgeBreath {
+      0%, 100% { opacity: 0.52; }
+      50% { opacity: 0.96; }
+    }
+    .hud-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 7px;
+      padding: 0 2px;
+    }
+    .hud-card-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: rgba(245, 245, 247, 0.56);
+    }
+    .hud-live-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: #3ddc84;
+      display: inline-block;
+    }
+    .hud-card-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .hud-card-today {
+      font-size: 10.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: rgba(245, 245, 247, 0.82);
+    }
     .wheel-cal-btn {
       padding: 2px 7px; font-size: 11px; border-radius: 6px;
       background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
       cursor: pointer;
     }
     .wheel-cal-btn:hover { border-color: var(--accent); color: #a9c4ff; }
-    .wheel-body { display: flex; align-items: center; gap: 11px; }
-    .wheel-svg-box { position: relative; width: 92px; height: 92px; flex-shrink: 0; }
-    .wheel-center {
-      position: absolute; inset: 0; display: flex; flex-direction: column;
-      align-items: center; justify-content: center; text-align: center; pointer-events: none;
+    .hud-mini-cal-btn {
+      padding: 1.5px 6px;
+      font-size: 10px;
+      font-weight: 600;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.06);
+      color: rgba(245, 245, 247, 0.72);
+      cursor: pointer;
+      transition: background 0.14s, color 0.14s, border-color 0.14s;
     }
-    .wheel-center .amt { font-family: var(--mono); font-size: 14px; font-weight: 800; line-height: 1.1; }
-    .wheel-center .sub { font-size: 9px; color: var(--muted); margin-top: 2px; }
-    .wheel-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-    .wheel-stat { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
-    .wheel-stat strong { font-family: var(--mono); color: var(--text); font-size: 11px; }
-    .wheel-dots { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
-    .wheel-dot-chip {
-      display: inline-flex; align-items: center; gap: 4px; font-size: 10px;
-      padding: 2px 5px; border-radius: 5px; background: rgba(255,255,255,0.04); color: #c4d3ec;
+    .hud-mini-cal-btn:hover {
+      background: rgba(255, 255, 255, 0.13);
+      color: #f5f5f7;
+      border-color: rgba(255, 255, 255, 0.22);
     }
-    .dot-sq { width: 6px; height: 6px; border-radius: 50%; }
-    .wheel-vip-strip {
-      margin-top: 9px; padding-top: 8px;
-      border-top: 1px dashed rgba(233, 196, 106, 0.28);
-      display: flex; flex-direction: column; gap: 5px;
-    }
-    .wheel-vip-title {
-      display: flex; justify-content: space-between; align-items: center;
-      font-size: 10px; font-weight: 700; color: #f5d07a;
-    }
-    .wheel-vip-row {
-      display: grid; grid-template-columns: 62px 1fr auto; align-items: center; gap: 6px;
-      font-size: 10px; color: #cbd5e1; padding: 2px 4px; border-radius: 5px;
-      transition: background 0.15s;
-    }
-    .wheel-vip-row:hover { background: rgba(245, 208, 122, 0.12); }
-    .wheel-vip-name {
-      display: flex; align-items: center; gap: 4px; overflow: hidden;
-      text-overflow: ellipsis; white-space: nowrap; font-weight: 600;
-    }
-    .wheel-vip-bar { height: 4px; background: #0a0f1a; border-radius: 999px; overflow: hidden; }
-    .wheel-vip-fill { height: 100%; border-radius: 999px; background: #22c55e; transition: width 0.3s; }
-    .wheel-vip-fill.warn { background: #f59e0b; }
-    .wheel-vip-fill.cooldown { background: #ef4444; }
-    .wheel-vip-fill.off { background: #475569; }
-    .wheel-vip-val { font-family: var(--mono); font-size: 9px; color: var(--muted); white-space: nowrap; }
-    .wheel-vip-val.cooldown { color: #fca5a5; font-weight: 700; }
-
-    .vip-cli-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 11px;
-    }
-    .vip-cli-card {
-      background: linear-gradient(180deg, #171929 0%, #111522 100%);
-      border: 1px solid rgba(233, 196, 106, 0.35);
-      border-radius: 11px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
-    }
-    .vip-cli-card.cooldown { border-color: rgba(239, 68, 68, 0.65); background: linear-gradient(180deg, #24141d 0%, #14141f 100%); }
-    .vip-cli-card.disabled { opacity: 0.72; border-color: var(--border); }
-    .vip-cli-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
-    .vip-cli-actions { display: flex; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
-
-    /* === Agent HUD Simple Mode Edge Dock & Frosted Hover Panel (1:1 Apple-minimalist style) === */
-    .hud-edge-dock {
-      position: fixed;
-      right: 0;
-      top: 50%;
-      transform: translateY(-50%);
-      z-index: 960;
-      width: 48px;
-      padding: 11px 6px 11px 9px;
-      border-radius: 16px 0 0 16px;
-      background: rgba(18, 18, 22, 0.88);
-      backdrop-filter: blur(22px) saturate(180%);
-      -webkit-backdrop-filter: blur(22px) saturate(180%);
-      box-shadow:
-        -6px 10px 30px rgba(0, 0, 0, 0.52),
-        inset 1px 0 0 rgba(255, 255, 255, 0.11),
-        inset 0 1px 0 rgba(255, 255, 255, 0.08),
-        inset 0 -1px 0 rgba(255, 255, 255, 0.06);
-      display: flex;
-      flex-direction: column;
+    .hud-dock-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
       align-items: center;
-      gap: 10px;
-      user-select: none;
-      transition: background 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    .hud-edge-dock:hover {
-      background: rgba(24, 24, 30, 0.94);
-    }
-    .hud-edge-rim {
-      position: absolute;
-      left: 0;
-      top: 14px;
-      bottom: 14px;
-      width: 2.5px;
-      border-radius: 999px;
-      opacity: 0.82;
-      filter: blur(0.4px);
-      pointer-events: none;
-      animation: hudEdgeBreath 4.2s ease-in-out infinite;
-    }
-    @keyframes hudEdgeBreath {
-      0%, 100% { opacity: 0.52; }
-      50% { opacity: 0.95; }
+      justify-items: center;
     }
     .hud-dock-mark {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 2px;
+      gap: 3px;
+      width: 100%;
+      padding: 3px 2px;
+      border-radius: 9px;
       cursor: pointer;
-      padding: 2px;
-      border-radius: 10px;
-      transition: transform 0.16s ease, background 0.16s ease;
+      transition: transform 0.15s ease, background 0.15s ease;
     }
     .hud-dock-mark:hover {
       background: rgba(255, 255, 255, 0.07);
-      transform: scale(1.05);
+      transform: translateY(-1px);
     }
     .hud-dock-ring-wrap {
       position: relative;
-      width: 32px;
-      height: 32px;
+      width: 34px;
+      height: 34px;
       display: grid;
       place-items: center;
     }
     .hud-dock-ring-wrap svg.hud-ring-svg {
       position: absolute;
       inset: 0;
-      width: 32px;
-      height: 32px;
+      width: 34px;
+      height: 34px;
       overflow: visible;
     }
     .hud-dock-logo {
@@ -279,21 +357,36 @@
     .hud-dock-num {
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
       font-variant-numeric: tabular-nums;
-      font-size: 9.5px;
+      font-size: 10px;
       font-weight: 600;
       line-height: 1;
       letter-spacing: -0.02em;
-      color: rgba(245, 245, 247, 0.72);
+      color: rgba(245, 245, 247, 0.76);
     }
 
+    .dot-sq { width: 6px; height: 6px; border-radius: 50%; }
+    .vip-cli-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 11px;
+    }
+    .vip-cli-card {
+      background: linear-gradient(180deg, #171929 0%, #111522 100%);
+      border: 1px solid rgba(233, 196, 106, 0.35);
+      border-radius: 11px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .vip-cli-card.cooldown { border-color: rgba(239, 68, 68, 0.65); background: linear-gradient(180deg, #24141d 0%, #14141f 100%); }
+    .vip-cli-card.disabled { opacity: 0.72; border-color: var(--border); }
+    .vip-cli-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+    .vip-cli-actions { display: flex; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
+
+    /* === Expandable Frosted Agent HUD Hover Panel (opens cleanly beside bottom-left sidebar) === */
     .hud-hover-popover {
       position: fixed;
-      right: 56px;
-      top: 50%;
-      width: 344px;
-      max-height: calc(100vh - 36px);
+      left: 256px;
+      bottom: 10px;
+      width: 350px;
+      max-height: calc(100vh - 28px);
       overflow-y: auto;
-      background: rgba(20, 20, 24, 0.94);
+      background: rgba(20, 20, 24, 0.95);
       backdrop-filter: blur(26px) saturate(180%);
       -webkit-backdrop-filter: blur(26px) saturate(180%);
       border-radius: 16px;
@@ -305,15 +398,19 @@
       font-variant-numeric: tabular-nums;
       z-index: 955;
       opacity: 0;
-      transform: translate(10px, -50%) scale(0.975);
+      transform: translateX(-10px) scale(0.975);
+      transform-origin: bottom left;
       pointer-events: none;
       transition:
         opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1),
         transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
     }
+    @media (max-width: 1120px) {
+      .hud-hover-popover { left: 228px; }
+    }
     .hud-hover-popover.open {
       opacity: 1;
-      transform: translate(0, -50%) scale(1);
+      transform: translateX(0) scale(1);
       pointer-events: auto;
     }
     .hud-bento-card {
@@ -1384,6 +1481,101 @@
       margin: 8px 0 0; white-space: pre-wrap; word-break: break-word;
       font-family: var(--mono); font-size: 11px; color: #cbd5e1; max-height: 140px; overflow-y: auto;
     }
+
+    /* === MCP Bidirectional Integration Center === */
+    .mcp-clients-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 12px;
+      margin-top: 10px;
+    }
+    .mcp-client-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      transition: border-color 0.16s, background 0.16s;
+    }
+    .mcp-client-card.connected {
+      border-color: rgba(34, 197, 94, 0.45);
+      background: linear-gradient(180deg, rgba(34, 197, 94, 0.06), var(--surface-2));
+    }
+    .mcp-servers-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+      gap: 12px;
+      margin-top: 10px;
+    }
+    .mcp-srv-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .mcp-srv-card.enabled { border-color: rgba(91, 140, 255, 0.42); }
+    .mcp-srv-card.disabled { opacity: 0.76; }
+    .mcp-cmd-box {
+      background: #090d16;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: #cbd5e1;
+      word-break: break-all;
+      line-height: 1.45;
+    }
+    .mcp-probe-drawer {
+      background: #090d16;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 11px;
+      font-size: 11.5px;
+      line-height: 1.5;
+    }
+    .mcp-probe-drawer.ok { border-color: rgba(34, 197, 94, 0.4); }
+    .mcp-probe-drawer.err { border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+    .mcp-role-checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    .mcp-role-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0b101b;
+      font-size: 12px;
+      color: var(--text);
+      cursor: pointer;
+      user-select: none;
+    }
+    .mcp-role-chip:hover { border-color: var(--accent); }
+    .mcp-role-chip input[type="checkbox"] { width: auto; margin: 0; accent-color: var(--accent); }
+    .mcp-tab-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .mcp-tab-btn {
+      padding: 4px 10px;
+      font-size: 11.5px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .mcp-tab-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #eef4ff;
+    }
   </style>
 </head>
 <body>
@@ -1405,46 +1597,38 @@
         <button class="nav-btn active" data-view="codex">💬 协作工作台</button>
         <button class="nav-btn" data-view="billing">💳 计费中心 Billing</button>
         <button class="nav-btn" data-view="knowledge">🗺️ 知识库 RepoMap & Wiki</button>
+        <button class="nav-btn" data-view="mcp" style="justify-content:space-between;">
+          <span>🔌 MCP 接入中心</span>
+          <span class="pill mono" id="navMcpBadge" style="display:none;padding:1px 7px;font-size:10px;">0</span>
+        </button>
         <button class="nav-btn" type="button" id="openGlobalSettingsBtn">⚙ 全局配置</button>
       </nav>
 
       <div class="sidebar-section">
         <div class="sidebar-label">
-          <span>项目工作区</span>
-          <button class="wheel-cal-btn" id="sidebarPickFolderBtn">＋ 选择</button>
+          <span>项目与会话</span>
+          <button class="wheel-cal-btn" id="sidebarPickFolderBtn" title="添加或选择项目文件夹">＋ 项目</button>
         </div>
         <div id="recentWsList"></div>
       </div>
 
-      <!-- BOTTOM-LEFT BILLING USAGE DIAL (轮盘) -->
-      <div class="billing-wheel-card" id="billingWheelCard" title="点击查看完整模型计费与校准中心">
-        <div class="wheel-header">
-          <span>BILLING 用量轮盘</span>
-          <button class="wheel-cal-btn" id="quickCalBtn" type="button">⚙ 校准</button>
-        </div>
-        <div class="wheel-body">
-          <div class="wheel-svg-box">
-            <svg viewBox="0 0 100 100" width="92" height="92" id="billingWheelSvg">
-              <circle cx="50" cy="50" r="40" fill="none" stroke="#1e2a40" stroke-width="9"></circle>
-            </svg>
-            <div class="wheel-center">
-              <div class="amt" id="wheelMainAmt">--</div>
-              <div class="sub" id="wheelSubLbl">待校准</div>
-            </div>
-          </div>
-          <div class="wheel-meta">
-            <div class="wheel-stat"><span>今日</span><strong id="wheelToday">$0.00</strong></div>
-            <div class="wheel-stat"><span>本月</span><strong id="wheelMonth">$0.00</strong></div>
-            <div class="wheel-stat"><span>缓存省</span><strong id="wheelSaved">$0.00</strong></div>
-            <div class="wheel-dots" id="wheelProviderDots"></div>
+      <!-- BOTTOM-LEFT AGENT HUD DOCK (replaces legacy Billing Wheel; hover unfolds full Bento panel) -->
+      <div class="billing-wheel-card" id="billingWheelCard" title="悬停展开全机配额详情 · 点击打开计费中心">
+        <div class="hud-edge-rim" id="hudSidebarRim"></div>
+        <div class="hud-card-head">
+          <span class="hud-card-brand"><i class="hud-live-dot" id="hudLiveDot"></i>AGENT HUD</span>
+          <div class="hud-card-actions">
+            <span class="hud-card-today mono" id="wheelToday" title="今日 SWE API 消耗">$0.00</span>
+            <button class="hud-mini-cal-btn" id="quickCalBtn" type="button" title="校准账户余额">校准</button>
           </div>
         </div>
-        <div class="wheel-vip-strip" id="wheelVipStrip"></div>
+        <div class="hud-dock-row" id="agentHudEdgeDock" aria-label="Agent HUD 配额环"></div>
+        <svg id="billingWheelSvg" width="0" height="0" style="display:none;" aria-hidden="true"></svg>
+        <div id="wheelVipStrip" style="display:none;" aria-hidden="true"></div>
       </div>
     </aside>
 
-    <!-- RIGHT-EDGE AGENT HUD SIMPLE MODE DOCK + EXPANDABLE HOVER PANEL -->
-    <div class="hud-edge-dock" id="agentHudEdgeDock" aria-label="Agent HUD 用量侧边条"></div>
+    <!-- EXPANDABLE FROSTED AGENT HUD HOVER PANEL (anchored beside bottom-left HUD dock) -->
     <div class="hud-hover-popover" id="hudHoverPopover" aria-hidden="true"></div>
 
     <!-- ==================== CENTER MAIN WORKSPACE ==================== -->
@@ -1458,14 +1642,20 @@
               <span class="folder-path-text" id="activeFolderLabel">选择项目文件夹...</span>
             </button>
             <button class="mini-btn" id="browseFolderBtn" title="在窗口内浏览目录">📂 浏览</button>
+            <button class="session-pill" id="activeSessionPill" type="button" title="当前会话（点击重命名）">
+              <span>💬</span>
+              <span id="activeSessionLabel" style="overflow:hidden;text-overflow:ellipsis;">新会话</span>
+            </button>
+            <button class="mini-btn" id="headerNewSessionBtn" type="button" title="在当前项目下开启全新对话会话（保留原会话记录）">＋ 新建会话</button>
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
             <span class="pill" id="runStatePill">空闲</span>
             <span class="pill mono" id="topologyPill" style="display:none;" title="当前激活的难度拓扑档位（运行受阻时自动单向升档）">🧭 --</span>
             <span class="pill mono budget-live-pill" id="liveBudgetPill" title="本次任务实时花费 / 最大花费上限（点击聚焦调整上限）">💰 上限 $2.00</span>
+            <button class="pill mono" id="headerMcpBtn" type="button" title="点击打开 MCP 双向接入中心（一键挂载外部 AI IDE / 接入外部 MCP 服务）" style="cursor:pointer;">🔌 MCP</button>
             <span class="pill mono" id="ckptPill" style="display:none;">SHA --</span>
             <button class="mini-btn danger" id="headerAbortBtn" style="display:none;" title="立即中止当前任务并原子回滚未完成变更">⏹ 强制中止</button>
-            <button class="mini-btn" id="headerResetBtn" style="display:none;" title="清空报错与当前会话，将工作台重置为空闲">🔄 重置工作台</button>
+            <button class="mini-btn" id="headerResetBtn" style="display:none;" title="清空当前会话的报错与聊天记录（不影响同项目其他会话与记忆库）">🧹 清空会话</button>
           </div>
         </header>
 
@@ -1636,6 +1826,78 @@
           <div class="panel">
             <strong style="display:block;margin-bottom:8px;">全局个人偏好待确认提案 (user_preferences.md)</strong>
             <div id="proposalsList"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: MCP BIDIRECTIONAL INTEGRATION CENTER -->
+      <section class="main-pane" id="view-mcp">
+        <header class="codex-header">
+          <strong>🔌 MCP 双向接入中心（外部 AI IDE 接力 · 看板外部工具挂载）</strong>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="mini-btn" type="button" id="openMcpImportModalBtn" title="直接粘贴 GitHub / Claude / Cursor / Antigravity 的 mcpServers JSON 配置">📥 粘贴 JSON 导入</button>
+            <button class="mini-btn primary" type="button" id="openMcpAddServerBtn">＋ 新增外部 MCP</button>
+            <button class="mini-btn" type="button" id="refreshMcpBtn">↻ 刷新状态</button>
+          </div>
+        </header>
+        <div class="scroll-pane">
+          <section class="kpi-grid" id="mcpKpiGrid"></section>
+
+          <!-- DIRECTION B: AGENTIC SWE AS MCP SERVER -->
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+              <div>
+                <strong style="font-size:14px;">📤 对外接入：将 Agentic SWE 一键挂载到外部 AI IDE（作为 MCP Server）</strong>
+                <div style="font-size:12px;color:var(--muted);margin-top:3px;line-height:1.5;">
+                  无需手写路径或转义 JSON，点击下方按钮即可将本机 <code class="mono">agentic-swe</code> 注册到对应客户端。接入后，外部 AI 可一键拉取当前任务的 DAG 进度、保留现场（<code class="mono">retained_worktree</code>）、项目 Wiki/RAG，并在外部改完代码后运行 SWE 确定性门禁回写验收状态。
+                </div>
+              </div>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#cbd5e1;cursor:pointer;background:var(--surface-2);padding:6px 10px;border-radius:8px;border:1px solid var(--border);">
+                <input type="checkbox" id="mcpBindActiveWorkspaceChk" style="width:auto;margin:0;accent-color:var(--accent);" />
+                <span>固定绑定当前项目路径 (<code class="mono" id="mcpActiveWsShort">--</code>)</span>
+              </label>
+            </div>
+
+            <div class="mcp-clients-grid" id="mcpClientsGrid"></div>
+
+            <details class="gs-preview-details" style="margin-top:12px;">
+              <summary>查看 / 复制手动接入配置代码 · 自检本机 SWE MCP 服务（暴露 4 工具 · 5 资源）</summary>
+              <div style="margin-top:10px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                  <div class="mcp-tab-bar" id="mcpSnippetTabs" style="margin-bottom:0;">
+                    <button type="button" class="mcp-tab-btn active" data-snippet-key="mcp_config_json">Antigravity / Cursor JSON</button>
+                    <button type="button" class="mcp-tab-btn" data-snippet-key="claude_json">Claude Code JSON</button>
+                    <button type="button" class="mcp-tab-btn" data-snippet-key="codex_toml">Codex CLI TOML</button>
+                    <button type="button" class="mcp-tab-btn" data-snippet-key="cli_command">终端启动命令</button>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <button type="button" class="mini-btn" id="copyMcpSnippetBtn">📋 复制当前配置</button>
+                    <button type="button" class="mini-btn primary" id="runMcpSelfTestBtn">▶ 自检 SWE MCP 服务</button>
+                  </div>
+                </div>
+                <pre class="codebox" id="mcpSnippetBox" style="max-height:220px;">加载中...</pre>
+                <div id="mcpSelfTestBox" style="margin-top:8px;"></div>
+              </div>
+            </details>
+          </div>
+
+          <!-- DIRECTION A: EXTERNAL MCP SERVERS FOR COCKPIT AGENTS -->
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+              <div>
+                <strong style="font-size:14px;">📥 接入外部 MCP 服务：给看板 AI 工位挂载外部工具与知识库（作为 MCP Client）</strong>
+                <div style="font-size:12px;color:var(--muted);margin-top:3px;line-height:1.5;">
+                  保存后自动持久化到 <code class="mono" id="mcpYamlPathHint">mcp_servers.yaml</code> 并实时热加载（无需重启看板）。子进程默认隔离宿主 LLM API Key，外部工具自动按白名单映射为 <code class="mono">mcp__&lt;别名&gt;__&lt;工具名&gt;</code> 并对输出自动脱敏。
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-bottom:10px;">
+              <div style="font-size:11px;color:var(--muted);margin-bottom:6px;font-weight:600;">⚡ 一键填入常用预设（点击后可在弹窗中测试连接并保存）：</div>
+              <div class="gs-chip-row" id="mcpPresetChipsBar"></div>
+            </div>
+
+            <div id="mcpExternalServersContainer"></div>
           </div>
         </div>
       </section>
@@ -2170,6 +2432,169 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL 8: ADD / EDIT EXTERNAL MCP SERVER ==================== -->
+  <div class="modal-backdrop" id="mcpServerModal">
+    <div class="modal" style="max-width:580px;max-height:90vh;overflow-y:auto;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+        <h3 id="mcpModalTitle" style="margin:0;">＋ 新增外部 MCP 服务</h3>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+          <input type="checkbox" id="mcpSrvEnabled" checked style="width:auto;margin:0;accent-color:var(--green);" />
+          <span>启用该服务</span>
+        </label>
+      </div>
+      <p class="hint">配置外部 <code class="mono">stdio</code> 或 <code class="mono">http</code> MCP 服务。可先点击左下角「⚡ 测试连接」验证握手与可用工具后再保存。</p>
+      <div class="modal-error" id="mcpModalError"></div>
+
+      <form id="mcpServerForm">
+        <input type="hidden" id="mcpPreviousAlias" value="" />
+        <div class="form-row" id="mcpModalPresetsRow">
+          <label>快速填入预设模板</label>
+          <div class="gs-chip-row" id="mcpModalPresetChips"></div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="mcpSrvAlias">服务别名 (英文/数字/下划线/短横线) *</label>
+            <input type="text" id="mcpSrvAlias" required maxlength="32" placeholder="例如 context7 或 team_docs" />
+          </div>
+          <div class="form-row">
+            <label for="mcpSrvTransport">传输协议 *</label>
+            <select id="mcpSrvTransport">
+              <option value="stdio">stdio (本地子进程 npx / uvx / python)</option>
+              <option value="http">http (远程或本地 Streamable HTTP)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="mcpStdioFields">
+          <div class="form-row">
+            <label for="mcpSrvCommand">启动命令 (command) *</label>
+            <input type="text" id="mcpSrvCommand" placeholder="例如 npx、uvx、python 或可执行文件绝对路径" />
+          </div>
+          <div class="form-row">
+            <label for="mcpSrvArgs">命令参数 (args · 每行一个参数，或直接粘贴 JSON 数组)</label>
+            <textarea id="mcpSrvArgs" class="gs-textarea mono" rows="3" placeholder="-y&#10;@upstash/context7-mcp"></textarea>
+          </div>
+          <div class="form-row">
+            <label for="mcpSrvCwd">工作目录 (cwd · 可选，留空使用默认目录)</label>
+            <input type="text" id="mcpSrvCwd" placeholder="例如 D:\shared_docs" />
+          </div>
+        </div>
+
+        <div id="mcpHttpFields" style="display:none;">
+          <div class="form-row">
+            <label for="mcpSrvUrl">Streamable HTTP MCP 端点 URL *</label>
+            <input type="url" id="mcpSrvUrl" placeholder="http://127.0.0.1:9100/mcp" />
+          </div>
+          <div class="form-row">
+            <label for="mcpSrvHeadersEnv">HTTP 请求头环境变量映射 (每行一个 HeaderName=ENV_VAR_NAME · 可选)</label>
+            <textarea id="mcpSrvHeadersEnv" class="gs-textarea mono" rows="2" placeholder="Authorization=DOCS_MCP_TOKEN"></textarea>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label>授权给哪些 AI 工位使用</label>
+          <div class="mcp-role-checks" id="mcpRoleChecks">
+            <label class="mcp-role-chip"><input type="checkbox" value="architect" checked /> 方案决策 (architect)</label>
+            <label class="mcp-role-chip"><input type="checkbox" value="critic" checked /> 红队反方 (critic)</label>
+            <label class="mcp-role-chip"><input type="checkbox" value="coder" checked /> 核心开发 (coder)</label>
+            <label class="mcp-role-chip"><input type="checkbox" value="tester" /> 质量测试 (tester)</label>
+            <label class="mcp-role-chip"><input type="checkbox" value="librarian" /> 记忆蒸馏 (librarian)</label>
+          </div>
+        </div>
+
+        <details class="gs-preview-details">
+          <summary>高级安全与过滤选项（环境变量白名单 / 静态变量 / 工具黑白名单 / 超时）</summary>
+          <div style="margin-top:10px;">
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="mcpSrvEnvAllow">透传宿主环境变量白名单 (逗号或换行分隔)</label>
+                <input type="text" id="mcpSrvEnvAllow" placeholder="例如 GITHUB_TOKEN, RAG_INDEX_PATH" />
+              </div>
+              <div class="form-row">
+                <label for="mcpSrvTimeout">单次调用超时 (秒)</label>
+                <input type="number" id="mcpSrvTimeout" min="2" max="300" step="1" value="30" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label for="mcpSrvStaticEnv">静态环境变量注入 (每行 KEY=VALUE · 已保存值默认保留，留空不改动)</label>
+              <div id="mcpSavedEnvHint" style="font-size:11px;color:var(--cyan);margin-bottom:4px;display:none;"></div>
+              <textarea id="mcpSrvStaticEnv" class="gs-textarea mono" rows="2" placeholder="API_TOKEN=xxx"></textarea>
+              <label id="mcpClearSavedEnvWrap" style="display:none;align-items:center;gap:6px;font-size:11px;color:var(--muted);margin-top:4px;cursor:pointer;">
+                <input type="checkbox" id="mcpReplaceEnvChk" style="width:auto;margin:0;" />
+                <span>清空此前已保存的静态环境变量（仅保留上方新填写的项）</span>
+              </label>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="mcpSrvToolAllow">工具白名单 (留空允许全部)</label>
+                <input type="text" id="mcpSrvToolAllow" placeholder="逗号分隔原工具名" />
+              </div>
+              <div class="form-row">
+                <label for="mcpSrvToolDeny">工具黑名单 (屏蔽指定高危工具)</label>
+                <input type="text" id="mcpSrvToolDeny" placeholder="例如 delete_issue, drop_table" />
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div id="mcpModalProbeResult" style="margin-top:10px;"></div>
+
+        <div class="modal-footer">
+          <button type="button" id="probeDraftMcpBtn">⚡ 测试连接</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="cancelMcpModalBtn">取消</button>
+            <button type="submit" class="primary" id="saveMcpServerBtn">💾 保存并热加载</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 9: PASTE MCP JSON QUICK IMPORT ==================== -->
+  <div class="modal-backdrop" id="mcpImportModal">
+    <div class="modal" style="max-width:560px;max-height:90vh;overflow-y:auto;">
+      <h3 style="margin:0 0 6px;">📥 粘贴标准 MCP JSON 快速导入</h3>
+      <p class="hint">
+        直接粘贴从 GitHub README、Claude Desktop、Cursor 或 Antigravity 复制的 <code class="mono">mcpServers</code> JSON 片段（支持同时导入多个服务）。
+      </p>
+      <div class="modal-error" id="mcpImportError"></div>
+      <form id="mcpImportForm">
+        <div class="form-row">
+          <label for="mcpImportJsonInput">MCP JSON 配置内容 *</label>
+          <textarea
+            id="mcpImportJsonInput"
+            class="gs-textarea mono"
+            rows="9"
+            required
+            placeholder='{&#10;  "mcpServers": {&#10;    "context7": {&#10;      "command": "npx",&#10;      "args": ["-y", "@upstash/context7-mcp"]&#10;    }&#10;  }&#10;}'
+          ></textarea>
+        </div>
+        <div class="form-row">
+          <label>默认授权给哪些 AI 工位</label>
+          <div class="mcp-role-checks" id="mcpImportRoleChecks">
+            <label class="mcp-role-chip"><input type="checkbox" value="architect" checked /> 方案决策</label>
+            <label class="mcp-role-chip"><input type="checkbox" value="critic" checked /> 红队反方</label>
+            <label class="mcp-role-chip"><input type="checkbox" value="coder" checked /> 核心开发</label>
+            <label class="mcp-role-chip"><input type="checkbox" value="tester" /> 质量测试</label>
+            <label class="mcp-role-chip"><input type="checkbox" value="librarian" /> 记忆蒸馏</label>
+          </div>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer;">
+          <input type="checkbox" id="mcpImportOverwriteChk" checked style="width:auto;margin:0;accent-color:var(--accent);" />
+          <span>若存在同名服务则直接覆盖更新</span>
+        </label>
+        <div class="modal-footer">
+          <button type="button" id="fillDemoMcpJsonBtn">填入示例 JSON</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="cancelMcpImportBtn">取消</button>
+            <button type="submit" class="primary">📥 解析并导入</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script>
     // Automatically attach per-session local X-Cockpit-Token on mutating requests (CSRF/Auth guard)
     (() => {
@@ -2357,10 +2782,12 @@
       });
       if (viewName === "billing") fetchBilling();
       if (viewName === "knowledge") fetchKnowledge();
+      if (viewName === "mcp") fetchMcpStatus();
     }
     document.querySelectorAll(".nav-btn[data-view]").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
+    document.getElementById("headerMcpBtn")?.addEventListener("click", () => switchView("mcp"));
 
     // === Agent HUD Simple Mode Edge Dock & Frosted Bento Hover Panel ===
     let currentHud = null;
@@ -2548,7 +2975,13 @@
       ];
 
       const rimColors = [];
-      const marksHtml = vendors.map((v) => {
+      let worstLevel = "healthy";
+      const rank = { healthy: 0, stale: 1, warning: 2, critical: 3 };
+      const bumpLevel = (lvl) => {
+        if ((rank[lvl] || 0) > (rank[worstLevel] || 0)) worstLevel = lvl;
+      };
+
+      const marksHtml = vendors.slice(0, 3).map((v) => {
         const wins = Array.isArray(v.windows) ? v.windows : [];
         const hasWins = wins.length > 0;
         const ringItems = hasWins
@@ -2558,7 +2991,10 @@
             }))
           : [{ percent: 0, color: "#8e8e93", empty: true }];
         const levelCol = hudLevelColor(v.status);
-        rimColors.push(levelCol);
+        if (hasWins) {
+          rimColors.push(levelCol);
+          bumpLevel(v.status);
+        }
         const numText = hasWins && v.tightest_used_pct != null
           ? fmtQuotaPctText(v.tightest_used_pct)
           : "--";
@@ -2566,9 +3002,9 @@
           ? `color:${levelCol};`
           : "";
         return `
-          <div class="hud-dock-mark" onclick="switchView('billing')" title="${escapeHtml(v.title)}">
+          <div class="hud-dock-mark" onclick="event.stopPropagation(); switchView('billing')" title="${escapeHtml(v.title)}">
             <div class="hud-dock-ring-wrap">
-              ${renderSegmentedRingSvg(ringItems, 32, 2.5)}
+              ${renderSegmentedRingSvg(ringItems, 34, 2.6)}
               <div class="hud-dock-logo">${renderBrandIcon(v.brand, 14)}</div>
             </div>
             <span class="hud-dock-num" style="${numStyle}">${escapeHtml(numText)}</span>
@@ -2576,102 +3012,79 @@
         `;
       }).join("");
 
-      // Optional compact API Balance mark when live/calibrated balance exists
-      let balMark = "";
-      const calAccs = (currentBilling?.accounts || []).filter((a) => !a.is_local_free && (a.baseline_balance_usd !== null || a.mode === "live_api"));
+      // 4th mark: API / Relay Balance (or Today's Spend when uncalibrated) for a balanced 4-column dock
+      const calAccs = (currentBilling?.accounts || []).filter(
+        (a) => !a.is_local_free && (a.baseline_balance_usd !== null || a.mode === "live_api")
+      );
+      let balTxt = fmtUsd(currentBilling?.today_spend_usd || 0, 2);
+      let balPct = 0;
+      let balStatus = "stale";
+      let balTitle = "API 消费（点击校准余额）";
       if (calAccs.length > 0) {
         const firstAcc = calAccs[0];
         const isLive = firstAcc.mode === "live_api" && firstAcc.live_balance != null;
-        const balTxt = isLive
-          ? (firstAcc.live_currency === "CNY" ? `¥${Math.round(firstAcc.live_balance)}` : `$${Math.round(firstAcc.live_balance)}`)
-          : `$${Math.round(Number(currentBilling.total_remaining_usd || 0))}`;
-        const balStatus = calAccs.some((a) => a.status === "critical") ? "critical" : (calAccs.some((a) => a.status === "warning") ? "warning" : "healthy");
-        const balCol = hudLevelColor(balStatus);
-        rimColors.push(balCol);
-        const balPct = firstAcc.remaining_pct != null ? firstAcc.remaining_pct : 80;
-        balMark = `
-          <div class="hud-dock-mark" onclick="switchView('billing')" title="API 账户余额">
-            <div class="hud-dock-ring-wrap">
-              ${renderSegmentedRingSvg([{ percent: balPct, color: balCol }], 32, 2.5)}
-              <div class="hud-dock-logo" style="font-size:11px;font-weight:700;color:#f5f5f7;">$</div>
-            </div>
-            <span class="hud-dock-num" style="${balStatus !== "healthy" ? `color:${balCol};` : ""}">${escapeHtml(balTxt)}</span>
-          </div>
-        `;
+        if (isLive) {
+          balTxt = firstAcc.live_currency === "CNY"
+            ? `¥${Math.round(firstAcc.live_balance)}`
+            : `$${Math.round(firstAcc.live_balance)}`;
+        } else if (currentBilling?.total_remaining_usd != null) {
+          const rem = Number(currentBilling.total_remaining_usd);
+          balTxt = rem >= 100 ? `$${Math.round(rem)}` : `$${rem.toFixed(1)}`;
+        }
+        balStatus = calAccs.some((a) => a.status === "critical")
+          ? "critical"
+          : (calAccs.some((a) => a.status === "warning") ? "warning" : "healthy");
+        const totalBase = calAccs.reduce((s, a) => s + Number(a.baseline_balance_usd || a.live_balance || 0), 0);
+        const totalRem = Number(currentBilling?.total_remaining_usd ?? firstAcc.live_balance ?? 0);
+        balPct = totalBase > 0 ? Math.max(4, Math.min(100, (totalRem / totalBase) * 100)) : 80;
+        balTitle = "API 账户剩余余额";
+        rimColors.push(hudLevelColor(balStatus));
+        bumpLevel(balStatus);
+      } else if (Number(currentBilling?.today_spend_usd || 0) > 0) {
+        balStatus = "healthy";
+        balPct = 35;
       }
+      const balCol = hudLevelColor(balStatus);
+      const balRing = balPct > 0
+        ? [{ percent: balPct, color: balCol }]
+        : [{ percent: 0, color: "#8e8e93", empty: true }];
+      const balMark = `
+        <div class="hud-dock-mark" onclick="event.stopPropagation(); switchView('billing')" title="${escapeHtml(balTitle)}">
+          <div class="hud-dock-ring-wrap">
+            ${renderSegmentedRingSvg(balRing, 34, 2.6)}
+            <div class="hud-dock-logo" style="font-size:12px;font-weight:700;color:#f5f5f7;">$</div>
+          </div>
+          <span class="hud-dock-num" style="${balStatus === "warning" || balStatus === "critical" ? `color:${balCol};` : ""}">${escapeHtml(balTxt)}</span>
+        </div>
+      `;
 
-      const rimGrad = rimColors.length > 1
-        ? `linear-gradient(180deg, ${rimColors.join(", ")})`
-        : (rimColors[0] || "#3ddc84");
-      dock.innerHTML = `<div class="hud-edge-rim" style="background:${rimGrad};"></div>${marksHtml}${balMark}`;
+      dock.innerHTML = `${marksHtml}${balMark}`;
+
+      const rimEl = document.getElementById("hudSidebarRim");
+      if (rimEl) {
+        const rimGrad = rimColors.length > 1
+          ? `linear-gradient(90deg, ${rimColors.join(", ")})`
+          : (rimColors[0] || "linear-gradient(90deg, #3ddc84, #60a5fa)");
+        rimEl.style.background = rimGrad;
+      }
+      const dotEl = document.getElementById("hudLiveDot");
+      if (dotEl) {
+        dotEl.style.background = hudLevelColor(worstLevel);
+      }
     }
 
     function renderBillingWheel(snap) {
       if (snap && snap.hud) currentHud = snap.hud;
-      const svg = document.getElementById("billingWheelSvg");
-      const r = 40;
-      const circ = 2 * Math.PI * r;
-      let arcsHtml = `<circle cx="50" cy="50" r="${r}" fill="none" stroke="#1e2a40" stroke-width="9"></circle>`;
-      const calibratedAccounts = (snap.accounts || []).filter((a) => !a.is_local_free && (a.baseline_balance_usd !== null || a.mode === "live_api"));
-
-      if (calibratedAccounts.length > 0 && snap.total_remaining_usd !== null) {
-        const totalBase = calibratedAccounts.reduce((s, a) => s + Number(a.baseline_balance_usd || a.live_balance || 0), 0);
-        const totalRem = Number(snap.total_remaining_usd || 0);
-        const pct = totalBase > 0 ? Math.max(0, Math.min(1, totalRem / totalBase)) : 0.8;
-        const strokeColor = pct <= 0.15 ? "#ff453a" : (pct <= 0.35 ? "#ffd23f" : "#3ddc84");
-        const dash = (pct * circ).toFixed(2);
-        arcsHtml += `
-          <circle cx="50" cy="50" r="${r}" fill="none" stroke="${strokeColor}" stroke-width="9"
-            stroke-linecap="round" stroke-dasharray="${dash} ${circ.toFixed(2)}"
-            transform="rotate(-90 50 50)" style="transition:stroke-dasharray 0.4s ease;"></circle>
-        `;
-        document.getElementById("wheelMainAmt").textContent = fmtUsd(totalRem, 2);
-        document.getElementById("wheelSubLbl").textContent = `剩余 ${(pct * 100).toFixed(0)}%`;
-      } else {
-        const cloudAccounts = (snap.accounts || []).filter((a) => !a.is_local_free);
-        const totalSp = Number(snap.total_spend_usd || 0);
-        if (totalSp > 0) {
-          let offset = 0;
-          for (const acc of cloudAccounts) {
-            const share = Number(acc.total_spend_usd || 0) / totalSp;
-            if (share <= 0) continue;
-            const len = share * circ;
-            const col = acc.provider === "anthropic" ? "#e07a5f" : (acc.provider === "openai" ? "#e2e8f0" : "#60a5fa");
-            arcsHtml += `
-              <circle cx="50" cy="50" r="${r}" fill="none" stroke="${col}" stroke-width="9"
-                stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}"
-                stroke-dashoffset="${(-offset).toFixed(2)}"
-                transform="rotate(-90 50 50)"></circle>
-            `;
-            offset += len;
-          }
+      const todayEl = document.getElementById("wheelToday");
+      if (todayEl) {
+        if (snap.total_remaining_usd !== null && snap.calibrated_accounts_count > 0) {
+          todayEl.textContent = `余 ${fmtUsd(snap.total_remaining_usd, 2)}`;
+          todayEl.title = `API 剩余 ${fmtUsd(snap.total_remaining_usd, 2)} · 今日消耗 ${fmtUsd(snap.today_spend_usd, 3)} · 本月 ${fmtUsd(snap.month_spend_usd, 2)}`;
         } else {
-          const seg = circ / 3 - 4;
-          ["#e07a5f", "#e2e8f0", "#60a5fa"].forEach((col, i) => {
-            arcsHtml += `
-              <circle cx="50" cy="50" r="${r}" fill="none" stroke="${col}" stroke-opacity="0.55" stroke-width="8"
-                stroke-dasharray="${seg.toFixed(1)} ${circ.toFixed(1)}"
-                stroke-dashoffset="${(-(i * (circ / 3))).toFixed(1)}"
-                transform="rotate(-90 50 50)"></circle>
-            `;
-          });
+          todayEl.textContent = `今日 ${fmtUsd(snap.today_spend_usd, 2)}`;
+          todayEl.title = `今日消耗 ${fmtUsd(snap.today_spend_usd, 3)} · 本月 ${fmtUsd(snap.month_spend_usd, 2)} · 缓存省 ${fmtUsd(snap.total_cache_savings_usd, 3)}`;
         }
-        document.getElementById("wheelMainAmt").textContent = fmtUsd(snap.today_spend_usd, 3);
-        document.getElementById("wheelSubLbl").textContent = "今日 / 未校准";
       }
-
-      svg.innerHTML = arcsHtml;
-      document.getElementById("wheelToday").textContent = fmtUsd(snap.today_spend_usd, 3);
-      document.getElementById("wheelMonth").textContent = fmtUsd(snap.month_spend_usd, 3);
-      document.getElementById("wheelSaved").textContent = fmtUsd(snap.total_cache_savings_usd, 3);
-
-      const dotsHtml = (snap.accounts || []).slice(0, 4).map((a) => {
-        const col = a.provider === "anthropic" ? "#e07a5f" : (a.provider === "openai" ? "#e2e8f0" : (a.provider === "gemini" ? "#60a5fa" : "#a78bfa"));
-        const shortName = a.account_id === "anthropic" ? "Claude" : (a.account_id === "openai" ? "GPT" : (a.account_id === "gemini" ? "Gemini" : a.account_id.slice(0, 6)));
-        return `<span class="wheel-dot-chip"><i class="dot-sq" style="background:${col};"></i>${escapeHtml(shortName)}</span>`;
-      }).join("");
-      document.getElementById("wheelProviderDots").innerHTML = dotsHtml;
-
       renderAgentHudEdgeDock();
       renderHudPopover();
     }
@@ -2818,8 +3231,8 @@
       }, 180);
     }
 
-    document.getElementById("agentHudEdgeDock")?.addEventListener("mouseenter", openHudPopover);
-    document.getElementById("agentHudEdgeDock")?.addEventListener("mouseleave", scheduleCloseHudPopover);
+    document.getElementById("billingWheelCard")?.addEventListener("mouseenter", openHudPopover);
+    document.getElementById("billingWheelCard")?.addEventListener("mouseleave", scheduleCloseHudPopover);
     document.getElementById("hudHoverPopover")?.addEventListener("mouseenter", openHudPopover);
     document.getElementById("hudHoverPopover")?.addEventListener("mouseleave", scheduleCloseHudPopover);
 
@@ -5931,12 +6344,56 @@
       document.getElementById("aiModal").classList.remove("open");
     });
 
-    // === Workspace Folder Picker, Multi-Project Memory & Parent-Folder Guard ===
-    let hydratedChatWorkspace = null;
+    // === Workspace Folder Picker, Multi-Session Per Project & Parent-Folder Guard ===
+    let activeSessionId = null;
+    let activeSessionTitle = "新会话";
+    let hydratedSessionKey = null;
+    let recentWorkspacesCache = [];
+    let projectSessionsMap = {};
+    const expandedProjects = new Set();
     let initialWorkspaceInspectionChecked = false;
     const forceConfirmedWorkspaces = new Set();
     let activeWsInspection = null;
     let pendingWorkspaceRunContext = null; // { hasPendingRun: bool }
+
+    function syncActiveSessionHeader(sessionId, title) {
+      if (sessionId) activeSessionId = sessionId;
+      activeSessionTitle = (title || "新会话").trim() || "新会话";
+      const lbl = document.getElementById("activeSessionLabel");
+      if (lbl) lbl.textContent = activeSessionTitle;
+      const pill = document.getElementById("activeSessionPill");
+      if (pill) pill.title = `当前会话：${activeSessionTitle}（点击重命名）`;
+    }
+
+    function applySessionSwitchPayload(data) {
+      stationStates = {};
+      agentTraces = (data.status && data.status.agent_traces) ? { ...data.status.agent_traces } : {};
+      document.getElementById("inlineApprovalSlot").innerHTML = "";
+      delete document.getElementById("inlineApprovalSlot").dataset.budgetSig;
+      document.getElementById("inlineDagSlot").innerHTML = "";
+      document.getElementById("eventFeed").innerHTML = "";
+
+      const statusObj = data.status || {};
+      const nextWs = data.workspace_root || statusObj.workspace_root || activeWorkspace;
+      const nextSid = data.session_id || statusObj.active_session_id || null;
+      const nextTitle = statusObj.active_session_title || data.session?.title || "新会话";
+      if (nextWs) expandedProjects.add(nextWs);
+      if (statusObj.project_sessions && typeof statusObj.project_sessions === "object") {
+        projectSessionsMap = { ...projectSessionsMap, ...statusObj.project_sessions };
+      } else if (nextWs && Array.isArray(data.sessions)) {
+        projectSessionsMap[nextWs] = data.sessions;
+      }
+
+      syncActiveSessionHeader(nextSid, nextTitle);
+      setActiveWorkspace(nextWs, data.recent || statusObj.recent_workspaces || null, statusObj.workspace_memory || null);
+      hydrateWorkspaceChatMessages(nextWs, statusObj.chat_messages || [], nextSid);
+      (data.events || []).forEach((ev) => {
+        appendEventRow(ev);
+        applyEventToStations(ev);
+      });
+      renderWorkstationFloor();
+      switchView("codex");
+    }
 
     function closeWorkspaceConfirmModal() {
       document.getElementById("workspaceConfirmModal")?.classList.remove("open");
@@ -6030,7 +6487,7 @@
       return `🧠 已载入项目记忆：${wm.wiki_file_count || 0} 篇 Wiki · ${wm.rag_count || 0} 条经验 · ${wm.run_count || 0} 次历史任务`;
     }
 
-    function hydrateWorkspaceChatMessages(wsPath, messages) {
+    function hydrateWorkspaceChatMessages(wsPath, messages, sessionId = null) {
       const box = document.getElementById("chatMessages");
       box.innerHTML = "";
       seenChatEventIds.clear();
@@ -6044,17 +6501,19 @@
       } else {
         document.getElementById("welcomeHero").style.display = "block";
       }
-      hydratedChatWorkspace = wsPath || null;
+      hydratedSessionKey = wsPath ? `${wsPath}::${sessionId || ""}` : null;
     }
 
     function setActiveWorkspace(pathStr, recentList = null, wmSummary = null) {
       if (!pathStr) return;
       activeWorkspace = pathStr;
+      expandedProjects.add(pathStr);
       document.getElementById("activeFolderLabel").textContent = folderBasename(pathStr);
       document.getElementById("headerPickFolderBtn").title = pathStr;
       const memTag = wmSummary ? ` · ${formatWorkspaceMemoryBadge(wmSummary)}` : "";
       document.getElementById("composerHintLine").textContent = `当前项目: ${pathStr}${memTag}`;
-      if (recentList) renderRecentWorkspaces(recentList);
+      if (Array.isArray(recentList)) recentWorkspacesCache = recentList;
+      if (recentWorkspacesCache.length) renderRecentWorkspaces(recentWorkspacesCache, projectSessionsMap);
     }
 
     async function switchWorkspace(pathStr, removePrevious = null, skipInspectModal = false) {
@@ -6071,23 +6530,13 @@
         document.getElementById("composerHintLine").textContent = "⚠ 切换项目失败: " + (data.error || resp.status);
         return;
       }
-      stationStates = {};
-      agentTraces = (data.status && data.status.agent_traces) ? { ...data.status.agent_traces } : {};
-      document.getElementById("inlineApprovalSlot").innerHTML = "";
-      delete document.getElementById("inlineApprovalSlot").dataset.budgetSig;
-      document.getElementById("inlineDagSlot").innerHTML = "";
-      document.getElementById("eventFeed").innerHTML = "";
-
-      setActiveWorkspace(data.workspace_root, data.recent, data.status?.workspace_memory || null);
-      hydrateWorkspaceChatMessages(data.workspace_root, data.status?.chat_messages || []);
-      (data.events || []).forEach((ev) => {
-        appendEventRow(ev);
-        applyEventToStations(ev);
-      });
-      renderWorkstationFloor();
+      applySessionSwitchPayload(data);
       await fetchCockpitStatus();
       if (document.getElementById("view-knowledge")?.classList.contains("active")) {
         fetchKnowledge();
+      }
+      if (document.getElementById("view-mcp")?.classList.contains("active")) {
+        fetchMcpStatus();
       }
       const insp = data.workspace_inspection || data.status?.workspace_inspection;
       if (!skipInspectModal && insp && insp.needs_confirmation && !forceConfirmedWorkspaces.has(data.workspace_root)) {
@@ -6095,16 +6544,229 @@
       }
     }
 
-    function renderRecentWorkspaces(list) {
-      const box = document.getElementById("recentWsList");
-      box.innerHTML = (list || []).map((p) => `
-        <button class="ws-recent-item ${p === activeWorkspace ? "active" : ""}"
-                title="${escapeHtml(p)}"
-                onclick="switchWorkspace('${escapeHtml(p).replace(/\\/g, "\\\\")}')">
-          <span>📁</span><span>${escapeHtml(folderBasename(p))}</span>
-        </button>
-      `).join("") || '<div class="empty">点击上方「＋ 选择」</div>';
+    async function createNewSession(wsPath = null) {
+      const targetWs = wsPath || activeWorkspace;
+      if (!targetWs) {
+        document.getElementById("composerHintLine").textContent = "请先选择项目文件夹";
+        return;
+      }
+      const resp = await fetch("/api/sessions/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspace_root: targetWs }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById("composerHintLine").textContent = "⚠ 新建会话失败: " + (data.error || resp.status);
+        return;
+      }
+      applySessionSwitchPayload(data);
+      await fetchCockpitStatus();
+      document.getElementById("composerInput")?.focus();
     }
+
+    async function selectSession(wsPath, sessionId) {
+      if (!wsPath || !sessionId) return;
+      if (wsPath === activeWorkspace && sessionId === activeSessionId) {
+        switchView("codex");
+        return;
+      }
+      const resp = await fetch("/api/sessions/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspace_root: wsPath, session_id: sessionId }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById("composerHintLine").textContent = "⚠ 切换会话失败: " + (data.error || resp.status);
+        return;
+      }
+      applySessionSwitchPayload(data);
+      await fetchCockpitStatus();
+    }
+
+    async function renameSession(wsPath, sessionId, currentTitle = "") {
+      if (!wsPath || !sessionId) return;
+      const next = prompt("重命名会话：", currentTitle || "新会话");
+      if (next === null) return;
+      const cleaned = next.trim();
+      if (!cleaned) return;
+      const resp = await fetch("/api/sessions/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspace_root: wsPath, session_id: sessionId, title: cleaned }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById("composerHintLine").textContent = "⚠ 重命名会话失败: " + (data.error || resp.status);
+        return;
+      }
+      if (wsPath === activeWorkspace && sessionId === activeSessionId) {
+        syncActiveSessionHeader(sessionId, data.title || cleaned);
+      }
+      if (Array.isArray(data.sessions)) {
+        projectSessionsMap[wsPath] = data.sessions;
+      }
+      renderRecentWorkspaces(recentWorkspacesCache, projectSessionsMap);
+      await fetchCockpitStatus();
+    }
+
+    async function deleteSession(wsPath, sessionId, title = "", msgCount = 0) {
+      if (!wsPath || !sessionId) return;
+      if (msgCount > 0 && !confirm(`确定删除会话「${title || "新会话"}」吗？（项目 Wiki 与历史记忆库不受影响）`)) {
+        return;
+      }
+      const resp = await fetch("/api/sessions/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspace_root: wsPath, session_id: sessionId }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById("composerHintLine").textContent = "⚠ 删除会话失败: " + (data.error || resp.status);
+        return;
+      }
+      if (Array.isArray(data.sessions)) {
+        projectSessionsMap[wsPath] = data.sessions;
+      }
+      if (wsPath === activeWorkspace) {
+        applySessionSwitchPayload({
+          ...data,
+          session_id: data.active_session_id,
+        });
+      }
+      renderRecentWorkspaces(recentWorkspacesCache, projectSessionsMap);
+      await fetchCockpitStatus();
+    }
+
+    function renderRecentWorkspaces(list, projSessMap = null) {
+      if (Array.isArray(list)) recentWorkspacesCache = list;
+      if (projSessMap && typeof projSessMap === "object") {
+        projectSessionsMap = { ...projectSessionsMap, ...projSessMap };
+      }
+      const box = document.getElementById("recentWsList");
+      if (!box) return;
+      const projects = recentWorkspacesCache || [];
+      if (!projects.length) {
+        box.innerHTML = '<div class="empty">点击上方「＋ 项目」</div>';
+        return;
+      }
+      if (activeWorkspace && !expandedProjects.has(activeWorkspace)) {
+        expandedProjects.add(activeWorkspace);
+      }
+      box.innerHTML = projects.map((p) => {
+        const isActiveProj = p === activeWorkspace;
+        const isExpanded = expandedProjects.has(p);
+        const sessions = Array.isArray(projectSessionsMap[p]) ? projectSessionsMap[p] : [];
+        const sessCount = sessions.length || 1;
+        const sessionsHtml = isExpanded ? `
+          <div class="ws-session-list">
+            ${sessions.map((s) => {
+              const isActSess = isActiveProj && s.session_id === activeSessionId;
+              const stCls = s.last_status || "idle";
+              const ttl = s.title || "新会话";
+              const msgCnt = Number(s.message_count || 0);
+              return `
+                <div class="ws-session-item ${isActSess ? "active" : ""}"
+                     data-action="select-session"
+                     data-ws="${escapeHtml(p)}"
+                     data-sid="${escapeHtml(s.session_id)}"
+                     title="${escapeHtml(ttl)}${s.preview ? "\n" + escapeHtml(s.preview) : ""}">
+                  <span class="ws-sess-dot ${escapeHtml(stCls)}"></span>
+                  <span class="ws-sess-title">${escapeHtml(ttl)}</span>
+                  <span class="ws-sess-actions">
+                    <button type="button" class="ws-sess-act"
+                            data-action="rename-session"
+                            data-ws="${escapeHtml(p)}"
+                            data-sid="${escapeHtml(s.session_id)}"
+                            data-title="${escapeHtml(ttl)}"
+                            title="重命名会话">✎</button>
+                    <button type="button" class="ws-sess-act danger"
+                            data-action="delete-session"
+                            data-ws="${escapeHtml(p)}"
+                            data-sid="${escapeHtml(s.session_id)}"
+                            data-title="${escapeHtml(ttl)}"
+                            data-count="${msgCnt}"
+                            title="删除会话">×</button>
+                  </span>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        ` : "";
+        return `
+          <div class="ws-project-group ${isActiveProj ? "active" : ""}">
+            <div class="ws-project-row ${isActiveProj ? "active" : ""}">
+              <button type="button" class="ws-project-toggle"
+                      data-action="toggle-project"
+                      data-ws="${escapeHtml(p)}"
+                      title="${isExpanded ? "收起会话列表" : "展开会话列表"}">${isExpanded ? "▾" : "▸"}</button>
+              <button type="button" class="ws-project-btn"
+                      data-action="select-project"
+                      data-ws="${escapeHtml(p)}"
+                      title="${escapeHtml(p)}">
+                <span>📁</span>
+                <span class="ws-project-name">${escapeHtml(folderBasename(p))}</span>
+                <span class="ws-sess-count">${sessCount}</span>
+              </button>
+              <button type="button" class="ws-project-new-btn"
+                      data-action="new-session"
+                      data-ws="${escapeHtml(p)}"
+                      title="在 ${escapeHtml(folderBasename(p))} 下新建会话">＋</button>
+            </div>
+            ${sessionsHtml}
+          </div>
+        `;
+      }).join("");
+    }
+
+    document.getElementById("recentWsList")?.addEventListener("click", (e) => {
+      const target = e.target.closest("[data-action]");
+      if (!target) return;
+      const action = target.dataset.action;
+      const ws = target.dataset.ws;
+      const sid = target.dataset.sid;
+      if (action === "toggle-project" && ws) {
+        e.stopPropagation();
+        if (expandedProjects.has(ws)) expandedProjects.delete(ws);
+        else expandedProjects.add(ws);
+        renderRecentWorkspaces(recentWorkspacesCache, projectSessionsMap);
+        return;
+      }
+      if (action === "select-project" && ws) {
+        expandedProjects.add(ws);
+        switchWorkspace(ws);
+        return;
+      }
+      if (action === "new-session" && ws) {
+        e.stopPropagation();
+        expandedProjects.add(ws);
+        createNewSession(ws);
+        return;
+      }
+      if (action === "rename-session" && ws && sid) {
+        e.stopPropagation();
+        renameSession(ws, sid, target.dataset.title || "");
+        return;
+      }
+      if (action === "delete-session" && ws && sid) {
+        e.stopPropagation();
+        deleteSession(ws, sid, target.dataset.title || "", Number(target.dataset.count || 0));
+        return;
+      }
+      if (action === "select-session" && ws && sid) {
+        selectSession(ws, sid);
+      }
+    });
+
+    document.getElementById("headerNewSessionBtn")?.addEventListener("click", () => {
+      createNewSession(activeWorkspace);
+    });
+    document.getElementById("activeSessionPill")?.addEventListener("click", () => {
+      if (activeWorkspace && activeSessionId) {
+        renameSession(activeWorkspace, activeSessionId, activeSessionTitle);
+      }
+    });
 
     async function triggerNativeFolderPicker() {
       const resp = await fetch("/api/workspace/pick", {
@@ -6116,13 +6778,7 @@
         const data = await resp.json();
         if (data.ok && data.workspace_root) {
           if (data.status) {
-            stationStates = {};
-            agentTraces = data.status.agent_traces ? { ...data.status.agent_traces } : {};
-            document.getElementById("eventFeed").innerHTML = "";
-            setActiveWorkspace(data.workspace_root, data.recent, data.status.workspace_memory || null);
-            hydrateWorkspaceChatMessages(data.workspace_root, data.status.chat_messages || []);
-            (data.events || []).forEach((ev) => { appendEventRow(ev); applyEventToStations(ev); });
-            renderWorkstationFloor();
+            applySessionSwitchPayload(data);
             await fetchCockpitStatus();
             const insp = data.workspace_inspection || data.status?.workspace_inspection;
             if (insp && insp.needs_confirmation && !forceConfirmedWorkspaces.has(data.workspace_root)) {
@@ -6300,6 +6956,7 @@
         body: JSON.stringify({
           goal: text,
           workspace_root: targetWs,
+          session_id: (targetWs === activeWorkspace ? activeSessionId : null),
           budget_usd: selectedBudgetUsd,
           topology_mode: (document.getElementById("optTopologyMode")?.value || "auto"),
           enable_parallel: document.getElementById("optParallel").checked,
@@ -6321,6 +6978,10 @@
         return;
       }
       if (demoTimer) { clearInterval(demoTimer); demoTimer = null; document.getElementById("demoSimBtn").classList.remove("active"); document.getElementById("demoSimBtn").textContent = "▶ 演示"; }
+      if (data.session_id) {
+        activeSessionId = data.session_id;
+        hydratedSessionKey = `${data.workspace_root || targetWs}::${data.session_id}`;
+      }
       stationStates = {};
       agentTraces = {};
       seenChatEventIds.clear();
@@ -6453,17 +7114,25 @@
         if (inspectedTarget) renderAgentInspector();
       }
 
+      if (data.active_session_id || data.active_session_title) {
+        syncActiveSessionHeader(data.active_session_id || activeSessionId, data.active_session_title || activeSessionTitle);
+      }
+      if (data.project_sessions && typeof data.project_sessions === "object") {
+        projectSessionsMap = { ...projectSessionsMap, ...data.project_sessions };
+      } else if (data.workspace_root && Array.isArray(data.sessions)) {
+        projectSessionsMap[data.workspace_root] = data.sessions;
+      }
+
       if (!activeWorkspace && data.workspace_root) {
         setActiveWorkspace(data.workspace_root, data.recent_workspaces, data.workspace_memory || null);
       } else if (data.recent_workspaces) {
-        renderRecentWorkspaces(data.recent_workspaces);
+        renderRecentWorkspaces(data.recent_workspaces, projectSessionsMap);
       }
-      if (
-        data.workspace_root &&
-        hydratedChatWorkspace !== data.workspace_root &&
-        !document.getElementById("chatMessages").children.length
-      ) {
-        hydrateWorkspaceChatMessages(data.workspace_root, data.chat_messages || []);
+      const nextSessionKey = data.workspace_root
+        ? `${data.workspace_root}::${data.active_session_id || ""}`
+        : null;
+      if (nextSessionKey && hydratedSessionKey !== nextSessionKey) {
+        hydrateWorkspaceChatMessages(data.workspace_root, data.chat_messages || [], data.active_session_id || null);
       }
       if (!initialWorkspaceInspectionChecked && data.workspace_inspection) {
         initialWorkspaceInspectionChecked = true;
@@ -6483,6 +7152,9 @@
       pill.textContent = data.active_run_id ? fmtPipelineStatus(statusText) : "空闲";
       if (data.global_settings && typeof data.global_settings === "object") {
         currentGlobalSettings = data.global_settings;
+      }
+      if (data.mcp_summary && typeof data.mcp_summary === "object") {
+        syncMcpSummaryBadges(data.mcp_summary);
       }
 
       const topoPill = document.getElementById("topologyPill");
@@ -7087,6 +7759,678 @@
       fetchKnowledge();
     }
     document.getElementById("refreshKnowledgeBtn").addEventListener("click", fetchKnowledge);
+
+    // === MCP Bidirectional Integration Center ===
+    let currentMcpSnapshot = null;
+    let activeMcpSnippetKey = "mcp_config_json";
+    const mcpProbeResults = {}; // alias -> probe response
+
+    const MCP_ROLE_LABELS = {
+      architect: "方案决策",
+      critic: "红队反方",
+      coder: "核心开发",
+      tester: "质量测试",
+      librarian: "记忆蒸馏",
+    };
+
+    function syncMcpSummaryBadges(summary) {
+      if (!summary) return;
+      const extEnabled = Number(summary.enabled_external_count || 0);
+      const extTotal = Number(summary.total_external_count || 0);
+      const ideConnected = Number(summary.connected_clients_count || 0);
+      const activeTotal = extEnabled + ideConnected;
+
+      const navBadge = document.getElementById("navMcpBadge");
+      if (navBadge) {
+        if (activeTotal > 0 || extTotal > 0) {
+          navBadge.style.display = "inline-flex";
+          navBadge.textContent = String(activeTotal);
+          navBadge.className = "pill mono " + (activeTotal > 0 ? "healthy" : "");
+          navBadge.title = `已接入外部 IDE: ${ideConnected} · 已启用外部 MCP 服务: ${extEnabled}/${extTotal}`;
+        } else {
+          navBadge.style.display = "none";
+        }
+      }
+
+      const hdrBtn = document.getElementById("headerMcpBtn");
+      if (hdrBtn) {
+        hdrBtn.className = "pill mono " + (activeTotal > 0 ? "healthy" : "");
+        hdrBtn.textContent = activeTotal > 0 ? `🔌 MCP · ${activeTotal}` : "🔌 MCP";
+        hdrBtn.title = `MCP 双向接入中心 · 外部 IDE 已挂载 ${ideConnected} 个 · 外部 MCP 已启用 ${extEnabled}/${extTotal}（点击管理）`;
+      }
+    }
+
+    function parseMcpArgsInput(rawText) {
+      const trimmed = String(rawText || "").trim();
+      if (!trimmed) return [];
+      if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) return parsed.map((x) => String(x));
+        } catch {}
+      }
+      if (trimmed.includes("\n")) {
+        return trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      }
+      // Single-line shell-like split respecting single/double quotes (safe for Windows paths)
+      const tokens = [];
+      let cur = "";
+      let quote = null;
+      for (let i = 0; i < trimmed.length; i += 1) {
+        const ch = trimmed[i];
+        if (quote) {
+          if (ch === quote) quote = null;
+          else cur += ch;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (/\s/.test(ch)) {
+          if (cur) { tokens.push(cur); cur = ""; }
+        } else {
+          cur += ch;
+        }
+      }
+      if (cur) tokens.push(cur);
+      return tokens;
+    }
+
+    function parseCsvOrLines(rawText) {
+      return String(rawText || "")
+        .split(/[\r\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+
+    function parseKeyValueLines(rawText) {
+      const out = {};
+      String(rawText || "").split(/\r?\n/).forEach((line) => {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) return;
+        const eqIdx = trimmed.indexOf("=");
+        if (eqIdx <= 0) return;
+        const k = trimmed.slice(0, eqIdx).trim();
+        const v = trimmed.slice(eqIdx + 1).trim();
+        if (k && v) out[k] = v;
+      });
+      return out;
+    }
+
+    function renderProbeDrawerHtml(res) {
+      if (!res) return "";
+      if (res.loading) {
+        return `<div class="mcp-probe-drawer" style="color:var(--cyan);">⏳ 正在握手探测 MCP 服务并拉取工具清单...</div>`;
+      }
+      if (!res.ok) {
+        return `<div class="mcp-probe-drawer err"><strong>❌ 连接探测失败 (${escapeHtml(res.latency_ms ?? "--")} ms)</strong><div style="margin-top:4px;white-space:pre-wrap;word-break:break-word;">${escapeHtml(res.error || "未知连接错误")}</div></div>`;
+      }
+      const srvName = res.server_info?.name || res.alias || "MCP Server";
+      const srvVer = res.server_info?.version ? ` v${res.server_info.version}` : "";
+      const tools = Array.isArray(res.tools) ? res.tools : [];
+      const resources = Array.isArray(res.resources) ? res.resources : [];
+      const toolsHtml = tools.length
+        ? `<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">` +
+          tools.map((t) => `
+            <div style="padding:4px 7px;border-radius:6px;background:rgba(255,255,255,0.03);border:1px solid rgba(36,49,73,0.7);${t.permitted ? "" : "opacity:0.5;text-decoration:line-through;"}">
+              <code class="mono" style="color:${t.permitted ? "#93c5fd" : "var(--muted)"};font-weight:600;">${escapeHtml(t.namespaced_name)}</code>
+              ${!t.permitted ? '<span class="pill warning" style="font-size:10px;padding:0 5px;margin-left:4px;">已被过滤</span>' : ""}
+              ${t.description ? `<span style="color:var(--muted);margin-left:6px;">${escapeHtml(t.description)}</span>` : ""}
+            </div>
+          `).join("") +
+          `</div>`
+        : `<div style="margin-top:4px;color:var(--muted);">该服务未暴露任何 Tool。</div>`;
+      const resHtml = resources.length
+        ? `<div style="margin-top:6px;font-size:11px;color:var(--muted);">可引用资源 (<code class="mono">context_refs.mcp_resources</code>)：` +
+          resources.map((r) => `<code class="mono" style="color:#86efac;margin-left:5px;">${escapeHtml(r.context_ref)}</code>`).join(" ") +
+          `</div>`
+        : "";
+      return `
+        <div class="mcp-probe-drawer ok">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="color:#86efac;">✅ 握手成功 · ${escapeHtml(srvName + srvVer)}</strong>
+            <span class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(res.latency_ms)} ms · 可用工具 ${res.permitted_tool_count}/${tools.length} · 资源 ${resources.length}</span>
+          </div>
+          ${toolsHtml}
+          ${resHtml}
+        </div>
+      `;
+    }
+
+    function renderMcpCenter(snap) {
+      if (!snap) return;
+      currentMcpSnapshot = snap;
+      const inbound = snap.inbound_server || {};
+      const ext = snap.external_servers || {};
+      const clients = inbound.clients || [];
+      const servers = ext.servers || [];
+
+      syncMcpSummaryBadges({
+        enabled_external_count: ext.enabled_count || 0,
+        total_external_count: ext.total_count || 0,
+        connected_clients_count: inbound.connected_clients_count || 0,
+      });
+
+      const wsShort = document.getElementById("mcpActiveWsShort");
+      if (wsShort) wsShort.textContent = folderBasename(snap.active_workspace || activeWorkspace || "");
+      const yamlHint = document.getElementById("mcpYamlPathHint");
+      if (yamlHint && ext.yaml_path) yamlHint.textContent = ext.yaml_path;
+
+      // KPI Strip
+      const kpiEl = document.getElementById("mcpKpiGrid");
+      if (kpiEl) {
+        kpiEl.innerHTML = `
+          <div class="kpi-card">
+            <div class="kpi-label">已挂载外部 AI IDE</div>
+            <div class="kpi-value ${(inbound.connected_clients_count || 0) > 0 ? "green" : ""}">${inbound.connected_clients_count || 0} / ${clients.length || 4}</div>
+            <div class="kpi-sub">Antigravity · Claude · Cursor · Codex</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">已启用外部 MCP 服务</div>
+            <div class="kpi-value ${(ext.enabled_count || 0) > 0 ? "cyan" : ""}">${ext.enabled_count || 0} <span style="font-size:13px;color:var(--muted);">/ ${ext.total_count || 0}</span></div>
+            <div class="kpi-sub">${ext.yaml_exists ? "已持久化至 mcp_servers.yaml" : "尚未创建 mcp_servers.yaml"}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">SWE 对外暴露能力</div>
+            <div class="kpi-value cyan">${(inbound.exposed_tools || []).length} 工具 · ${(inbound.exposed_resources || []).length} 资源</div>
+            <div class="kpi-sub">支持 Stdio 直读与本地 POST /mcp</div>
+          </div>
+        `;
+      }
+
+      // Direction B: External IDE Client Cards
+      const clientsGrid = document.getElementById("mcpClientsGrid");
+      if (clientsGrid) {
+        clientsGrid.innerHTML = clients.map((c) => {
+          const isConn = Boolean(c.connected);
+          const pillCls = isConn ? "healthy" : (c.detected ? "free" : "");
+          const pillTxt = isConn ? "已接入 ✓" : (c.detected ? "已检测到 · 可接入" : "未接入");
+          const boundNote = c.configured_workspace
+            ? `<div style="font-size:11px;color:#93c5fd;">📌 已绑定默认工作区：<code class="mono">${escapeHtml(c.configured_workspace)}</code></div>`
+            : (isConn ? `<div style="font-size:11px;color:#86efac;">🔄 动态工作区模式（自动跟随看板或调用传参）</div>` : "");
+          const errNote = c.parse_error
+            ? `<div style="font-size:11px;color:#fca5a5;">⚠ 原配置文件解析异常：${escapeHtml(c.parse_error)}</div>`
+            : "";
+          return `
+            <div class="mcp-client-card ${isConn ? "connected" : ""}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                  ${renderBrandIcon(c.brand || "custom", 19)}
+                  <strong style="font-size:13.5px;">${escapeHtml(c.title)}</strong>
+                </div>
+                <span class="pill ${pillCls}">${escapeHtml(pillTxt)}</span>
+              </div>
+              <div style="font-size:11px;color:var(--muted);line-height:1.4;">${escapeHtml(c.subtitle || "")}</div>
+              <div class="mcp-cmd-box" style="font-size:10.5px;color:#94a3b8;">${escapeHtml(c.config_path)}</div>
+              ${boundNote}
+              ${errNote}
+              <div style="display:flex;gap:7px;margin-top:auto;padding-top:3px;">
+                <button type="button" class="${isConn ? "" : "primary"}" style="flex:1;justify-content:center;" data-mcp-client-action="install" data-client-id="${escapeHtml(c.client_id)}">
+                  ${isConn ? "↻ 同步更新配置" : `⚡ 一键接入到 ${escapeHtml(c.title)}`}
+                </button>
+                ${isConn ? `<button type="button" class="danger" data-mcp-client-action="remove" data-client-id="${escapeHtml(c.client_id)}">断开</button>` : ""}
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      // Snippets Box
+      renderActiveMcpSnippet();
+
+      // Presets Chips (both on main page and inside Add Server modal)
+      const presets = ext.presets || [];
+      const presetsHtml = presets.map((p, idx) => `
+        <button type="button" class="gs-chip" data-mcp-preset-idx="${idx}" title="${escapeHtml(p.description || "")}">${escapeHtml(p.label)}</button>
+      `).join("");
+      const barEl = document.getElementById("mcpPresetChipsBar");
+      if (barEl) barEl.innerHTML = presetsHtml;
+      const modalChipsEl = document.getElementById("mcpModalPresetChips");
+      if (modalChipsEl) modalChipsEl.innerHTML = presetsHtml;
+
+      // Direction A: Configured External MCP Servers
+      const srvBox = document.getElementById("mcpExternalServersContainer");
+      if (srvBox) {
+        if (!servers.length) {
+          srvBox.innerHTML = `
+            <div style="border:1px dashed var(--border-strong);border-radius:11px;padding:20px;text-align:center;background:rgba(255,255,255,0.015);">
+              <div style="font-size:13px;font-weight:600;color:var(--text);">当前尚未接入任何外部 MCP 服务</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:5px;">你可以点击上方预设模板一键填入，或直接粘贴第三方 MCP 仓库提供的 <code class="mono">mcpServers</code> JSON 配置。</div>
+              <div style="display:flex;justify-content:center;gap:8px;margin-top:12px;flex-wrap:wrap;">
+                <button type="button" class="primary" onclick="openMcpServerModal()">＋ 手动新增外部 MCP</button>
+                <button type="button" onclick="openMcpImportModal()">📥 粘贴 JSON 快速导入</button>
+              </div>
+            </div>
+          `;
+        } else {
+          srvBox.innerHTML = `<div class="mcp-servers-grid">` + servers.map((s) => {
+            const cmdPreview = s.transport === "http"
+              ? (s.url || "(未配置 URL)")
+              : [s.command, ...(s.args || [])].join(" ");
+            const roleBadges = (s.allowed_roles || []).map((r) =>
+              `<span class="pill" style="font-size:10.5px;padding:1px 7px;">${escapeHtml(MCP_ROLE_LABELS[r] || r)}</span>`
+            ).join(" ");
+            const envEntries = Object.entries(s.env_status || {});
+            const envBadges = envEntries.map(([k, ok]) =>
+              `<span class="pill ${ok ? "healthy" : "warning"} mono" style="font-size:10px;padding:1px 6px;" title="${ok ? "宿主环境变量已就绪" : "当前宿主环境未检测到该变量"}">${ok ? "✓" : "⚠"} ${escapeHtml(k)}</span>`
+            ).join(" ");
+            const staticKeys = (s.env_keys || []).map((k) =>
+              `<span class="pill mono" style="font-size:10px;padding:1px 6px;" title="已保存静态环境变量（脱敏保护）">🔑 ${escapeHtml(k)}=${escapeHtml((s.masked_env || {})[k] || "***")}</span>`
+            ).join(" ");
+            const probeState = mcpProbeResults[s.alias] || null;
+            return `
+              <div class="mcp-srv-card ${s.enabled ? "enabled" : "disabled"}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                    <strong class="mono" style="font-size:13.5px;color:#eef4ff;">${escapeHtml(s.alias)}</strong>
+                    <span class="pill free mono" style="font-size:10px;padding:1px 6px;">${escapeHtml(String(s.transport || "stdio").toUpperCase())}</span>
+                  </div>
+                  <span class="pill ${s.enabled ? "healthy" : ""}">${s.enabled ? "已启用" : "已停用"}</span>
+                </div>
+                <div class="mcp-cmd-box">${escapeHtml(cmdPreview)}</div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                  <span style="font-size:11px;color:var(--muted);">授权工位：</span>
+                  ${roleBadges || '<span style="font-size:11px;color:var(--muted);">未分配</span>'}
+                </div>
+                ${(envBadges || staticKeys) ? `<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">${envBadges} ${staticKeys}</div>` : ""}
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:3px;">
+                  <button type="button" class="primary" style="padding:5px 9px;" data-mcp-srv-action="probe" data-alias="${escapeHtml(s.alias)}">⚡ 测试连接</button>
+                  <button type="button" style="padding:5px 9px;" data-mcp-srv-action="toggle" data-alias="${escapeHtml(s.alias)}" data-next-enabled="${s.enabled ? "0" : "1"}">${s.enabled ? "⏸ 停用" : "▶ 启用"}</button>
+                  <button type="button" style="padding:5px 9px;" data-mcp-srv-action="edit" data-alias="${escapeHtml(s.alias)}">✎ 编辑</button>
+                  <button type="button" class="danger" style="padding:5px 9px;" data-mcp-srv-action="delete" data-alias="${escapeHtml(s.alias)}">🗑 删除</button>
+                </div>
+                ${probeState ? renderProbeDrawerHtml(probeState) : ""}
+              </div>
+            `;
+          }).join("") + `</div>`;
+        }
+      }
+    }
+
+    function renderActiveMcpSnippet() {
+      const box = document.getElementById("mcpSnippetBox");
+      if (!box || !currentMcpSnapshot) return;
+      const snippets = currentMcpSnapshot.inbound_server?.snippets || {};
+      box.textContent = snippets[activeMcpSnippetKey] || "";
+      document.querySelectorAll("#mcpSnippetTabs .mcp-tab-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.snippetKey === activeMcpSnippetKey);
+      });
+    }
+
+    async function fetchMcpStatus() {
+      const bindWs = document.getElementById("mcpBindActiveWorkspaceChk")?.checked ? "1" : "0";
+      try {
+        const resp = await fetch(`/api/mcp/status?bind_workspace=${bindWs}`, { cache: "no-store" });
+        if (resp.ok) {
+          renderMcpCenter(await resp.json());
+        }
+      } catch (err) {
+        console.error("Failed to fetch MCP status:", err);
+      }
+    }
+
+    function syncMcpTransportFields() {
+      const isHttp = document.getElementById("mcpSrvTransport").value === "http";
+      document.getElementById("mcpStdioFields").style.display = isHttp ? "none" : "block";
+      document.getElementById("mcpHttpFields").style.display = isHttp ? "block" : "none";
+    }
+
+    function fillMcpModalFromPreset(preset) {
+      if (!preset) return;
+      document.getElementById("mcpSrvAlias").value = preset.alias || "";
+      document.getElementById("mcpSrvTransport").value = preset.transport || "stdio";
+      document.getElementById("mcpSrvEnabled").checked = true;
+      document.getElementById("mcpSrvCommand").value = preset.command || "";
+      document.getElementById("mcpSrvArgs").value = (preset.args || []).join("\n");
+      document.getElementById("mcpSrvCwd").value = "";
+      document.getElementById("mcpSrvUrl").value = preset.url || "";
+      document.getElementById("mcpSrvHeadersEnv").value = "";
+      document.getElementById("mcpSrvEnvAllow").value = (preset.env_allowlist || []).join(", ");
+      const roles = new Set(preset.allowed_roles || ["architect", "critic", "coder"]);
+      document.querySelectorAll("#mcpRoleChecks input[type='checkbox']").forEach((cb) => {
+        cb.checked = roles.has(cb.value);
+      });
+      syncMcpTransportFields();
+    }
+
+    function openMcpServerModal(editAlias = null, presetObj = null) {
+      document.getElementById("mcpModalError").textContent = "";
+      document.getElementById("mcpModalProbeResult").innerHTML = "";
+      document.getElementById("mcpSrvStaticEnv").value = "";
+      document.getElementById("mcpReplaceEnvChk").checked = false;
+
+      const servers = currentMcpSnapshot?.external_servers?.servers || [];
+      const existing = editAlias ? servers.find((s) => s.alias === editAlias) : null;
+
+      if (existing) {
+        document.getElementById("mcpModalTitle").textContent = `✎ 编辑外部 MCP 服务 · ${existing.alias}`;
+        document.getElementById("mcpPreviousAlias").value = existing.alias;
+        document.getElementById("mcpModalPresetsRow").style.display = "none";
+        document.getElementById("mcpSrvAlias").value = existing.alias;
+        document.getElementById("mcpSrvTransport").value = existing.transport || "stdio";
+        document.getElementById("mcpSrvEnabled").checked = existing.enabled !== false;
+        document.getElementById("mcpSrvCommand").value = existing.command || "";
+        document.getElementById("mcpSrvArgs").value = (existing.args || []).join("\n");
+        document.getElementById("mcpSrvCwd").value = existing.cwd || "";
+        document.getElementById("mcpSrvUrl").value = existing.url || "";
+        document.getElementById("mcpSrvHeadersEnv").value = Object.entries(existing.headers_env || {})
+          .map(([k, v]) => `${k}=${v}`).join("\n");
+        document.getElementById("mcpSrvEnvAllow").value = (existing.env_allowlist || []).join(", ");
+        document.getElementById("mcpSrvTimeout").value = String(existing.timeout_sec || 30);
+        document.getElementById("mcpSrvToolAllow").value = (existing.tool_allowlist || []).join(", ");
+        document.getElementById("mcpSrvToolDeny").value = (existing.tool_denylist || []).join(", ");
+        const roles = new Set(existing.allowed_roles || []);
+        document.querySelectorAll("#mcpRoleChecks input[type='checkbox']").forEach((cb) => {
+          cb.checked = roles.has(cb.value);
+        });
+        const savedKeys = existing.env_keys || [];
+        const hintEl = document.getElementById("mcpSavedEnvHint");
+        const clearWrap = document.getElementById("mcpClearSavedEnvWrap");
+        if (savedKeys.length > 0) {
+          hintEl.style.display = "block";
+          hintEl.textContent = "已保存静态键（留空将自动保留）：" + savedKeys.map((k) => `${k}=${(existing.masked_env || {})[k] || "***"}`).join(" , ");
+          clearWrap.style.display = "inline-flex";
+        } else {
+          hintEl.style.display = "none";
+          clearWrap.style.display = "none";
+        }
+      } else {
+        document.getElementById("mcpModalTitle").textContent = "＋ 新增外部 MCP 服务";
+        document.getElementById("mcpPreviousAlias").value = "";
+        document.getElementById("mcpModalPresetsRow").style.display = "block";
+        document.getElementById("mcpServerForm").reset();
+        document.getElementById("mcpSrvEnabled").checked = true;
+        document.getElementById("mcpSrvTimeout").value = "30";
+        document.getElementById("mcpSavedEnvHint").style.display = "none";
+        document.getElementById("mcpClearSavedEnvWrap").style.display = "none";
+        document.querySelectorAll("#mcpRoleChecks input[type='checkbox']").forEach((cb) => {
+          cb.checked = ["architect", "critic", "coder"].includes(cb.value);
+        });
+        if (presetObj) fillMcpModalFromPreset(presetObj);
+      }
+      syncMcpTransportFields();
+      document.getElementById("mcpServerModal").classList.add("open");
+    }
+
+    function collectMcpModalPayload() {
+      const roles = Array.from(document.querySelectorAll("#mcpRoleChecks input[type='checkbox']:checked"))
+        .map((cb) => cb.value);
+      const prev = document.getElementById("mcpPreviousAlias").value.trim();
+      return {
+        alias: document.getElementById("mcpSrvAlias").value.trim(),
+        previous_alias: prev || null,
+        transport: document.getElementById("mcpSrvTransport").value,
+        enabled: document.getElementById("mcpSrvEnabled").checked,
+        command: document.getElementById("mcpSrvCommand").value.trim(),
+        args: parseMcpArgsInput(document.getElementById("mcpSrvArgs").value),
+        cwd: document.getElementById("mcpSrvCwd").value.trim() || null,
+        url: document.getElementById("mcpSrvUrl").value.trim() || null,
+        headers_env: parseKeyValueLines(document.getElementById("mcpSrvHeadersEnv").value),
+        env_allowlist: parseCsvOrLines(document.getElementById("mcpSrvEnvAllow").value),
+        env_updates: parseKeyValueLines(document.getElementById("mcpSrvStaticEnv").value),
+        replace_env: document.getElementById("mcpReplaceEnvChk").checked,
+        allowed_roles: roles,
+        tool_allowlist: parseCsvOrLines(document.getElementById("mcpSrvToolAllow").value),
+        tool_denylist: parseCsvOrLines(document.getElementById("mcpSrvToolDeny").value),
+        timeout_sec: Number.parseFloat(document.getElementById("mcpSrvTimeout").value) || 30.0,
+      };
+    }
+
+    function openMcpImportModal() {
+      document.getElementById("mcpImportError").textContent = "";
+      document.getElementById("mcpImportModal").classList.add("open");
+      document.getElementById("mcpImportJsonInput").focus();
+    }
+
+    document.getElementById("refreshMcpBtn")?.addEventListener("click", fetchMcpStatus);
+    document.getElementById("mcpBindActiveWorkspaceChk")?.addEventListener("change", fetchMcpStatus);
+    document.getElementById("openMcpAddServerBtn")?.addEventListener("click", () => openMcpServerModal());
+    document.getElementById("openMcpImportModalBtn")?.addEventListener("click", openMcpImportModal);
+    document.getElementById("mcpSrvTransport")?.addEventListener("change", syncMcpTransportFields);
+    document.getElementById("cancelMcpModalBtn")?.addEventListener("click", () => {
+      document.getElementById("mcpServerModal").classList.remove("open");
+    });
+    document.getElementById("cancelMcpImportBtn")?.addEventListener("click", () => {
+      document.getElementById("mcpImportModal").classList.remove("open");
+    });
+
+    document.getElementById("mcpSnippetTabs")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-snippet-key]");
+      if (!btn) return;
+      activeMcpSnippetKey = btn.dataset.snippetKey;
+      renderActiveMcpSnippet();
+    });
+
+    document.getElementById("copyMcpSnippetBtn")?.addEventListener("click", async () => {
+      const txt = document.getElementById("mcpSnippetBox")?.textContent || "";
+      const btn = document.getElementById("copyMcpSnippetBtn");
+      try {
+        await navigator.clipboard.writeText(txt);
+        if (btn) {
+          const orig = btn.textContent;
+          btn.textContent = "✓ 已复制";
+          setTimeout(() => { btn.textContent = orig; }, 1600);
+        }
+      } catch {
+        alert("复制失败，请手动选中下方代码块复制。");
+      }
+    });
+
+    document.getElementById("runMcpSelfTestBtn")?.addEventListener("click", async () => {
+      const box = document.getElementById("mcpSelfTestBox");
+      if (!box) return;
+      box.innerHTML = `<div class="mcp-probe-drawer" style="color:var(--cyan);">⏳ 正在自检本机 Agentic SWE MCP Server...</div>`;
+      try {
+        const resp = await fetch("/api/mcp/self_test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          box.innerHTML = `<div class="mcp-probe-drawer err">❌ 自检异常：${escapeHtml(data.error || resp.status)}</div>`;
+          return;
+        }
+        const toolChips = (data.tools || []).map((t) => `<code class="mono" style="color:#93c5fd;margin-right:6px;">${escapeHtml(t.name)}</code>`).join("");
+        const resChips = (data.resources || []).map((r) => `<code class="mono" style="color:#86efac;margin-right:6px;">${escapeHtml(r.uri)}</code>`).join("");
+        box.innerHTML = `
+          <div class="mcp-probe-drawer ok">
+            <div><strong style="color:#86efac;">✅ 本机 SWE MCP Server 自检通过 (${escapeHtml(data.latency_ms)} ms)</strong> · 协议 ${escapeHtml(data.protocol_version)} · 默认工作区 <code class="mono">${escapeHtml(data.workspace_root)}</code></div>
+            <div style="margin-top:5px;">暴露工具：${toolChips}</div>
+            <div style="margin-top:3px;">暴露资源：${resChips}</div>
+          </div>
+        `;
+      } catch (err) {
+        box.innerHTML = `<div class="mcp-probe-drawer err">❌ 请求失败：${escapeHtml(String(err))}</div>`;
+      }
+    });
+
+    document.getElementById("mcpClientsGrid")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-mcp-client-action]");
+      if (!btn || btn.disabled) return;
+      const action = btn.dataset.mcpClientAction;
+      const clientId = btn.dataset.clientId;
+      const bindWs = Boolean(document.getElementById("mcpBindActiveWorkspaceChk")?.checked);
+      btn.disabled = true;
+      try {
+        const resp = await fetch("/api/mcp/clients/configure", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ client_id: clientId, action, bind_workspace: bindWs }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          alert((action === "remove" ? "移除接入失败：" : "一键接入失败：") + (data.error || resp.status));
+          return;
+        }
+        if (data.snapshot) renderMcpCenter(data.snapshot);
+        else await fetchMcpStatus();
+      } catch (err) {
+        alert("操作失败：" + String(err));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.addEventListener("click", (e) => {
+      const chip = e.target.closest("button[data-mcp-preset-idx]");
+      if (!chip) return;
+      const presets = currentMcpSnapshot?.external_servers?.presets || [];
+      const preset = presets[Number(chip.dataset.mcpPresetIdx)];
+      if (!preset) return;
+      if (document.getElementById("mcpServerModal")?.classList.contains("open")) {
+        fillMcpModalFromPreset(preset);
+      } else {
+        openMcpServerModal(null, preset);
+      }
+    });
+
+    document.getElementById("mcpExternalServersContainer")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-mcp-srv-action]");
+      if (!btn || btn.disabled) return;
+      const action = btn.dataset.mcpSrvAction;
+      const alias = btn.dataset.alias;
+      if (!alias) return;
+
+      if (action === "edit") {
+        openMcpServerModal(alias);
+        return;
+      }
+      if (action === "delete") {
+        if (!confirm(`确定删除外部 MCP 服务「${alias}」吗？`)) return;
+        btn.disabled = true;
+        try {
+          const resp = await fetch("/api/mcp/servers/delete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ alias }),
+          });
+          const data = await resp.json();
+          if (!resp.ok) { alert("删除失败：" + (data.error || resp.status)); return; }
+          delete mcpProbeResults[alias];
+          if (data.snapshot) renderMcpCenter(data.snapshot);
+        } finally {
+          btn.disabled = false;
+        }
+        return;
+      }
+      if (action === "toggle") {
+        const nextEnabled = btn.dataset.nextEnabled === "1";
+        btn.disabled = true;
+        try {
+          const resp = await fetch("/api/mcp/servers/toggle", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ alias, enabled: nextEnabled }),
+          });
+          const data = await resp.json();
+          if (!resp.ok) { alert("切换状态失败：" + (data.error || resp.status)); return; }
+          if (data.snapshot) renderMcpCenter(data.snapshot);
+        } finally {
+          btn.disabled = false;
+        }
+        return;
+      }
+      if (action === "probe") {
+        mcpProbeResults[alias] = { loading: true };
+        renderMcpCenter(currentMcpSnapshot);
+        try {
+          const resp = await fetch("/api/mcp/servers/probe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ alias, timeout_sec: 15.0 }),
+          });
+          const data = await resp.json();
+          mcpProbeResults[alias] = resp.ok ? data : { ok: false, error: data.error || `HTTP ${resp.status}` };
+        } catch (err) {
+          mcpProbeResults[alias] = { ok: false, error: String(err) };
+        }
+        renderMcpCenter(currentMcpSnapshot);
+      }
+    });
+
+    document.getElementById("probeDraftMcpBtn")?.addEventListener("click", async () => {
+      const errEl = document.getElementById("mcpModalError");
+      const probeBox = document.getElementById("mcpModalProbeResult");
+      errEl.textContent = "";
+      const draft = collectMcpModalPayload();
+      if (!draft.alias) {
+        errEl.textContent = "请先填写服务别名";
+        return;
+      }
+      probeBox.innerHTML = renderProbeDrawerHtml({ loading: true });
+      try {
+        const resp = await fetch("/api/mcp/servers/probe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ alias: draft.previous_alias || draft.alias, draft, timeout_sec: 15.0 }),
+        });
+        const data = await resp.json();
+        probeBox.innerHTML = renderProbeDrawerHtml(resp.ok ? data : { ok: false, error: data.error || `HTTP ${resp.status}` });
+      } catch (err) {
+        probeBox.innerHTML = renderProbeDrawerHtml({ ok: false, error: String(err) });
+      }
+    });
+
+    document.getElementById("mcpServerForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("mcpModalError");
+      errEl.textContent = "";
+      const payload = collectMcpModalPayload();
+      try {
+        const resp = await fetch("/api/mcp/servers/upsert", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          errEl.textContent = data.error || "保存 MCP 服务失败";
+          return;
+        }
+        document.getElementById("mcpServerModal").classList.remove("open");
+        if (data.snapshot) renderMcpCenter(data.snapshot);
+        else await fetchMcpStatus();
+      } catch (err) {
+        errEl.textContent = "请求失败：" + String(err);
+      }
+    });
+
+    document.getElementById("fillDemoMcpJsonBtn")?.addEventListener("click", () => {
+      document.getElementById("mcpImportJsonInput").value = JSON.stringify({
+        mcpServers: {
+          context7: {
+            command: "npx",
+            args: ["-y", "@upstash/context7-mcp"],
+          },
+        },
+      }, null, 2);
+    });
+
+    document.getElementById("mcpImportForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("mcpImportError");
+      errEl.textContent = "";
+      const raw_json = document.getElementById("mcpImportJsonInput").value.trim();
+      const default_roles = Array.from(document.querySelectorAll("#mcpImportRoleChecks input[type='checkbox']:checked"))
+        .map((cb) => cb.value);
+      const overwrite = document.getElementById("mcpImportOverwriteChk").checked;
+      try {
+        const resp = await fetch("/api/mcp/servers/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ raw_json, default_roles, overwrite }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          errEl.textContent = data.error || "解析导入失败";
+          return;
+        }
+        document.getElementById("mcpImportModal").classList.remove("open");
+        document.getElementById("mcpImportJsonInput").value = "";
+        if (data.snapshot) renderMcpCenter(data.snapshot);
+        else await fetchMcpStatus();
+      } catch (err) {
+        errEl.textContent = "请求失败：" + String(err);
+      }
+    });
 
     // === Global Settings Modal (全局配置与工作站语言规则) ===
     function syncGlobalSettingsForm(cfg) {

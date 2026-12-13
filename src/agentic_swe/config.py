@@ -357,6 +357,50 @@ class MCPRegistry(BaseModel):
             raise TypeError(f"Invalid MCP configuration root in {target} (expected mapping).")
         return cls.model_validate(raw)
 
+    def to_yaml_dict(self) -> dict[str, object]:
+        """Serialize registry cleanly into the standard mcp_servers.yaml dictionary format."""
+        servers_out: dict[str, object] = {}
+        for alias, cfg in self.servers.items():
+            dumped = cfg.model_dump(exclude={"alias"}, exclude_none=True)
+            if cfg.transport == "stdio":
+                dumped.pop("url", None)
+                if not cfg.headers_env:
+                    dumped.pop("headers_env", None)
+            else:
+                if not cfg.command:
+                    dumped.pop("command", None)
+                if not cfg.args:
+                    dumped.pop("args", None)
+                if not cfg.env:
+                    dumped.pop("env", None)
+                if not cfg.env_allowlist:
+                    dumped.pop("env_allowlist", None)
+            if not cfg.env:
+                dumped.pop("env", None)
+            if not cfg.tool_allowlist:
+                dumped.pop("tool_allowlist", None)
+            servers_out[alias] = dumped
+        return {"servers": servers_out}
+
+    def save_yaml(self, path: str | Path) -> Path:
+        """Persist configured external MCP servers atomically to mcp_servers.yaml."""
+        target = Path(path).resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        header = (
+            "# Agentic SWE External MCP Servers Configuration\n"
+            "# Managed via Cockpit MCP Integration Center or manual edit.\n\n"
+        )
+        dumped = yaml.safe_dump(
+            self.to_yaml_dict(),
+            sort_keys=False,
+            allow_unicode=True,
+            default_flow_style=False,
+        )
+        tmp.write_text(header + dumped, encoding="utf-8")
+        tmp.replace(target)
+        return target
+
 
 class AppConfig(BaseModel):
     """Top-level application configuration."""

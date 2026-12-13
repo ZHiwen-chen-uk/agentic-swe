@@ -22,6 +22,7 @@ from agentic_swe.mcp.protocol import (
 if TYPE_CHECKING:
     from agentic_swe.mcp.bridge import MCPToolBridge
     from agentic_swe.mcp.client import MCPClientSession
+    from agentic_swe.mcp.manager import MCPIntegrationManager
     from agentic_swe.mcp.server import AgenticSWEMCPServer, create_mcp_server
     from agentic_swe.mcp.workbench import MCPWorkbenchService
 
@@ -32,6 +33,7 @@ __all__ = [
     "MCPCallToolResult",
     "MCPClientSession",
     "MCPError",
+    "MCPIntegrationManager",
     "MCPResourceContent",
     "MCPResourceSpec",
     "MCPResourceTemplateSpec",
@@ -55,6 +57,10 @@ def __getattr__(name: str) -> Any:
         from agentic_swe.mcp.client import MCPClientSession
 
         return MCPClientSession
+    if name == "MCPIntegrationManager":
+        from agentic_swe.mcp.manager import MCPIntegrationManager
+
+        return MCPIntegrationManager
     if name in ("AgenticSWEMCPServer", "create_mcp_server"):
         from agentic_swe.mcp import server
 
