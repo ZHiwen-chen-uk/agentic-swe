@@ -16,6 +16,7 @@ from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.dashboard.server import DashboardApp, DashboardServer
 from agentic_swe.desktop import find_windows_app_browser, launch_desktop_window
 from agentic_swe.knowledge.wiki_manager import WikiManager
+from tests.cockpit_assets import cockpit_bundle
 
 
 def test_steering_controller_pause_resume_hint_and_abort() -> None:
@@ -349,7 +350,7 @@ def test_cockpit_roster_extensible_ai_slot_folder_picker_and_ui_elements(tmp_pat
     app = DashboardApp(billing, runtime=runtime)
 
     # 1. Verify redesigned HTML includes Billing Wheel, Codex Composer, Auto-Expanding Pixel Studio & Cubicles (without redundant role button)
-    html = app.handle("GET", "/").text
+    html = cockpit_bundle(app)
     assert "billingWheelSvg" in html
     assert "composerInput" in html
     assert "headerPickFolderBtn" in html

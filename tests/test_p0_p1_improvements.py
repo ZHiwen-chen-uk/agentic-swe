@@ -26,6 +26,7 @@ from agentic_swe.orchestrator.run_context import build_role_executor
 from agentic_swe.tools.docker_executor import DockerExecutor
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy, validate_shell_command_policy
+from tests.cockpit_assets import cockpit_bundle
 
 
 def test_p0_shared_runtime_and_sensitive_path_exclusions(tmp_path: Path) -> None:
@@ -215,7 +216,7 @@ def test_p0_dashboard_session_token_loopback_guard_workspace_allowlist_and_audit
 
     # 1. Auth token injected into HTML & enforced on mutating POST/DELETE routes
     app = DashboardApp(service, runtime=runtime, auth_token="tok-local-123")
-    html = app.handle("GET", "/").text
+    html = cockpit_bundle(app)
     assert '<meta name="cockpit-token" content="tok-local-123">' in html
     assert "X-Cockpit-Token" in html
 

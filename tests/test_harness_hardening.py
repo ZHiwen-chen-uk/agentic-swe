@@ -51,6 +51,7 @@ from agentic_swe.orchestrator.pipeline import PipelineConfig, SerialPipeline
 from agentic_swe.tools.executor import LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy, get_tool_definitions_for_policy
 from agentic_swe.tools.scrubber import resolve_console_python, win_subprocess_kwargs
+from tests.cockpit_assets import cockpit_bundle, cockpit_source_text
 
 
 def _collect_keys_recursive(obj: Any) -> set[str]:
@@ -678,14 +679,7 @@ def test_read_only_audit_mode_and_cockpit_agent_traces(tmp_path: Path) -> None:
     assert gate.verify().passed is True
 
     # Verify Edit mode banner, Agent Inspector modal, and rich formatting hooks exist in index.html
-    html = (
-        Path(__file__).resolve().parents[1]
-        / "src"
-        / "agentic_swe"
-        / "dashboard"
-        / "static"
-        / "index.html"
-    ).read_text(encoding="utf-8")
+    html = cockpit_source_text()
     for token in (
         'id="toggleEditModeBtn"',
         'id="studioEditBanner"',
@@ -968,7 +962,7 @@ def test_cockpit_budget_apis_mid_run_pause_dialog_and_ui_tokens(tmp_path: Path) 
     assert "BUDGET_INCREASED" in ev_types
 
     # 3. Verify UI contains pre-run budget input, live pill, approval handler & VIP default 20
-    html = app.handle("GET", "/").text
+    html = cockpit_bundle(app)
     for token in (
         'id="optBudgetUsd"',
         'id="liveBudgetPill"',
@@ -1178,7 +1172,7 @@ def test_dual_perspective_read_only_audit_with_critic_and_swap_api(tmp_path: Pat
     assert cfg.registry.roles["critic"].primary == crit_before
 
     # Verify UI contains the Executive Swap button & handler
-    html = app.handle("GET", "/").text
+    html = cockpit_bundle(app)
     for token in (
         'id="swapExecRolesBtn"',
         "swapExecutiveRoles",
@@ -1516,7 +1510,7 @@ def test_global_settings_persistence_prompt_injection_and_cockpit_apis(tmp_path:
     assert r_reset.json()["settings"]["enforce_chinese_ui_descriptions"] is True
 
     # 4. Verify Cockpit HTML contains Global Settings UI window & hooks
-    html = app.handle("GET", "/").text
+    html = cockpit_bundle(app)
     for token in (
         'id="openGlobalSettingsBtn"',
         'id="globalSettingsModal"',

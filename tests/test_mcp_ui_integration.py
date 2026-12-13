@@ -19,6 +19,7 @@ from agentic_swe.config import (
 from agentic_swe.core.billing import BillingCalibrationStore, BillingService
 from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.dashboard.server import DashboardApp
+from tests.cockpit_assets import cockpit_bundle
 
 _MINI_STDIO_SERVER = textwrap.dedent(
     """\
@@ -124,7 +125,7 @@ def _build_test_dashboard(tmp_path: Path) -> tuple[DashboardApp, CockpitRuntime,
 def test_mcp_ui_html_and_auth_protection(tmp_path: Path) -> None:
     app, _rt, _home, _proj = _build_test_dashboard(tmp_path)
 
-    html = app.handle("GET", "/").text
+    html = cockpit_bundle(app)
     assert 'id="view-mcp"' in html
     assert 'id="headerMcpBtn"' in html
     assert 'id="mcpServerModal"' in html

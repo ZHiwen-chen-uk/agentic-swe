@@ -25,6 +25,7 @@ from agentic_swe.dashboard.server import DashboardApp
 from agentic_swe.knowledge.wiki_manager import WikiManager
 from agentic_swe.orchestrator.gates import IntegrationGateConfig
 from agentic_swe.orchestrator.pipeline import PipelineConfig, SerialPipeline
+from tests.cockpit_assets import cockpit_bundle
 
 
 def test_cli_output_parsers_and_rate_limit_classification() -> None:
@@ -521,7 +522,7 @@ def test_dashboard_cli_workers_endpoints_and_ui_elements(tmp_path: Path) -> None
     assert roster_resp.json()["cli_workers"]["routing_mode"] == "api_first"
 
     # 5. Cockpit HTML contains all new VIP CLI seats, priority toggle & side-facing QA layout
-    html = app.handle("GET", "/").text
+    html = cockpit_bundle(app)
     for token in (
         "cliSeatModal",
         "wheelVipStrip",

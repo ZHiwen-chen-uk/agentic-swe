@@ -26,6 +26,7 @@ from agentic_swe.core.hud_accounts import (
 from agentic_swe.core.hud_ledger import AgentHudService, HudSqliteLedger
 from agentic_swe.dashboard.run_manager import CockpitRuntime
 from agentic_swe.dashboard.server import DashboardApp
+from tests.cockpit_assets import cockpit_bundle
 
 
 def _make_test_registry() -> ModelsRegistry:
@@ -596,7 +597,7 @@ def test_dashboard_hud_endpoints_and_proactive_cli_seat_failover(tmp_path: Path)
         os.environ.pop("OPENROUTER_API_KEY", None)
 
     # Verify Cockpit HTML contains upgraded Agent HUD elements
-    html = app.handle("GET", "/").text
+    html = cockpit_bundle(app)
     for expected_id in (
         "agentHudEdgeDock",
         "hudHoverPopover",

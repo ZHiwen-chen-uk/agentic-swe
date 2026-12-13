@@ -50,6 +50,25 @@ logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _MAX_BODY_BYTES = 65_536
+_STATIC_CONTENT_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+}
+
+
+def _load_static_assets(static_dir: Path) -> dict[str, tuple[str, bytes]]:
+    """Read the Cockpit's CSS/JS files once, keyed by URL path (``/static/js/core.js``).
+
+    Only files present at startup are served, so request paths never touch the filesystem.
+    """
+    assets: dict[str, tuple[str, bytes]] = {}
+    if not static_dir.is_dir():
+        return assets
+    for f in sorted(static_dir.rglob("*")):
+        ctype = _STATIC_CONTENT_TYPES.get(f.suffix.lower())
+        if ctype and f.is_file():
+            assets["/static/" + f.relative_to(static_dir).as_posix()] = (ctype, f.read_bytes())
+    return assets
 
 
 class CalibrateRequest(BaseModel):
@@ -317,6 +336,7 @@ class DashboardApp:
             if b"</head>" in raw_html:
                 raw_html = raw_html.replace(b"</head>", meta_tag, 1)
         self._html_bytes = raw_html
+        self._static_assets = _load_static_assets(_STATIC_DIR)
         self._mcp_server: Any = None
 
     def _build_enriched_billing(
@@ -417,6 +437,13 @@ class DashboardApp:
                     status=int(HTTPStatus.OK),
                     content_type="text/html; charset=utf-8",
                     body=self._html_bytes,
+                )
+            if path.startswith("/static/"):
+                asset = self._static_assets.get(path)
+                if asset is None:
+                    return self._json_resp(HTTPStatus.NOT_FOUND, {"error": "Not found."})
+                return DashboardResponse(
+                    status=int(HTTPStatus.OK), content_type=asset[0], body=asset[1]
                 )
             if path == "/api/health":
                 return self._json_resp(HTTPStatus.OK, {"ok": True, "version": __version__})

@@ -25,6 +25,7 @@ from agentic_swe.knowledge.workspace_memory import (
     workspace_storage_key,
 )
 from agentic_swe.orchestrator.pipeline import SerialPipeline
+from tests.cockpit_assets import cockpit_bundle, cockpit_source_text
 
 
 def _seed_project_dir(base: Path, name: str) -> Path:
@@ -381,14 +382,7 @@ def test_start_run_blocks_parent_directory_and_startup_auto_redirects_to_child(
     assert str(child.resolve()) in saved_recents
 
     # 5. Cockpit HTML includes the interactive workspace confirmation modal
-    index_html = (
-        Path(__file__).resolve().parents[1]
-        / "src"
-        / "agentic_swe"
-        / "dashboard"
-        / "static"
-        / "index.html"
-    ).read_text(encoding="utf-8")
+    index_html = cockpit_source_text()
     assert 'id="workspaceConfirmModal"' in index_html
     assert "WORKSPACE_CONFIRMATION_REQUIRED" in index_html
 
@@ -550,7 +544,7 @@ def test_multi_session_per_project_lifecycle_and_legacy_migration(tmp_path: Path
     assert r_del1.json()["status"]["chat_messages"] == []
 
     # 8. Cockpit HTML contains multi-session controls & bottom-left HUD dock
-    html = app.handle("GET", "/").text
+    html = cockpit_bundle(app)
     for expected_id in (
         "headerNewSessionBtn",
         "activeSessionPill",

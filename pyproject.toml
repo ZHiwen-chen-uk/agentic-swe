@@ -46,7 +46,7 @@ agentic-swe-mcp = "agentic_swe.mcp.server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"agentic_swe.dashboard" = ["static/*.html"]
+"agentic_swe.dashboard" = ["static/*.html", "static/*.css", "static/js/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
