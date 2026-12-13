@@ -16,6 +16,7 @@ import os
 import re
 import tempfile
 import threading
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -294,6 +295,23 @@ def inspect_workspace_directory(workspace_root: str | Path) -> WorkspaceInspecti
     )
 
 
+_DEFAULT_SESSION_TITLES: frozenset[str] = frozenset({"", "新会话", "默认会话"})
+
+
+def _new_session_id() -> str:
+    return f"sess_{uuid.uuid4().hex[:10]}"
+
+
+def _derive_session_title(text: str, default: str = "新会话") -> str:
+    first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    if not first_line:
+        return default
+    cleaned = re.sub(r"\s+", " ", first_line).strip()
+    if len(cleaned) <= 28:
+        return cleaned
+    return cleaned[:27].rstrip() + "…"
+
+
 class WorkspaceChatBubble(BaseModel):
     """Single persisted chat message in a project's workbench thread."""
 
@@ -302,6 +320,22 @@ class WorkspaceChatBubble(BaseModel):
     cls: str = ""
     event_key: str = ""
     timestamp: str = Field(default_factory=_utc_now)
+
+
+class WorkspaceChatSession(BaseModel):
+    """Single conversation / execution thread belonging to a project workspace."""
+
+    session_id: str = Field(default_factory=_new_session_id)
+    title: str = "新会话"
+    created_at: str = Field(default_factory=_utc_now)
+    updated_at: str = Field(default_factory=_utc_now)
+    last_run_id: str | None = None
+    last_state_path: str | None = None
+    last_events_path: str | None = None
+    last_error: str | None = None
+    last_status: str = "idle"
+    agent_traces: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    chat_messages: list[WorkspaceChatBubble] = Field(default_factory=list)
 
 
 class WorkspaceRunRecord(BaseModel):
@@ -316,15 +350,18 @@ class WorkspaceRunRecord(BaseModel):
     commit_sha: str | None = None
     cost_usd: float = 0.0
     read_only_audit: bool = False
+    session_id: str | None = None
     updated_at: str = Field(default_factory=_utc_now)
 
 
 class WorkspaceSessionData(BaseModel):
-    """Persisted per-project workbench session & historical task ledger."""
+    """Persisted per-project workbench sessions & historical task ledger."""
 
     workspace_root: str
     workspace_key: str
     updated_at: str = Field(default_factory=_utc_now)
+    active_session_id: str | None = None
+    sessions: list[WorkspaceChatSession] = Field(default_factory=list)
     last_run_id: str | None = None
     last_state_path: str | None = None
     last_events_path: str | None = None
@@ -332,6 +369,90 @@ class WorkspaceSessionData(BaseModel):
     agent_traces: dict[str, dict[str, Any]] = Field(default_factory=dict)
     chat_messages: list[WorkspaceChatBubble] = Field(default_factory=list)
     run_records: list[WorkspaceRunRecord] = Field(default_factory=list)
+
+    def ensure_normalized(self) -> WorkspaceChatSession:
+        """Ensure at least one session exists (migrating legacy flat fields) and sync active pointers."""
+        if not self.sessions:
+            first_user = next(
+                (b.text for b in self.chat_messages if b.cls == "user" and b.text.strip()),
+                "",
+            )
+            has_legacy_data = bool(
+                self.last_run_id
+                or self.last_state_path
+                or self.chat_messages
+                or self.agent_traces
+                or self.last_error
+            )
+            inferred_status = "idle"
+            if self.last_run_id:
+                matched = next(
+                    (r for r in reversed(self.run_records) if r.run_id == self.last_run_id),
+                    None,
+                )
+                inferred_status = matched.status if matched is not None else (
+                    "escalated" if self.last_error else "completed"
+                )
+            initial_title = (
+                _derive_session_title(first_user, "默认会话") if has_legacy_data else "新会话"
+            )
+            migrated = WorkspaceChatSession(
+                session_id=self.active_session_id or "sess_default",
+                title=initial_title,
+                created_at=self.updated_at,
+                updated_at=self.updated_at,
+                last_run_id=self.last_run_id,
+                last_state_path=self.last_state_path,
+                last_events_path=self.last_events_path,
+                last_error=self.last_error,
+                last_status=inferred_status,
+                agent_traces={k: dict(v) for k, v in self.agent_traces.items()},
+                chat_messages=list(self.chat_messages),
+            )
+            self.sessions = [migrated]
+            self.active_session_id = migrated.session_id
+
+        active = next(
+            (s for s in self.sessions if s.session_id == self.active_session_id),
+            None,
+        )
+        if active is None:
+            active = self.sessions[0]
+            self.active_session_id = active.session_id
+        self.sync_active_fields(active)
+        return active
+
+    def sync_active_fields(self, active: WorkspaceChatSession | None = None) -> None:
+        """Mirror active session fields onto top-level legacy attributes for backward compatibility."""
+        target = active or next(
+            (s for s in self.sessions if s.session_id == self.active_session_id),
+            self.sessions[0] if self.sessions else None,
+        )
+        if target is None:
+            return
+        self.active_session_id = target.session_id
+        self.last_run_id = target.last_run_id
+        self.last_state_path = target.last_state_path
+        self.last_events_path = target.last_events_path
+        self.last_error = target.last_error
+        self.agent_traces = {k: dict(v) for k, v in target.agent_traces.items()}
+        self.chat_messages = list(target.chat_messages)
+
+    def resolve_session(
+        self,
+        session_id: str | None = None,
+        *,
+        fallback_active: bool = False,
+    ) -> WorkspaceChatSession:
+        active = self.ensure_normalized()
+        if not session_id:
+            return active
+        found = next((s for s in self.sessions if s.session_id == session_id), None)
+        if found is None:
+            if fallback_active:
+                return active
+            raise KeyError(f"Session '{session_id}' not found in workspace '{self.workspace_root}'.")
+        return found
 
 
 @dataclass(frozen=True)
@@ -393,23 +514,167 @@ class WorkspaceMemoryStore:
                 try:
                     raw = json.loads(handle.session_path.read_text(encoding="utf-8"))
                     if isinstance(raw, dict):
-                        return WorkspaceSessionData.model_validate(raw)
+                        data = WorkspaceSessionData.model_validate(raw)
+                        data.ensure_normalized()
+                        return data
                 except (OSError, json.JSONDecodeError, ValidationError):
                     pass
-            return WorkspaceSessionData(
+            fresh = WorkspaceSessionData(
                 workspace_root=str(handle.workspace_root),
                 workspace_key=handle.workspace_key,
             )
+            fresh.ensure_normalized()
+            return fresh
 
     def save_session(self, session: WorkspaceSessionData) -> None:
         handle = self.for_workspace(session.workspace_root)
         session.workspace_root = str(handle.workspace_root)
         session.workspace_key = handle.workspace_key
         session.updated_at = _utc_now()
-        session.chat_messages = session.chat_messages[-60:]
-        session.run_records = session.run_records[-30:]
+        active = session.ensure_normalized()
+        for item in session.sessions:
+            item.chat_messages = item.chat_messages[-80:]
+        if len(session.sessions) > 40:
+            # Keep active session plus the 39 most recently updated sessions
+            others = sorted(
+                (s for s in session.sessions if s.session_id != active.session_id),
+                key=lambda s: s.updated_at,
+                reverse=True,
+            )[:39]
+            session.sessions = [active, *others]
+        session.sync_active_fields(active)
+        session.chat_messages = session.chat_messages[-80:]
+        session.run_records = session.run_records[-40:]
         with self._lock:
             _atomic_write_json(handle.session_path, session.model_dump())
+
+    @staticmethod
+    def _summarize_chat_session(
+        item: WorkspaceChatSession,
+        *,
+        active_session_id: str | None,
+    ) -> dict[str, Any]:
+        last_msg = item.chat_messages[-1].text if item.chat_messages else ""
+        preview = re.sub(r"\s+", " ", last_msg).strip()[:64]
+        return {
+            "session_id": item.session_id,
+            "title": item.title or "新会话",
+            "created_at": item.created_at,
+            "updated_at": item.updated_at,
+            "last_run_id": item.last_run_id,
+            "last_status": item.last_status,
+            "message_count": len(item.chat_messages),
+            "preview": preview,
+            "is_active": item.session_id == active_session_id,
+        }
+
+    def list_sessions(self, workspace_root: str | Path) -> list[dict[str, Any]]:
+        """Return lightweight summaries for all sessions belonging to `workspace_root`."""
+        with self._lock:
+            sess = self.load_session(workspace_root)
+            ordered = sorted(
+                sess.sessions,
+                key=lambda s: (s.updated_at, s.created_at),
+                reverse=True,
+            )
+            return [
+                self._summarize_chat_session(item, active_session_id=sess.active_session_id)
+                for item in ordered
+            ]
+
+    def get_chat_session(
+        self,
+        workspace_root: str | Path,
+        session_id: str | None = None,
+    ) -> WorkspaceChatSession:
+        with self._lock:
+            sess = self.load_session(workspace_root)
+            return sess.resolve_session(session_id)
+
+    def create_session(
+        self,
+        workspace_root: str | Path,
+        *,
+        title: str = "新会话",
+        activate: bool = True,
+    ) -> WorkspaceChatSession:
+        """Create a brand-new clean conversation thread under `workspace_root`."""
+        cleaned_title = re.sub(r"\s+", " ", (title or "").strip())[:60] or "新会话"
+        with self._lock:
+            sess = self.load_session(workspace_root)
+            now_iso = _utc_now()
+            created = WorkspaceChatSession(
+                session_id=_new_session_id(),
+                title=cleaned_title,
+                created_at=now_iso,
+                updated_at=now_iso,
+                last_status="idle",
+            )
+            sess.sessions.insert(0, created)
+            if activate:
+                sess.active_session_id = created.session_id
+            self.save_session(sess)
+            return created
+
+    def select_session(
+        self,
+        workspace_root: str | Path,
+        session_id: str,
+    ) -> WorkspaceChatSession:
+        """Switch the project's active session to `session_id`."""
+        with self._lock:
+            sess = self.load_session(workspace_root)
+            target = sess.resolve_session(session_id)
+            sess.active_session_id = target.session_id
+            self.save_session(sess)
+            return target
+
+    def rename_session(
+        self,
+        workspace_root: str | Path,
+        session_id: str,
+        title: str,
+    ) -> WorkspaceChatSession:
+        cleaned = re.sub(r"\s+", " ", (title or "").strip())[:60]
+        if not cleaned:
+            raise ValueError("会话名称不能为空。")
+        with self._lock:
+            sess = self.load_session(workspace_root)
+            target = sess.resolve_session(session_id)
+            target.title = cleaned
+            target.updated_at = _utc_now()
+            self.save_session(sess)
+            return target
+
+    def delete_session(
+        self,
+        workspace_root: str | Path,
+        session_id: str,
+    ) -> tuple[WorkspaceChatSession, list[dict[str, Any]]]:
+        """Delete one session from a project; auto-creates a fresh blank session if it was the last one."""
+        with self._lock:
+            sess = self.load_session(workspace_root)
+            _ = sess.resolve_session(session_id)  # Validate exists
+            remaining = [s for s in sess.sessions if s.session_id != session_id]
+            if not remaining:
+                now_iso = _utc_now()
+                fresh = WorkspaceChatSession(
+                    session_id=_new_session_id(),
+                    title="新会话",
+                    created_at=now_iso,
+                    updated_at=now_iso,
+                    last_status="idle",
+                )
+                remaining = [fresh]
+            sess.sessions = remaining
+            if sess.active_session_id == session_id or not any(
+                s.session_id == sess.active_session_id for s in remaining
+            ):
+                newest = max(remaining, key=lambda s: (s.updated_at, s.created_at))
+                sess.active_session_id = newest.session_id
+            self.save_session(sess)
+            active = sess.resolve_session(sess.active_session_id)
+            return active, self.list_sessions(workspace_root)
 
     def append_chat_bubble(
         self,
@@ -419,15 +684,17 @@ class WorkspaceMemoryStore:
         text: str,
         cls: str = "",
         event_key: str = "",
+        session_id: str | None = None,
     ) -> None:
         cleaned = text.strip()
         if not cleaned:
             return
         with self._lock:
             sess = self.load_session(workspace_root)
-            if event_key and any(b.event_key == event_key for b in sess.chat_messages):
+            target = sess.resolve_session(session_id, fallback_active=True)
+            if event_key and any(b.event_key == event_key for b in target.chat_messages):
                 return
-            sess.chat_messages.append(
+            target.chat_messages.append(
                 WorkspaceChatBubble(
                     role_label=role_label,
                     text=cleaned[:8000],
@@ -435,6 +702,9 @@ class WorkspaceMemoryStore:
                     event_key=event_key,
                 )
             )
+            if cls == "user" and target.title in _DEFAULT_SESSION_TITLES:
+                target.title = _derive_session_title(cleaned)
+            target.updated_at = _utc_now()
             self.save_session(sess)
 
     def update_live_pointers(
@@ -446,27 +716,41 @@ class WorkspaceMemoryStore:
         events_path: Path | None,
         last_error: str | None = None,
         agent_traces: dict[str, dict[str, Any]] | None = None,
+        session_id: str | None = None,
+        last_status: str | None = None,
     ) -> None:
         with self._lock:
             sess = self.load_session(workspace_root)
-            sess.last_run_id = run_id
-            sess.last_state_path = str(state_path) if state_path is not None else None
-            sess.last_events_path = str(events_path) if events_path is not None else None
-            sess.last_error = last_error
+            target = sess.resolve_session(session_id, fallback_active=True)
+            target.last_run_id = run_id
+            target.last_state_path = str(state_path) if state_path is not None else None
+            target.last_events_path = str(events_path) if events_path is not None else None
+            target.last_error = last_error
+            if last_status is not None:
+                target.last_status = last_status
             if agent_traces is not None:
-                sess.agent_traces = {k: dict(v) for k, v in agent_traces.items()}
+                target.agent_traces = {k: dict(v) for k, v in agent_traces.items()}
+            target.updated_at = _utc_now()
             self.save_session(sess)
 
-    def clear_active_workbench(self, workspace_root: str | Path) -> WorkspaceSessionData:
-        """Reset active UI session pointers/chat on screen while keeping Wiki, RAG, and run_records."""
+    def clear_active_workbench(
+        self,
+        workspace_root: str | Path,
+        *,
+        session_id: str | None = None,
+    ) -> WorkspaceSessionData:
+        """Reset active session pointers/chat on screen while keeping other sessions, Wiki, RAG, and run_records."""
         with self._lock:
             sess = self.load_session(workspace_root)
-            sess.last_run_id = None
-            sess.last_state_path = None
-            sess.last_events_path = None
-            sess.last_error = None
-            sess.agent_traces = {}
-            sess.chat_messages = []
+            target = sess.resolve_session(session_id, fallback_active=True)
+            target.last_run_id = None
+            target.last_state_path = None
+            target.last_events_path = None
+            target.last_error = None
+            target.last_status = "idle"
+            target.agent_traces = {}
+            target.chat_messages = []
+            target.updated_at = _utc_now()
             self.save_session(sess)
             return sess
 
@@ -487,30 +771,37 @@ class WorkspaceMemoryStore:
         events_path: Path | None = None,
         last_error: str | None = None,
         agent_traces: dict[str, dict[str, Any]] | None = None,
+        session_id: str | None = None,
     ) -> WorkspaceSessionData:
         """Persist run outcome into session.json and auto-update `workspace_history.md` on completion."""
         handle = self.for_workspace(workspace_root)
-        rec = WorkspaceRunRecord(
-            run_id=run_id,
-            goal=goal.strip()[:500],
-            status=status,
-            plan_summary=plan_summary.strip()[:1200],
-            completed_nodes=list(completed_nodes or []),
-            modified_files=sorted(set(modified_files or []))[:40],
-            commit_sha=commit_sha,
-            cost_usd=round(float(cost_usd or 0.0), 6),
-            read_only_audit=read_only_audit,
-        )
         with self._lock:
             sess = self.load_session(handle.workspace_root)
-            sess.last_run_id = run_id
+            target = sess.resolve_session(session_id, fallback_active=True)
+            rec = WorkspaceRunRecord(
+                run_id=run_id,
+                goal=goal.strip()[:500],
+                status=status,
+                plan_summary=plan_summary.strip()[:1200],
+                completed_nodes=list(completed_nodes or []),
+                modified_files=sorted(set(modified_files or []))[:40],
+                commit_sha=commit_sha,
+                cost_usd=round(float(cost_usd or 0.0), 6),
+                read_only_audit=read_only_audit,
+                session_id=target.session_id,
+            )
+            target.last_run_id = run_id
+            target.last_status = status
+            if target.title in _DEFAULT_SESSION_TITLES and goal.strip():
+                target.title = _derive_session_title(goal)
             if state_path is not None:
-                sess.last_state_path = str(state_path)
+                target.last_state_path = str(state_path)
             if events_path is not None:
-                sess.last_events_path = str(events_path)
-            sess.last_error = last_error
+                target.last_events_path = str(events_path)
+            target.last_error = last_error
             if agent_traces is not None:
-                sess.agent_traces = {k: dict(v) for k, v in agent_traces.items()}
+                target.agent_traces = {k: dict(v) for k, v in agent_traces.items()}
+            target.updated_at = _utc_now()
             sess.run_records = [r for r in sess.run_records if r.run_id != run_id] + [rec]
             self.save_session(sess)
 
@@ -611,5 +902,7 @@ class WorkspaceMemoryStore:
             "rag_recent": [e.model_dump() for e in rag_entries[-10:]],
             "run_count": len(sess.run_records),
             "run_records": [r.model_dump() for r in reversed(sess.run_records[-15:])],
+            "session_count": len(sess.sessions),
+            "active_session_id": sess.active_session_id,
             "updated_at": sess.updated_at,
         }

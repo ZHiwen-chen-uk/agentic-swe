@@ -391,3 +391,156 @@ def test_start_run_blocks_parent_directory_and_startup_auto_redirects_to_child(
     ).read_text(encoding="utf-8")
     assert 'id="workspaceConfirmModal"' in index_html
     assert "WORKSPACE_CONFIRMATION_REQUIRED" in index_html
+
+
+def test_multi_session_per_project_lifecycle_and_legacy_migration(tmp_path: Path) -> None:
+    proj_a = _seed_project_dir(tmp_path, "proj_multi_a")
+    proj_b = _seed_project_dir(tmp_path, "proj_multi_b")
+
+    models_yaml = Path(__file__).resolve().parents[1] / "models.yaml"
+    cfg = AppConfig.load(project_root=proj_a, models_yaml=models_yaml)
+    cfg.paths.workspace_root = tmp_path / "cockpit_multi_state"
+    cfg.paths.global_wiki_dir = cfg.paths.workspace_root / "global_wiki"
+    cfg.paths.workspace_root.mkdir(parents=True, exist_ok=True)
+
+    # 1. Seed a legacy flat session.json (no `sessions` list) for proj_a -> must auto-migrate
+    store = WorkspaceMemoryStore(
+        cfg.paths.workspace_root / "projects",
+        global_wiki_dir=cfg.paths.global_wiki_dir,
+    )
+    handle_a = store.for_workspace(proj_a)
+    handle_a.session_path.parent.mkdir(parents=True, exist_ok=True)
+    handle_a.session_path.write_text(
+        json.dumps(
+            {
+                "workspace_root": str(proj_a.resolve()),
+                "workspace_key": handle_a.workspace_key,
+                "last_run_id": "run_legacy_1",
+                "chat_messages": [
+                    {"role_label": "你 (研发目标)", "text": "优化数据库连接池超时逻辑", "cls": "user"}
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    billing = BillingService.from_app_config(cfg)
+    runtime = CockpitRuntime(app_config=cfg, billing_service=billing)
+    app = DashboardApp(billing, runtime=runtime, auth_token="tok_sess")
+    headers = {"X-Cockpit-Token": "tok_sess"}
+
+    status0 = app.handle("GET", "/api/cockpit/status").json()
+    assert status0["active_session_id"] is not None
+    assert "优化数据库连接池" in status0["active_session_title"]
+    assert len(status0["sessions"]) == 1
+    first_sid = status0["active_session_id"]
+    assert status0["chat_messages"][0]["text"] == "优化数据库连接池超时逻辑"
+
+    # 2. Create a 2nd session under the SAME project -> fresh empty chat while preserving session 1
+    r_create = app.handle(
+        "POST",
+        "/api/sessions/create",
+        json.dumps({"workspace_root": str(proj_a)}).encode("utf-8"),
+        headers=headers,
+    )
+    assert r_create.status == 200
+    created_data = r_create.json()
+    second_sid = created_data["session_id"]
+    assert second_sid != first_sid
+    assert len(created_data["sessions"]) == 2
+    assert created_data["status"]["chat_messages"] == []
+    assert created_data["status"]["active_run_id"] is None
+
+    # Append distinct chat & run pointer to session 2 -> auto-derives title from user message
+    runtime.workspace_memory.append_chat_bubble(
+        proj_a,
+        role_label="你 (研发目标)",
+        text="重构前端权限路由守卫",
+        cls="user",
+        session_id=second_sid,
+    )
+    runtime.workspace_memory.record_run_outcome(
+        proj_a,
+        run_id="run_sess2",
+        goal="重构前端权限路由守卫",
+        status="completed",
+        plan_summary="路由守卫已完成。",
+        session_id=second_sid,
+    )
+
+    # 3. Switch back to session 1 inside proj_a -> restores session 1 chat & run_id cleanly
+    r_sel1 = app.handle(
+        "POST",
+        "/api/sessions/select",
+        json.dumps({"workspace_root": str(proj_a), "session_id": first_sid}).encode("utf-8"),
+        headers=headers,
+    )
+    assert r_sel1.status == 200
+    sel1_data = r_sel1.json()
+    assert sel1_data["status"]["active_session_id"] == first_sid
+    assert sel1_data["status"]["active_run_id"] == "run_legacy_1"
+    assert sel1_data["status"]["chat_messages"][0]["text"] == "优化数据库连接池超时逻辑"
+
+    # 4. Rename session 2
+    r_ren = app.handle(
+        "POST",
+        "/api/sessions/rename",
+        json.dumps(
+            {"workspace_root": str(proj_a), "session_id": second_sid, "title": "路由守卫重构"}
+        ).encode("utf-8"),
+        headers=headers,
+    )
+    assert r_ren.status == 200
+    assert r_ren.json()["title"] == "路由守卫重构"
+
+    # 5. Create a session under proj_b and verify project_sessions lists BOTH projects' trees
+    r_b = app.handle(
+        "POST",
+        "/api/sessions/create",
+        json.dumps({"workspace_root": str(proj_b), "title": "Beta 性能压测"}).encode("utf-8"),
+        headers=headers,
+    )
+    assert r_b.status == 200
+    b_sid = r_b.json()["session_id"]
+    st_both = app.handle("GET", "/api/cockpit/status").json()
+    assert str(proj_a.resolve()) in st_both["project_sessions"]
+    assert str(proj_b.resolve()) in st_both["project_sessions"]
+    assert len(st_both["project_sessions"][str(proj_a.resolve())]) == 2
+    assert any(s["session_id"] == b_sid for s in st_both["project_sessions"][str(proj_b.resolve())])
+
+    # 6. Jump directly from proj_b into session 2 of proj_a via /api/sessions/select
+    r_jump = app.handle(
+        "POST",
+        "/api/sessions/select",
+        json.dumps({"workspace_root": str(proj_a), "session_id": second_sid}).encode("utf-8"),
+        headers=headers,
+    )
+    assert r_jump.status == 200
+    jump_st = r_jump.json()["status"]
+    assert Path(jump_st["workspace_root"]).resolve() == proj_a.resolve()
+    assert jump_st["active_session_id"] == second_sid
+    assert jump_st["active_session_title"] == "路由守卫重构"
+    assert jump_st["chat_messages"][0]["text"] == "重构前端权限路由守卫"
+
+    # 7. Deleting active session switches cleanly to remaining session; deleting last auto-creates blank
+    r_del2 = app.handle(
+        "POST",
+        "/api/sessions/delete",
+        json.dumps({"workspace_root": str(proj_a), "session_id": second_sid}).encode("utf-8"),
+        headers=headers,
+    )
+    assert r_del2.status == 200
+    assert r_del2.json()["active_session_id"] == first_sid
+    assert len(r_del2.json()["sessions"]) == 1
+
+    r_del1 = app.handle(
+        "POST",
+        "/api/sessions/delete",
+        json.dumps({"workspace_root": str(proj_a), "session_id": first_sid}).encode("utf-8"),
+        headers=headers,
+    )
+    assert r_del1.status == 200
+    assert r_del1.json()["active_session_id"] != first_sid
+    assert len(r_del1.json()["sessions"]) == 1
+    assert r_del1.json()["status"]["chat_messages"] == []

@@ -64,6 +64,7 @@ class CalibrateRequest(BaseModel):
 class StartRunRequest(BaseModel):
     goal: str = Field(..., min_length=1)
     workspace_root: str = Field(..., min_length=1)
+    session_id: str | None = None
     topology_mode: TopologyMode = "auto"
     enable_parallel: bool = True
     enable_critic: bool = True
@@ -176,6 +177,28 @@ class WorkspacePickRequest(BaseModel):
 class WorkspaceSelectRequest(BaseModel):
     workspace_root: str = Field(..., min_length=1)
     remove_previous: str | None = None
+    session_id: str | None = None
+
+
+class SessionCreateRequest(BaseModel):
+    workspace_root: str | None = None
+    title: str = Field(default="新会话", max_length=80)
+
+
+class SessionSelectRequest(BaseModel):
+    workspace_root: str = Field(..., min_length=1)
+    session_id: str = Field(..., min_length=1, max_length=80)
+
+
+class SessionRenameRequest(BaseModel):
+    workspace_root: str = Field(..., min_length=1)
+    session_id: str = Field(..., min_length=1, max_length=80)
+    title: str = Field(..., min_length=1, max_length=80)
+
+
+class SessionDeleteRequest(BaseModel):
+    workspace_root: str = Field(..., min_length=1)
+    session_id: str = Field(..., min_length=1, max_length=80)
 
 
 class ConfigureCLIWorkerRequest(BaseModel):
@@ -430,6 +453,20 @@ class DashboardApp:
                 except ValueError as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
+            if path == "/api/sessions":
+                if self.runtime is None:
+                    return self._json_resp(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "Cockpit runtime not configured."},
+                    )
+                ws = qs.get("workspace", [None])[0]
+                try:
+                    return self._json_resp(HTTPStatus.OK, self.runtime.list_workspace_sessions(ws))
+                except PermissionError as exc:
+                    return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
             if path == "/api/events/recent":
                 try:
                     limit = max(1, min(300, int(qs.get("limit", ["80"])[0])))
@@ -502,6 +539,10 @@ class DashboardApp:
                 "/api/settings/global",
                 "/api/workspace/pick",
                 "/api/workspace/select",
+                "/api/sessions/create",
+                "/api/sessions/select",
+                "/api/sessions/rename",
+                "/api/sessions/delete",
                 "/mcp",
             ):
                 return self._json_resp(
@@ -599,13 +640,75 @@ class DashboardApp:
                     return self._json_resp(
                         HTTPStatus.OK,
                         self.runtime.select_workspace(
-                            req.workspace_root, remove_previous=req.remove_previous
+                            req.workspace_root,
+                            remove_previous=req.remove_previous,
+                            session_id=req.session_id,
                         ),
                     )
                 except PermissionError as exc:
                     return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                 except RuntimeError as exc:
                     return self._json_resp(HTTPStatus.CONFLICT, {"error": str(exc)})
+                except (ValidationError, ValueError, KeyError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/sessions/create" and self.runtime is not None:
+                try:
+                    req = SessionCreateRequest.model_validate(raw_data)
+                    return self._json_resp(
+                        HTTPStatus.OK,
+                        self.runtime.create_session(req.workspace_root, title=req.title),
+                    )
+                except PermissionError as exc:
+                    return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except RuntimeError as exc:
+                    return self._json_resp(HTTPStatus.CONFLICT, {"error": str(exc)})
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/sessions/select" and self.runtime is not None:
+                try:
+                    req = SessionSelectRequest.model_validate(raw_data)
+                    return self._json_resp(
+                        HTTPStatus.OK,
+                        self.runtime.select_session(req.workspace_root, req.session_id),
+                    )
+                except PermissionError as exc:
+                    return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except RuntimeError as exc:
+                    return self._json_resp(HTTPStatus.CONFLICT, {"error": str(exc)})
+                except KeyError as exc:
+                    return self._json_resp(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/sessions/rename" and self.runtime is not None:
+                try:
+                    req = SessionRenameRequest.model_validate(raw_data)
+                    return self._json_resp(
+                        HTTPStatus.OK,
+                        self.runtime.rename_session(req.workspace_root, req.session_id, req.title),
+                    )
+                except PermissionError as exc:
+                    return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except KeyError as exc:
+                    return self._json_resp(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                except (ValidationError, ValueError) as exc:
+                    return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if path == "/api/sessions/delete" and self.runtime is not None:
+                try:
+                    req = SessionDeleteRequest.model_validate(raw_data)
+                    return self._json_resp(
+                        HTTPStatus.OK,
+                        self.runtime.delete_session(req.workspace_root, req.session_id),
+                    )
+                except PermissionError as exc:
+                    return self._json_resp(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except RuntimeError as exc:
+                    return self._json_resp(HTTPStatus.CONFLICT, {"error": str(exc)})
+                except KeyError as exc:
+                    return self._json_resp(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 except (ValidationError, ValueError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
@@ -689,6 +792,7 @@ class DashboardApp:
                     info = self.runtime.start_run(
                         goal=req.goal,
                         workspace_root=req.workspace_root,
+                        session_id=req.session_id,
                         topology_mode=req.topology_mode,
                         enable_parallel=req.enable_parallel,
                         enable_critic=req.enable_critic,
