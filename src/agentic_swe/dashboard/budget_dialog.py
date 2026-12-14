@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -40,7 +39,7 @@ def _run_tk_budget_dialog(
         f"{k}: ${float(v):.3f}" for k, v in sorted(by_role.items(), key=lambda kv: -float(kv[1]))
     )
 
-    if os.name == "nt":
+    if sys.platform == "win32":
         try:
             import ctypes
 

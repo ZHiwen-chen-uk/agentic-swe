@@ -247,7 +247,7 @@ class _WindowsJobObject:
 
     def __init__(self) -> None:
         self.handle: int | None = None
-        if os.name != "nt":
+        if sys.platform != "win32":
             return
 
         kernel32 = ctypes.windll.kernel32
@@ -312,7 +312,7 @@ class _WindowsJobObject:
             kernel32.CloseHandle(job)
 
     def assign(self, proc: subprocess.Popen[Any]) -> bool:
-        if self.handle is None or os.name != "nt":
+        if sys.platform != "win32" or self.handle is None:
             return False
         proc_handle = getattr(proc, "_handle", None)
         if not proc_handle:
@@ -324,7 +324,7 @@ class _WindowsJobObject:
         )
 
     def terminate_and_close(self) -> None:
-        if self.handle is None or os.name != "nt":
+        if sys.platform != "win32" or self.handle is None:
             return
         handle = self.handle
         self.handle = None
@@ -333,7 +333,7 @@ class _WindowsJobObject:
         kernel32.CloseHandle(ctypes.c_void_p(handle))
 
     def close(self) -> None:
-        if self.handle is None or os.name != "nt":
+        if sys.platform != "win32" or self.handle is None:
             return
         handle = self.handle
         self.handle = None
@@ -1133,7 +1133,7 @@ class LocalExecutor(BaseExecutor):
             "errors": "replace",
             "shell": True,
         }
-        if os.name == "nt":
+        if sys.platform == "win32":
             popen_kwargs.update(win_subprocess_kwargs(subprocess.CREATE_NEW_PROCESS_GROUP))
         else:
             popen_kwargs["start_new_session"] = True

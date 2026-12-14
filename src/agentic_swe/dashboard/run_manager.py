@@ -120,7 +120,7 @@ def prompt_native_budget_dialog(
     Falls back to native Win32 MessageBoxW if the GUI subprocess is unavailable.
     Returns `(approved, add_usd)` or `None` if resolved externally (e.g. via Cockpit UI).
     """
-    if os.name != "nt":
+    if sys.platform != "win32":
         return None
     if should_close_fn is not None and should_close_fn():
         return None
