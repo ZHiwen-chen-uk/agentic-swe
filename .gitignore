@@ -34,3 +34,6 @@ events.jsonl
 .idea/
 .DS_Store
 Thumbs.db
+
+# CI test report
+pytest-junit.xml

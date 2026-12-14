@@ -19,8 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -39,13 +39,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
       # Node runs the Cockpit front-end smoke test.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "20"
       - name: Configure git for tests that commit
@@ -54,4 +54,8 @@ jobs:
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
       - run: python -m pip install -e ".[dev]"
-      - run: python -m pytest -p no:cacheprovider
+      - run: python -m pytest -p no:cacheprovider --junitxml=pytest-junit.xml
+      # Job logs need a sign-in; annotations are public, so surface failing tests there.
+      - name: Annotate failed tests
+        if: failure()
+        run: python .github/scripts/junit_annotations.py pytest-junit.xml
