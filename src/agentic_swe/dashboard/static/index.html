@@ -11,26 +11,18 @@
     <!-- ==================== LEFT SIDEBAR ==================== -->
     <aside class="sidebar">
       <div class="sidebar-brand">
-        <div class="brand-left">
+        <div class="brand-left" id="brandHomeBtn" title="点击返回主工作台" style="cursor:pointer;">
           <div class="logo">AS</div>
           <div>
             <h1>Agentic SWE</h1>
             <small>Multi-Agent Cockpit v1.0</small>
           </div>
         </div>
-        <div class="sse-dot" id="sseDot" title="SSE 实时连接状态"></div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button class="sidebar-gear-btn" type="button" id="openGlobalSettingsBtn" title="打开设置（计费中心 / 知识库 / MCP 接入 / 全局规则）">⚙ 设置</button>
+          <div class="sse-dot" id="sseDot" title="SSE 实时连接状态"></div>
+        </div>
       </div>
-
-      <nav class="sidebar-nav">
-        <button class="nav-btn active" data-view="codex">💬 协作工作台</button>
-        <button class="nav-btn" data-view="billing">💳 计费中心 Billing</button>
-        <button class="nav-btn" data-view="knowledge">🗺️ 知识库 RepoMap & Wiki</button>
-        <button class="nav-btn" data-view="mcp" style="justify-content:space-between;">
-          <span>🔌 MCP 接入中心</span>
-          <span class="pill mono" id="navMcpBadge" style="display:none;padding:1px 7px;font-size:10px;">0</span>
-        </button>
-        <button class="nav-btn" type="button" id="openGlobalSettingsBtn">⚙ 全局配置</button>
-      </nav>
 
       <div class="sidebar-section">
         <div class="sidebar-label">
@@ -169,7 +161,10 @@
       <!-- VIEW 2: FULL BILLING CENTER -->
       <section class="main-pane" id="view-billing">
         <header class="codex-header">
-          <strong>💳 Agent HUD 全机配额、API 实时账本与会员回本中心</strong>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <button class="mini-btn" type="button" data-view="codex">← 返回工作台</button>
+            <strong>💳 Agent HUD 全机配额、API 实时账本与会员回本中心</strong>
+          </div>
           <div style="display:flex;gap:8px;align-items:center;">
             <button class="mini-btn" id="hudDisplayModeBtn" type="button" title="切换配额百分比显示口径（已用% / 剩余%）">显示：已用%</button>
             <button class="mini-btn" id="refreshAgyQuotaBtn" type="button" title="按需执行一次 agy -p /usage 查询 Google Antigravity 官方配额">⚡ 查 AGY 配额</button>
@@ -219,7 +214,10 @@
       <!-- VIEW 3: KNOWLEDGE CENTER -->
       <section class="main-pane" id="view-knowledge">
         <header class="codex-header">
-          <strong>🗺️ 多语言 AST Repo Map & 热 Wiki 记忆中心</strong>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <button class="mini-btn" type="button" data-view="codex">← 返回工作台</button>
+            <strong>🗺️ 多语言 AST Repo Map & 热 Wiki 记忆中心</strong>
+          </div>
           <button class="mini-btn" id="refreshKnowledgeBtn">重新扫描</button>
         </header>
         <div class="scroll-pane">
@@ -261,7 +259,10 @@
       <!-- VIEW 4: MCP BIDIRECTIONAL INTEGRATION CENTER -->
       <section class="main-pane" id="view-mcp">
         <header class="codex-header">
-          <strong>🔌 MCP 双向接入中心（外部 AI IDE 接力 · 看板外部工具挂载）</strong>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <button class="mini-btn" type="button" data-view="codex">← 返回工作台</button>
+            <strong>🔌 MCP 双向接入中心（外部 AI IDE 接力 · 看板外部工具挂载）</strong>
+          </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <button class="mini-btn" type="button" id="openMcpImportModalBtn" title="直接粘贴 GitHub / Claude / Cursor / Antigravity 的 mcpServers JSON 配置">📥 粘贴 JSON 导入</button>
             <button class="mini-btn primary" type="button" id="openMcpAddServerBtn">＋ 新增外部 MCP</button>
@@ -768,10 +769,40 @@
   <div class="modal-backdrop" id="globalSettingsModal">
     <div class="modal gs-modal">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-        <h3 style="margin:0;">⚙ 全局配置与工作站规则</h3>
-        <span class="pill healthy" id="gsSavedBadge">已持久化</span>
+        <h3 style="margin:0;">⚙ 设置与系统中心</h3>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="pill healthy" id="gsSavedBadge">已持久化</span>
+          <button type="button" class="mini-btn" id="closeGlobalSettingsTopBtn" title="关闭设置">✕</button>
+        </div>
       </div>
-      <p class="hint">
+
+      <div class="gs-hub-section">
+        <div class="gs-section-lbl">功能中心与视图切换</div>
+        <div class="gs-nav-grid">
+          <button type="button" class="gs-nav-card nav-btn active" data-view="codex">
+            <div class="gs-nav-card-top"><span>💬 协作工作台</span></div>
+            <div class="gs-nav-card-sub">返回主对话与多 Agent 编排界面</div>
+          </button>
+          <button type="button" class="gs-nav-card nav-btn" data-view="billing">
+            <div class="gs-nav-card-top"><span>💳 计费中心 Billing</span></div>
+            <div class="gs-nav-card-sub">全机配额、API 余额校准与账本流水</div>
+          </button>
+          <button type="button" class="gs-nav-card nav-btn" data-view="knowledge">
+            <div class="gs-nav-card-top"><span>🗺️ 知识库 RepoMap & Wiki</span></div>
+            <div class="gs-nav-card-sub">AST 代码地图、热 Wiki 与踩坑记忆</div>
+          </button>
+          <button type="button" class="gs-nav-card nav-btn" data-view="mcp">
+            <div class="gs-nav-card-top" style="justify-content:space-between;width:100%;">
+              <span>🔌 MCP 接入中心</span>
+              <span class="pill mono" id="navMcpBadge" style="display:none;padding:1px 7px;font-size:10px;">0</span>
+            </div>
+            <div class="gs-nav-card-sub">外部 IDE 一键挂载与外部 MCP 管理</div>
+          </button>
+        </div>
+      </div>
+
+      <div class="gs-section-lbl" style="margin-top:14px;">工作站与全局提示词规则</div>
+      <p class="hint" style="margin-top:4px;">
         在此编写的规则会自动持久化到 <code class="mono">.agent_workspace/global_settings.json</code>，并在每次启动任务时自动注入所有 AI 工位（方案决策官、红队反方、核心开发、质量测试、记忆蒸馏与会员 CLI）。
       </p>
       <div class="modal-error" id="gsModalError"></div>

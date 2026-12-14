@@ -36,6 +36,9 @@ async function openGlobalSettingsModal() {
 }
 
 document.getElementById("openGlobalSettingsBtn")?.addEventListener("click", openGlobalSettingsModal);
+document.getElementById("closeGlobalSettingsTopBtn")?.addEventListener("click", () => {
+  document.getElementById("globalSettingsModal").classList.remove("open");
+});
 document.getElementById("cancelGlobalSettingsBtn")?.addEventListener("click", () => {
   document.getElementById("globalSettingsModal").classList.remove("open");
 });

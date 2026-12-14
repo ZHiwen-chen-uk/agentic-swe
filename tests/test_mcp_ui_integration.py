@@ -125,6 +125,22 @@ def _build_test_dashboard(tmp_path: Path) -> tuple[DashboardApp, CockpitRuntime,
 def test_mcp_ui_html_and_auth_protection(tmp_path: Path) -> None:
     app, _rt, _home, _proj = _build_test_dashboard(tmp_path)
 
+    raw_index = app.handle("GET", "/").text
+    sidebar_block = raw_index.split('<aside class="sidebar">', 1)[1].split("</aside>", 1)[0]
+    assert 'class="sidebar-nav"' not in sidebar_block
+    assert 'data-view="billing"' not in sidebar_block
+    assert 'data-view="knowledge"' not in sidebar_block
+    assert 'data-view="mcp"' not in sidebar_block
+    assert 'id="recentWsList"' in sidebar_block
+    assert 'id="openGlobalSettingsBtn"' in sidebar_block
+
+    settings_block = raw_index.split('id="globalSettingsModal"', 1)[1].split(
+        "<!-- ==================== MODAL 7:", 1
+    )[0]
+    assert 'data-view="billing"' in settings_block
+    assert 'data-view="knowledge"' in settings_block
+    assert 'data-view="mcp"' in settings_block
+
     html = cockpit_bundle(app)
     assert 'id="view-mcp"' in html
     assert 'id="headerMcpBtn"' in html

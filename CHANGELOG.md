@@ -224,6 +224,17 @@
 
 未做：`orchestrator/pipeline.py`（约 4,100 行，`SerialPipeline` 单类约 3,900 行）暂不拆分。节点阶段方法依赖宿主上的十几个方法和属性，测试还会替换模块级的 `active_clock`；简单拆成 mixin 只是把代码挪个位置，需要先理清阶段之间的协作接口，再单独做。
 
+### 第 19 批（2026-12-14 · cf6727e…401350c）：CI 首次跑通
+
+起因：第 18 批的 CI 第一次运行时，只有 Windows 测试通过；mypy 和 Ubuntu 测试失败，而且查看任务日志需要登录，看不到失败原因。
+
+- 类型检查（cf6727e）：只在 Windows 上执行的调用（`ctypes.windll`、`CREATE_NEW_PROCESS_GROUP`）原先用 `os.name` 判断，mypy 不认这种写法，在 Linux 上报了 7 个错误。现在改用 `sys.platform == "win32"` 判断，运行行为不变。本地可用 `mypy --platform linux src` 复现 Linux 上的检查结果。
+- CI（128d5a4）：pytest 输出 JUnit 报告，测试失败时由 `.github/scripts/junit_annotations.py` 把每个失败用例写成注解，不登录也能在运行页面上看到。各个 action 升级到不再使用 Node 20 的版本。
+- 测试按平台区分（e24a872）：在 Linux 上，反斜杠是 POSIX shlex 的转义符，Windows 风格的虚拟环境路径不该被放行，因此 shell 白名单测试改用当前平台的路径。预算弹窗是只在 Windows 上使用的 Tk 窗口，在其他平台上跳过它的冒烟测试。
+- 浮点误差（401350c）：会员 CLI 的单次会话时限原先用"截止时间 − 当前时间"算出；时钟读数很大时，结果可能比阶段预算多出极小的一点（例如 120.00000000000006 秒）。现在把它舍入到毫秒。
+
+结果：第三次运行（#49381125154）中，lint、类型检查以及 Ubuntu、Windows 上的测试全部通过。
+
 ### 已知限制
 
 - 自动格式修复只覆盖 I001、W291、W292、W293、W391 和可安全换行的简单长断言，且仅作用于节点自身的测试文件；其他 Ruff 问题仍由 Tester 处理。

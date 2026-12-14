@@ -185,11 +185,13 @@ function switchView(viewName) {
   document.querySelectorAll(".main-pane").forEach((p) => {
     p.classList.toggle("active", p.id === "view-" + viewName);
   });
+  document.getElementById("globalSettingsModal")?.classList.remove("open");
   if (viewName === "billing") fetchBilling();
   if (viewName === "knowledge") fetchKnowledge();
   if (viewName === "mcp") fetchMcpStatus();
 }
-document.querySelectorAll(".nav-btn[data-view]").forEach((btn) => {
+document.querySelectorAll("[data-view]").forEach((btn) => {
   btn.addEventListener("click", () => switchView(btn.dataset.view));
 });
+document.getElementById("brandHomeBtn")?.addEventListener("click", () => switchView("codex"));
 document.getElementById("headerMcpBtn")?.addEventListener("click", () => switchView("mcp"));

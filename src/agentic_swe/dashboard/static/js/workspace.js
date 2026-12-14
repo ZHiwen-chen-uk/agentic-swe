@@ -392,6 +392,11 @@ document.getElementById("recentWsList")?.addEventListener("click", (e) => {
   }
   if (action === "select-project" && ws) {
     expandedProjects.add(ws);
+    if (ws === activeWorkspace) {
+      renderRecentWorkspaces(recentWorkspacesCache, projectSessionsMap);
+      switchView("codex");
+      return;
+    }
     switchWorkspace(ws);
     return;
   }
