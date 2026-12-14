@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1182,9 +1183,8 @@ def test_dual_perspective_read_only_audit_with_critic_and_swap_api(tmp_path: Pat
         assert token in html
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the budget dialog is a Windows-only Tk window")
 def test_isolated_budget_dialog_subprocess_smoke() -> None:
-    import sys
-
     py_exe = resolve_console_python(sys.executable)
     payload = json.dumps(
         {

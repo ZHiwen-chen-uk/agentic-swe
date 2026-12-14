@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -105,12 +106,9 @@ def test_p0_shell_allowlist_mode_blocks_chaining_and_unlisted_commands(tmp_path:
     # Permitted commands (including venv-qualified python paths)
     assert validate_shell_command_policy("pytest -q tests/test_a.py", strict_policy) is None
     assert validate_shell_command_policy("python -m pytest -q", strict_policy) is None
-    assert (
-        validate_shell_command_policy(
-            r".\.venv\Scripts\python.exe -m ruff check src", strict_policy
-        )
-        is None
-    )
+    # A backslash is an escape character in POSIX shells, so the venv path is per-platform.
+    venv_python = r".\.venv\Scripts\python.exe" if os.name == "nt" else "./.venv/bin/python3.12"
+    assert validate_shell_command_policy(f"{venv_python} -m ruff check src", strict_policy) is None
     assert validate_shell_command_policy("git status --short", strict_policy) is None
 
     # Blocked unlisted commands & shell chaining bypass attempts
