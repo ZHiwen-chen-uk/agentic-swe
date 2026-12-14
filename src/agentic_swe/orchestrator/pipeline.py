@@ -1663,7 +1663,9 @@ class SerialPipeline:
 
             seat_id = seat["seat_id"]
             seat_title = seat["title"]
-            turn_limit = None if deadline is None else deadline - active_clock()
+            # Rounded: (start + budget) - now can exceed the budget by float error when the
+            # clock reading is large.
+            turn_limit = None if deadline is None else round(deadline - active_clock(), 3)
             if turn_limit is not None and turn_limit < _MIN_CLI_TURN_SEC:
                 # Not enough node/phase time left for a CLI session; don't start one only
                 # to have it killed. The API coder (if any) or the phase timer takes over.
