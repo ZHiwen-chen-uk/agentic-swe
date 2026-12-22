@@ -103,10 +103,12 @@ class IntegrationGateConfig(BaseModel):
     pyright_command: str | None = None
     test_command: str | None = None
     require_tests: bool = True
+    required_test_files: list[str] = Field(default_factory=list)
     timeout_sec: float = Field(default=180.0, gt=0.0)
     preflight_environment: bool = True
     use_project_checks: bool = True
     acceptance_test_dir: str | None = None
+    required_acceptance_files: list[str] = Field(default_factory=list)
 
 
 class IntegrationGateReport(BaseModel):
@@ -116,6 +118,8 @@ class IntegrationGateReport(BaseModel):
     checks: list[GateCheckResult] = Field(default_factory=list)
     passed_test_count: int | None = None
     failed_test_count: int | None = None
+    verified_test_files: list[str] = Field(default_factory=list)
+    missing_test_files: list[str] = Field(default_factory=list)
     combined_failure_output: str = ""
     evidence_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
@@ -139,7 +143,8 @@ class IntegrationGate:
         baseline_sha: str | None = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
-        self.config = config or IntegrationGateConfig()
+        # Node and merge gates share a pipeline configuration, never their file lists.
+        self.config = config.model_copy(deep=True) if config else IntegrationGateConfig()
         self.log_dir = Path(log_dir).resolve() if log_dir is not None else None
         self.venv_path = Path(venv_path).resolve() if venv_path is not None else None
         self.baseline_sha = baseline_sha
@@ -354,19 +359,27 @@ class IntegrationGate:
                 f'-c "{config_path}" --rootdir="{root}" --confcutdir="{root}" '
                 f'--junitxml="{junit_path}" "{root}"'
             )
+            if self.config.required_acceptance_files:
+                command += " -o junit_family=xunit1"
             executor = LocalExecutor(
                 root,
                 policy=ExecutorPolicy(role="acceptance", write_allowlist=[], allow_shell=True),
                 log_dir=log_dir,
                 venv_path=self._effective_venv_path(),
                 extra_env={
-                    "PYTHONPATH": str(self.workspace_root / "src"),
+                    "PYTHONPATH": os.pathsep.join(
+                        [str(self.workspace_root / "src"), str(self.workspace_root)]
+                    ),
                     "PYTHONDONTWRITEBYTECODE": "1",
                 },
             )
             result = executor.run_shell(command, timeout_sec=self.config.timeout_sec)
         unchanged = digest() == before
-        _, _, report_error = self._read_junit(junit_path)
+        _, failed, report_error, _ = self._read_junit(
+            junit_path, required_files=self.config.required_acceptance_files, report_root=root
+        )
+        if failed and result.ok:
+            report_error = "JUnit reported failures despite a successful acceptance command."
         error = (
             (result.error or report_error)
             if unchanged
@@ -383,7 +396,14 @@ class IntegrationGate:
             report_path=str(junit_path),
         ), before
 
-    def _read_junit(self, path: Path) -> tuple[int | None, int | None, str]:
+    def _read_junit(
+        self,
+        path: Path,
+        *,
+        required_files: list[str] | None = None,
+        report_root: Path | None = None,
+    ) -> tuple[int | None, int | None, str, list[str]]:
+        missing: list[str] = []
         try:
             cases = list(ET.parse(path).getroot().iter("testcase"))
             failed = sum(
@@ -398,9 +418,19 @@ class IntegrationGate:
                 if passed + failed == 0 and self.config.require_tests
                 else ""
             )
-            return passed, failed, error
+            if required_files and not failed:
+                root = report_root or self.workspace_root
+                executed = {
+                    root / c.attrib["file"]
+                    for c in cases
+                    if c.get("file") and c.find("skipped") is None
+                }
+                missing = [rel for rel in required_files if root / rel not in executed]
+                if missing:
+                    error = f"No executed test cases for required files: {', '.join(missing)}"
+            return passed, failed, error, missing
         except (OSError, ET.ParseError) as exc:
-            return None, None, f"Missing or invalid structured pytest report: {exc}"
+            return None, None, f"Missing or invalid structured pytest report: {exc}", []
 
     def verify(
         self,
@@ -475,7 +505,8 @@ class IntegrationGate:
                     if not c.passed
                 )
                 else "test"
-                if diagnostics and all(self.layout.is_test(path) for _, path, _ in diagnostics)
+                if report.missing_test_files
+                or (diagnostics and all(self.layout.is_test(path) for _, path, _ in diagnostics))
                 else "implementation"
             )
         return report
@@ -623,7 +654,9 @@ class IntegrationGate:
         junit_path: Path | None = None
         total_test_files = self._count_test_files()
         has_tests = total_test_files > 0
-        if test_cmd is None and has_tests:
+        required = self.config.required_test_files
+        missing: list[str] = []
+        if test_cmd is None and (has_tests or required):
             py_exe = self._resolve_target_python()
             valid_scoped: list[str] = []
             if scoped_test_files and total_test_files > 5:
@@ -637,17 +670,38 @@ class IntegrationGate:
                 test_cmd = f'"{py_exe}" -m pytest -q {targets}'
             else:
                 test_cmd = f'"{py_exe}" -m pytest -q'
+            test_cmd += ' --rootdir=. --junitxml="{junit_path}"'
+            if required:
+                # xunit2 omits the file attribute. A passing unrelated test does not
+                # establish that pytest collected and executed each node contract.
+                test_cmd += " -o junit_family=xunit1"
+
+        if test_cmd is not None and "{junit_path}" in test_cmd:
             report_dir = self.log_dir or self.workspace_root / ".agent_logs"
             report_dir.mkdir(parents=True, exist_ok=True)
             junit_path = report_dir / f"pytest_{uuid.uuid4().hex}.xml"
-            test_cmd += f' --junitxml="{junit_path}"'
+            test_cmd = test_cmd.replace("{junit_path}", str(junit_path))
+            if "{required_tests}" in test_cmd:
+                if any('"' in rel or "\n" in rel or "\r" in rel for rel in required):
+                    raise ValueError("Invalid required test path")
+                test_cmd = test_cmd.replace(
+                    "{required_tests}", " ".join(f'"{rel}"' for rel in required)
+                )
 
         if test_cmd is not None:
             res = shell_exec.run_shell(test_cmd, timeout_sec=self.config.timeout_sec)
             p_cnt, f_cnt = self._parse_pytest_counts(res.output)
             report_error = ""
             if junit_path is not None:
-                p_cnt, f_cnt, report_error = self._read_junit(junit_path)
+                p_cnt, f_cnt, report_error, missing = self._read_junit(
+                    junit_path, required_files=required
+                )
+                if f_cnt and res.ok:
+                    report_error = "JUnit reported failures despite a successful command."
+            elif required:
+                report_error = (
+                    "Required tests need a structured report. Include {junit_path} in test_command."
+                )
             passed_count = p_cnt
             failed_count = f_cnt if f_cnt is not None else (0 if res.ok else 1)
             checks.append(
@@ -686,5 +740,7 @@ class IntegrationGate:
             checks=checks,
             passed_test_count=passed_count,
             failed_test_count=failed_count,
+            verified_test_files=list(required) if all_passed else [],
+            missing_test_files=missing,
             combined_failure_output="\n\n".join(failure_parts),
         )

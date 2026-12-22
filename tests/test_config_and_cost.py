@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ast
+import importlib
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -19,6 +22,19 @@ from agentic_swe.core.llm_router import (
     NonRetryableLLMError,
     RetryableLLMError,
 )
+
+
+def test_declared_python_minimum_and_entry_points() -> None:
+    root = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    major, minor = map(int, project["requires-python"].removeprefix(">=").split("."))
+    for path in (root / "src" / "agentic_swe").rglob("*.py"):
+        ast.parse(
+            path.read_text(encoding="utf-8"), filename=str(path), feature_version=(major, minor)
+        )
+    for entry_point in project["scripts"].values():
+        module, name = entry_point.split(":")
+        assert callable(getattr(importlib.import_module(module), name))
 
 
 def test_app_config_loads_project_models_yaml() -> None:

@@ -22,7 +22,7 @@ from agentic_swe.core.llm_router import (
     ToolCall,
 )
 from agentic_swe.eval.golden_tasks import default_golden_tasks
-from agentic_swe.eval.harness import EvalHarness
+from agentic_swe.eval.harness import EvalHarness, _grade_copy
 from agentic_swe.eval.models import GoldenTask
 from agentic_swe.eval.replay import EventReplayAnalyzer
 from agentic_swe.knowledge.context_packer import ContextPacker, RAGEntry
@@ -215,6 +215,51 @@ class _EvalScriptedAdapter(BaseLLMAdapter):
         return self._scripts[model.alias].pop(0)
 
 
+@pytest.mark.parametrize("expected", [3, 4])
+def test_golden_grading_is_independent_of_candidate_pytest_config(
+    tmp_path: Path, expected: int
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "pytest.ini").write_text("[pytest]\ntestpaths=tests/test_smoke.py\n", encoding="utf-8")
+    (repo / "tests/conftest.py").write_text(
+        "collect_ignore=['test_hidden_calc.py']\n", encoding="utf-8"
+    )
+    (repo / "tests/test_smoke.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+    (repo / "calculator.py").write_text("def add(a, b): return a + b\n", encoding="utf-8")
+    report = _grade_copy(
+        repo,
+        tmp_path / "run",
+        {
+            "tests/conftest.py": "import pytest\n@pytest.fixture\ndef a(): return 1\n",
+            "tests/test_hidden_calc.py": (
+                f"from calculator import add\ndef test_hidden(a): assert add(a, 2) == {expected}\n"
+            ),
+        },
+    )
+    assert report.passed is (expected == 3), report.combined_failure_output
+    check = next(c for c in report.checks if c.name == "independent_acceptance")
+    assert check.passed is (expected == 3)
+    assert not (repo / "tests/test_hidden_calc.py").exists()
+
+
+def test_golden_grading_rejects_missing_execution_in_any_held_out_file(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    report = _grade_copy(
+        repo,
+        tmp_path / "run",
+        {
+            "tests/test_smoke.py": "def test_ok(): pass\n",
+            "tests/feature_test.py": "import pytest\ndef test_skipped(): pytest.skip()\n",
+            "tests/__init__.py": "",
+        },
+    )
+    assert not report.passed
+    assert "tests/feature_test.py" in report.combined_failure_output
+    assert not _grade_copy(repo, tmp_path / "run", {"tests/data.json": "{}"}).passed
+
+
 def test_eval_harness_pass_at_1_hidden_tests_replay_and_comparison(tmp_path: Path) -> None:
     tasks = default_golden_tasks()
     assert len(tasks) == 2
@@ -394,6 +439,26 @@ def test_eval_harness_pass_at_1_hidden_tests_replay_and_comparison(tmp_path: Pat
     assert cmp.delta_pass_at_1 == pytest.approx(0.5, abs=1e-4)
     assert cmp.improvements == ["golden_calc_bugfix"]
     assert cmp.regressions == []
+
+    # Reusing an output directory (even the same label) must not expose previous
+    # held-out tests, agent files or cost events to a new attempt.
+    first = Path(report.results[0].events_path)
+    first_repo = first.parent.parent / "repo"
+    assert not any((first_repo / rel).exists() for rel in tasks[0].eval_tests)
+    previous_events = first.read_bytes()
+    marker = first_repo / "src/from_previous_attempt.py"
+    marker.write_text("previous = True\n", encoding="utf-8")
+    repeat = harness.run_suite(tasks[:1], suite_name="golden_v1", run_label="candidate")
+    second = Path(repeat.results[0].events_path)
+    assert second != first
+    assert first.read_bytes() == previous_events and marker.is_file()
+    assert not (second.parent.parent / "repo" / "src" / marker.name).exists()
+    assert not any((second.parent.parent / "repo" / rel).exists() for rel in tasks[0].eval_tests)
+    assert repeat.results[0].passed
+    old_run = EventReplayAnalyzer.replay_file(first)
+    new_run = EventReplayAnalyzer.replay_file(second)
+    assert old_run.run_id != new_run.run_id
+    assert old_run.llm_calls == new_run.llm_calls > 0
 
 
 def test_workspace_sync_manager_blocks_secrets_and_builds_gcs_commands(tmp_path: Path) -> None:

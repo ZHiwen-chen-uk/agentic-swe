@@ -141,7 +141,7 @@ class DifficultyAssessment(BaseModel):
     tier: Literal["L0", "L1", "L2", "L3"]
     estimated_files: int
     parallelizable_parts: int
-    sequential_reasoning: bool   # 强顺序推理任务禁止强拆多节点并行
+    sequential_reasoning: bool  # 强顺序推理任务禁止强拆多节点并行
     ambiguity: Literal["low", "medium", "high"]
     risk_flags: list[str]
     rationale: str
@@ -191,6 +191,6 @@ class DifficultyAssessment(BaseModel):
    - 方案 A（推荐）：给 Architect 最后一次 2 步以内的最小节点补丁机会，仍未闭环则转人工审批卡；
    - 方案 B：直接暂停转人工审批卡。
 2. **L0 档位的 Tester 策略**：
-   - 方案 A（推荐保守）：若目标文件已有对应测试文件且门禁跑过非空测试，仅在 Coder 新增了函数/参数时才唤醒 Tester 补测，纯内部修复可跳过 Tester 直通门禁；
+   - 方案 A（当前实现）仅允许有既有测试、门禁明确记录通过用例且公开签名未变的内部修复跳过 Tester。增删公开接口、改变默认值或同步与异步声明、无法完成 AST 对比，以及带有风险或公开接口标记的任务，都需要 Tester。
    - 方案 B：即使 L0 也一律跑一次轻量 Tester（≤ 6 步），确保新增回归用例。
 3. **当前工作区未提交的第 10 批改动（`layout.py` / `swebench.py` 等）**：我们是在当前工作区基础上直接开发（开发完可分批提交），还是先帮你把第 10 批单独提交掉再开干？

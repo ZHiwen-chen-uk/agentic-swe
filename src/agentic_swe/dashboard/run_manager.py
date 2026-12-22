@@ -11,7 +11,8 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -20,7 +21,7 @@ from agentic_swe.config import (
 )
 from agentic_swe.core.billing import BillingService
 from agentic_swe.core.cli_workers import CLISubscriptionManager
-from agentic_swe.core.cost_tracker import BudgetWarningContext, CostTracker
+from agentic_swe.core.cost_tracker import BudgetWarningContext, CostRecord, CostTracker
 from agentic_swe.core.event_bus import EventBus, PipelineEvent
 from agentic_swe.core.global_settings import GlobalSettingsStore
 from agentic_swe.core.hud_ledger import AgentHudService, HudSnapshot
@@ -685,90 +686,174 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
             )
             raise WorkspaceConfirmationRequiredError(inspection)
 
-        self._record_control_audit(
-            "start_run",
-            {
-                "workspace_root": str(ws_path),
-                "session_id": session_id,
-                "read_only_audit": read_only_audit,
-                "budget_usd": budget_usd,
-            },
+        with ExitStack() as rollback:
+            result = self._launch_run(
+                rollback=rollback,
+                cleaned_goal=cleaned_goal,
+                ws_path=ws_path,
+                session_id=session_id,
+                topology_mode=topology_mode,
+                enable_parallel=enable_parallel,
+                enable_critic=enable_critic,
+                require_approval=require_approval,
+                enable_librarian=enable_librarian,
+                read_only_audit=read_only_audit,
+                budget_usd=budget_usd,
+                _resume_state_path=_resume_state_path,
+                _retry_node_id=_retry_node_id,
+                _retry_mode=_retry_mode,
+            )
+            rollback.pop_all()
+            return result
+
+    def _launch_run(
+        self,
+        *,
+        rollback: ExitStack,
+        cleaned_goal: str,
+        ws_path: Path,
+        session_id: str | None,
+        topology_mode: TopologyMode,
+        enable_parallel: bool,
+        enable_critic: bool,
+        require_approval: bool,
+        enable_librarian: bool,
+        read_only_audit: bool,
+        budget_usd: float | None,
+        _resume_state_path: Path | None,
+        _retry_node_id: str | None,
+        _retry_mode: Literal["repair", "verify"],
+    ) -> dict[str, Any]:
+        """Reserve the runtime before touching session state. Roll back until Thread.start."""
+        prior_records: list[CostRecord] = []
+        prior_summary: dict[str, Any] = {}
+        effective_budget = (
+            float(budget_usd)
+            if budget_usd is not None
+            else float(self.app_config.safety.default_budget_usd)
         )
-        self._remember_workspace(str(ws_path))
-
-        # Bind target session (explicit session_id if provided, else active session of ws_path)
-        ws_sess_data = self.workspace_memory.load_session(ws_path)
-        if session_id:
-            target_chat_sess = self.workspace_memory.select_session(ws_path, session_id)
-        else:
-            target_chat_sess = ws_sess_data.ensure_normalized()
-        target_session_id = target_chat_sess.session_id
-
         with self._lock:
             if self._running:
                 raise RuntimeError(
                     f"Pipeline run '{self._active_run_id}' is already in progress. "
                     "Abort or wait for it to finish before starting a new run."
                 )
+            ws_sess_data = self.workspace_memory.load_session(ws_path)
+            try:
+                target_session_id = ws_sess_data.resolve_session(session_id).session_id
+            except KeyError as exc:
+                raise ValueError("Unknown workspace session.") from exc
             if _resume_state_path is not None:
                 resume_state = ProjectState.load(_resume_state_path)
                 run_id = resume_state.run_id
                 run_dir = _resume_state_path.parent
+                # Recover before publishing a running state. A retry never inherits a
+                # different task's limit, and never re-emits already billed calls.
+                prior_records, last_limit = EventBus.read_cost_history(
+                    run_dir / "events.jsonl", run_id
+                )
+                prior_summary = resume_state.cost_summary
+                if last_limit is not None:
+                    effective_budget = last_limit
+                elif prior_summary.get("budget_usd") is not None:
+                    effective_budget = float(prior_summary["budget_usd"])
             else:
                 run_id = f"run_{uuid.uuid4().hex[:10]}"
                 run_dir = (self.app_config.paths.workspace_root / "runs" / run_id).resolve()
             run_dir.mkdir(parents=True, exist_ok=True)
+            previous = (
+                self._active_run_id,
+                self._active_session_id,
+                self._active_workspace,
+                self._active_state_path,
+                self._active_events_path,
+                self._active_cost_tracker,
+                self._active_event_bus,
+                self._last_result,
+                self._last_error,
+                self._recent_events,
+                self._agent_traces,
+                self.steering,
+                self._run_thread,
+                self.app_config.safety.default_budget_usd,
+            )
+
+            def restore_runtime() -> None:
+                with self._lock:
+                    (
+                        self._active_run_id,
+                        self._active_session_id,
+                        self._active_workspace,
+                        self._active_state_path,
+                        self._active_events_path,
+                        self._active_cost_tracker,
+                        self._active_event_bus,
+                        self._last_result,
+                        self._last_error,
+                        self._recent_events,
+                        self._agent_traces,
+                        self.steering,
+                        self._run_thread,
+                        self.app_config.safety.default_budget_usd,
+                    ) = previous
+                    self._running = False
+
+            rollback.callback(restore_runtime)
             self._running = True
+            self._run_thread = None
             self._active_run_id = run_id
             self._active_session_id = target_session_id
             self._active_workspace = str(ws_path)
             self._active_state_path = run_dir / "state.json"
             self._active_events_path = run_dir / "events.jsonl"
+            self._active_cost_tracker = None
+            self._active_event_bus = None
             self._last_result = None
             self._last_error = None
-            self._recent_events.clear()
-            self._agent_traces.clear()
-            self.steering.reset()
+            self._recent_events = []
+            self._agent_traces = {}
+            # A delayed hint, abort or native dialog from a previous run must never
+            # reach the next one. Capture this controller in all worker callbacks.
+            steering = SteeringController(block_on_pause=True)
+            self.steering = steering
 
-        self.workspace_memory.update_live_pointers(
-            ws_path,
-            run_id=run_id,
-            state_path=run_dir / "state.json",
-            events_path=run_dir / "events.jsonl",
-            last_error=None,
-            agent_traces={},
-            session_id=target_session_id,
-            last_status="running",
-        )
-        if _resume_state_path is None:
-            self.workspace_memory.append_chat_bubble(
-                ws_path,
-                role_label="你 (研发目标)",
-                text=cleaned_goal,
-                cls="user",
-                event_key=f"{run_id}:goal",
-                session_id=target_session_id,
-            )
-
-        if run_dir not in self.billing_service.scan_roots:
-            self.billing_service.scan_roots.append(run_dir)
-
-        effective_budget = (
-            float(budget_usd)
-            if budget_usd is not None
-            else float(self.app_config.safety.default_budget_usd)
-        )
-        if budget_usd is not None and budget_usd > 0:
-            self.app_config.safety.default_budget_usd = round(float(budget_usd), 4)
         events_path = run_dir / "events.jsonl"
         event_bus = EventBus(run_id=run_id, events_path=events_path)
         event_bus.subscribe(self._on_event)
+        if _resume_state_path is None:
+            event_bus.emit(
+                "BUDGET_SET",
+                summary=f"任务预算上限为 ${effective_budget:.2f}。",
+                data={"new_budget_usd": effective_budget},
+            )
+
+        approval_meta: dict[str, str] = {}
+
+        def _budget_changed(old: float, new: float, approved: bool) -> None:
+            # The limit may have changed since the dialog opened. Persist exactly
+            # what the tracker applied, in the same order as manual adjustments.
+            with self._lock:
+                if self._active_cost_tracker is tracker:
+                    self.app_config.safety.default_budget_usd = new
+            event_bus.emit(
+                "BUDGET_INCREASED" if new > old else "BUDGET_SET",
+                summary=f"任务预算上限调整为 ${new:.2f}（原 ${old:.2f}）。",
+                data={
+                    "old_budget_usd": old,
+                    "add_usd": max(0.0, round(new - old, 6)),
+                    "new_budget_usd": new,
+                    **(approval_meta if approved else {}),
+                },
+            )
 
         def _handle_budget_warning(ctx: BudgetWarningContext) -> float | None:
             stage_summary = self._describe_current_stage(run_dir / "state.json")
             suggested_add = round(max(1.0, min(5.0, ctx.budget_usd)), 2)
+            request_id = f"budget_{uuid.uuid4().hex}"
             req_info = {
+                "workspace_root": str(ws_path),
                 "run_id": ctx.run_id,
+                "request_id": request_id,
                 "spent_usd": round(ctx.spent_usd, 6),
                 "budget_usd": round(ctx.budget_usd, 4),
                 "pct_used": ctx.pct_used,
@@ -778,14 +863,6 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
                 "stage_summary": stage_summary,
                 "suggested_add_usd": suggested_add,
             }
-            event_bus.emit(
-                "BUDGET_WARNING",
-                summary=(
-                    f"即将达到任务花费上限 (${ctx.spent_usd:.4f} / ${ctx.budget_usd:.2f}, "
-                    f"{ctx.pct_used:.1f}%)，已暂停等待确认是否追加预算。"
-                ),
-                data=req_info,
-            )
 
             # Determine native Windows popup handler (auto-suppressed under pytest unless explicitly injected)
             dialog_fn = self._budget_dialog_fn
@@ -793,6 +870,14 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
                 dialog_fn = prompt_native_budget_dialog
 
             def _launch_native_dialog() -> None:
+                event_bus.emit(
+                    "BUDGET_WARNING",
+                    summary=(
+                        f"即将达到任务花费上限 (${ctx.spent_usd:.4f} / ${ctx.budget_usd:.2f}, "
+                        f"{ctx.pct_used:.1f}%)，已暂停等待确认是否追加预算。"
+                    ),
+                    data=req_info,
+                )
                 if dialog_fn is None:
                     return
 
@@ -800,7 +885,9 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
                     try:
                         ans = dialog_fn(
                             req_info,
-                            should_close_fn=lambda: not self.steering.has_pending_budget_request(),
+                            should_close_fn=lambda: (
+                                not steering.has_pending_budget_request(request_id)
+                            ),
                         )
                     except TypeError:
                         try:
@@ -813,13 +900,14 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
                         ans = None
                     if ans is not None:
                         approved_flag, add_amt = ans
-                        self.steering.submit_budget_decision(
+                        steering.submit_budget_decision(
                             BudgetDecision(
                                 approved=bool(approved_flag),
                                 add_usd=max(0.0, float(add_amt or 0.0)),
                                 note="Decided via Windows popup dialog",
                                 decided_by="windows_dialog",
-                            )
+                            ),
+                            request_id=request_id,
                         )
 
                 threading.Thread(
@@ -828,25 +916,11 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
                     name=f"budget-dialog-{run_id}",
                 ).start()
 
-            decision = self.steering.wait_for_budget_decision(
+            decision = steering.wait_for_budget_decision(
                 req_info, timeout_sec=3600, on_ready=_launch_native_dialog
             )
             if decision.approved and decision.add_usd > 0:
-                new_limit = round(ctx.budget_usd + decision.add_usd, 4)
-                self.app_config.safety.default_budget_usd = new_limit
-                event_bus.emit(
-                    "BUDGET_INCREASED",
-                    summary=(
-                        f"已批准追加预算 +${decision.add_usd:.2f}（新上限 ${new_limit:.2f}），"
-                        "任务流恢复执行。"
-                    ),
-                    data={
-                        "old_budget_usd": ctx.budget_usd,
-                        "add_usd": decision.add_usd,
-                        "new_budget_usd": new_limit,
-                        "decided_by": decision.decided_by,
-                    },
-                )
+                approval_meta.update(request_id=request_id, decided_by=decision.decided_by)
                 return decision.add_usd
             return None
 
@@ -855,10 +929,10 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
             budget_usd=effective_budget,
             budget_warn_ratio=self._budget_warn_ratio,
             budget_approval_callback=_handle_budget_warning,
+            prior_records=prior_records,
+            prior_summary=prior_summary,
+            on_budget_change=_budget_changed,
         )
-        with self._lock:
-            self._active_cost_tracker = tracker
-            self._active_event_bus = event_bus
         router = self._router_factory(self.app_config, tracker)
         router.model_health = self.model_health  # shared across runs; set by the cockpit
 
@@ -884,6 +958,8 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
             if any(s.enabled for s in self.app_config.mcp_registry.servers.values())
             else None
         )
+        if mcp_bridge is not None:
+            rollback.callback(mcp_bridge.close)
         packer = ContextPacker(
             ws_path,
             wiki_dirs=wiki_dirs,
@@ -936,34 +1012,66 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
             run_dir=run_dir,
             venv_path=venv_path,
             event_bus=event_bus,
-            approval_callback=lambda st: self.steering.wait_for_plan_approval(st, timeout_sec=3600),
-            amendment_callback=lambda req, st: self.steering.wait_for_amendment_approval(
+            approval_callback=lambda st: steering.wait_for_plan_approval(st, timeout_sec=3600),
+            amendment_callback=lambda req, st: steering.wait_for_amendment_approval(
                 req, st, timeout_sec=3600
             ),
-            dependency_callback=lambda req, st: self.steering.wait_for_dependency_approval(
+            dependency_callback=lambda req, st: steering.wait_for_dependency_approval(
                 req, st, timeout_sec=3600
             ),
-            steering_callback=self.steering.as_callback(event_bus=event_bus),
+            steering_callback=steering.as_callback(event_bus=event_bus),
             cli_worker_manager=self.cli_workers,
             mcp_bridge=mcp_bridge,
         )
 
         if _resume_state_path is not None:
-            try:
-                pipeline._prepare_node_retry(
-                    resume_state.model_copy(deep=True), _retry_node_id or "", _retry_mode
-                )
-            except (ValueError, OSError):
-                if mcp_bridge is not None:
-                    mcp_bridge.close()
-                self.hud_service.notify_turn_finished()
-                with self._lock:
-                    self._running = False
-                raise
+            pipeline._prepare_node_retry(
+                resume_state.model_copy(deep=True), _retry_node_id or "", _retry_mode
+            )
 
-        def _worker() -> None:
+        # A rejected retry must leave the interrupted session available for handoff.
+        self.workspace_memory.update_live_pointers(
+            ws_path,
+            run_id=run_id,
+            state_path=run_dir / "state.json",
+            events_path=events_path,
+            last_error=None,
+            agent_traces={},
+            session_id=target_session_id,
+            last_status="running",
+        )
+        rollback.callback(self.workspace_memory.save_session, ws_sess_data)
+        if session_id and session_id != ws_sess_data.active_session_id:
+            self.workspace_memory.select_session(ws_path, session_id)
+        if _resume_state_path is None:
+            self.workspace_memory.append_chat_bubble(
+                ws_path,
+                role_label="你 (研发目标)",
+                text=cleaned_goal,
+                cls="user",
+                event_key=f"{run_id}:goal",
+                session_id=target_session_id,
+            )
+        self._record_control_audit(
+            "start_run",
+            {
+                "workspace_root": str(ws_path),
+                "session_id": target_session_id,
+                "read_only_audit": read_only_audit,
+                "budget_usd": budget_usd,
+            },
+        )
+        if run_dir not in self.billing_service.scan_roots:
+            self.billing_service.scan_roots.append(run_dir)
+            rollback.callback(self.billing_service.scan_roots.remove, run_dir)
+        if budget_usd is not None and budget_usd > 0:
+            self.app_config.safety.default_budget_usd = effective_budget
+
+        def _run_and_record() -> None:
             final_state: ProjectState | None = None
             try:
+                # Only a successfully started worker may change the workspace restored on restart.
+                self._remember_workspace(str(ws_path))
                 result = (
                     pipeline.resume(
                         _resume_state_path, retry_node_id=_retry_node_id, retry_mode=_retry_mode
@@ -996,7 +1104,6 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
                 event_bus.emit("PIPELINE_ESCALATED", summary=f"流水线异常中断：{err_msg}")
             finally:
                 with self._lock:
-                    self._running = False
                     traces_snap = {k: dict(v) for k, v in self._agent_traces.items()}
                     err_snap = self._last_error
                 if final_state is None and (run_dir / "state.json").is_file():
@@ -1034,14 +1141,26 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
                     agent_traces=traces_snap,
                     session_id=target_session_id,
                 )
-                if mcp_bridge is not None:
-                    mcp_bridge.close()
-                self.hud_service.notify_turn_finished()
+
+        def _worker() -> None:
+            # Do not let a new run replace the session while its predecessor is saving it.
+            try:
+                _run_and_record()
+            finally:
+                try:
+                    if mcp_bridge is not None:
+                        mcp_bridge.close()
+                    self.hud_service.notify_turn_finished()
+                finally:
+                    with self._lock:
+                        self._running = False
 
         t = threading.Thread(target=_worker, daemon=True, name=f"pipeline-{run_id}")
         with self._lock:
+            self._active_cost_tracker = tracker
+            self._active_event_bus = event_bus
             self._run_thread = t
-        t.start()
+            t.start()
 
         return {
             "ok": True,
@@ -1091,6 +1210,7 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
     def cockpit_status(self) -> dict[str, Any]:
         with self._lock:
             running = self._running
+            steering = self.steering
             run_id = self._active_run_id
             active_sid = self._active_session_id
             ws = self._active_workspace
@@ -1111,21 +1231,28 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
             state_dict = last_res.state.model_dump()
 
         default_budget = float(self.app_config.safety.default_budget_usd)
-        spent_usd = round(tracker.total_cost_usd, 6) if tracker is not None else 0.0
+        if tracker is not None and tracker.run_id != run_id:
+            tracker = None
+        saved_cost = (state_dict or {}).get("cost_summary", {})
+        spent_usd = (
+            round(tracker.total_cost_usd, 6)
+            if tracker is not None
+            else float(saved_cost.get("total_cost_usd") or 0.0)
+        )
         planning_spent_usd = (
             round(tracker.planning_cost_usd, 6)
             if tracker is not None
-            else float((state_dict or {}).get("cost_summary", {}).get("planning_cost_usd") or 0.0)
+            else float(saved_cost.get("planning_cost_usd") or 0.0)
         )
         planning_share_pct = (
             round((planning_spent_usd / spent_usd) * 100.0, 1)
             if spent_usd > 0
-            else float((state_dict or {}).get("cost_summary", {}).get("planning_share_pct") or 0.0)
+            else float(saved_cost.get("planning_share_pct") or 0.0)
         )
         active_limit = (
             float(tracker.budget_usd)
             if (tracker is not None and tracker.budget_usd is not None)
-            else default_budget
+            else float(saved_cost.get("budget_usd") or default_budget)
         )
         pct_used = round((spent_usd / active_limit) * 100.0, 1) if active_limit > 0 else 0.0
 
@@ -1168,7 +1295,7 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
             "project_sessions": project_sessions,
             "workspace_inspection": ws_inspection,
             "last_error": last_err,
-            "steering": self.steering.status_snapshot(),
+            "steering": steering.status_snapshot(),
             "model_health": self.model_health.snapshot(),
             "state": state_dict,
             "agent_traces": traces_copy,
@@ -1230,42 +1357,70 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
             "workspace_memory": self.workspace_memory.summary_snapshot(target_ws),
         }
 
-    def apply_steering(self, action: str, hint: str = "") -> dict[str, Any]:
+    @contextmanager
+    def guard_external_verification(self, workspace: Path) -> Iterator[None]:
+        """Serialize the final MCP state update with run startup, never the test run itself."""
+        with self._lock:
+            if self._running and Path(self._active_workspace) == workspace:
+                raise ValueError("Wait for the active workspace run to stop before verification.")
+            yield
+
+    def apply_steering(
+        self,
+        action: str,
+        hint: str = "",
+        *,
+        workspace_root: str | None = None,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Bind an intervention to the exact controller and chat selected under the lock."""
+        with self._lock:
+            if not self._running or not self._active_run_id:
+                raise ValueError("No active run to steer.")
+            workspace, session_id = self._active_workspace, self._active_session_id
+            if workspace_root is not None and Path(workspace_root).resolve() != Path(workspace):
+                raise ValueError("Steering target does not match the active workspace.")
+            if run_id is not None and run_id != self._active_run_id:
+                raise ValueError("Steering target does not match the active run.")
+            steering = self.steering
+
+        # poll() can emit events back into the runtime while holding its own lock.
         act = action.strip().lower()
         if act == "pause":
-            self.steering.pause()
+            steering.pause()
         elif act == "resume":
-            self.steering.resume()
+            steering.resume()
         elif act == "inject_hint":
             if not hint.strip():
                 raise ValueError("Hint text cannot be empty for inject_hint.")
-            self.steering.inject_hint(hint)
+            steering.inject_hint(hint)
             self.workspace_memory.append_chat_bubble(
-                self._active_workspace,
+                workspace,
                 role_label="你 (热干预 Hint)",
                 text=hint.strip(),
                 cls="hint",
-                session_id=self._active_session_id,
+                session_id=session_id,
             )
         elif act == "abort":
-            self.steering.abort(hint or "Aborted from Cockpit UI.")
+            steering.abort(hint or "Aborted from Cockpit UI.")
         else:
             raise ValueError(f"Unsupported steering action: '{action}'")
-        return {"ok": True, "steering": self.steering.status_snapshot()}
+        return {"ok": True, "steering": steering.status_snapshot()}
 
     def reset_workspace_state(self, *, reason: str = "Reset from Cockpit UI.") -> dict[str, Any]:
         """Abort any active run and reset Cockpit UI run/error state cleanly back to idle."""
         with self._lock:
             thread = self._run_thread
-            is_alive = thread is not None and thread.is_alive()
+            if self._running and thread is None:
+                raise RuntimeError("任务正在初始化，请稍后再重置工作台。")
+            steering = self.steering
+            active_ws = self._active_workspace
+            active_sid = self._active_session_id
 
-        if is_alive:
-            self.steering.abort(reason)
-            if thread is not None:
-                thread.join(timeout=0.5)
-            with self._lock:
-                still_alive = self._run_thread is not None and self._run_thread.is_alive()
-            if still_alive:
+        if thread is not None and thread.is_alive():
+            steering.abort(reason)
+            thread.join(timeout=0.5)
+            if thread.is_alive():
                 return {
                     "ok": True,
                     "aborting": True,
@@ -1275,8 +1430,13 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
                 }
 
         with self._lock:
-            active_ws = self._active_workspace
-            active_sid = self._active_session_id
+            if (
+                steering is not self.steering
+                or active_ws != self._active_workspace
+                or active_sid != self._active_session_id
+            ):
+                raise RuntimeError("工作台已切换，请核对当前项目与任务。")
+            self.workspace_memory.clear_active_workbench(active_ws, session_id=active_sid)
             self._running = False
             self._active_run_id = None
             self._active_state_path = None
@@ -1289,8 +1449,6 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
             self._agent_traces.clear()
             self.steering.reset()
 
-        self.workspace_memory.clear_active_workbench(active_ws, session_id=active_sid)
-
         return {
             "ok": True,
             "aborting": False,
@@ -1299,88 +1457,100 @@ class CockpitRuntime(RosterMixin, WorkspaceSessionsMixin, MCPControlMixin):
             "status": self.cockpit_status(),
         }
 
+    def _validate_budget_target_locked(
+        self, workspace_root: str | None, run_id: str | None
+    ) -> None:
+        if (
+            not self._running
+            or not run_id
+            or run_id != self._active_run_id
+            or not workspace_root
+            or Path(workspace_root).resolve() != Path(self._active_workspace)
+        ):
+            raise ValueError("Budget request does not match the current workspace and run.")
+
     def update_budget(
         self,
         *,
         budget_usd: float | None = None,
         add_usd: float | None = None,
+        workspace_root: str | None = None,
+        run_id: str | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Update default max task cost and optionally raise an in-flight run's budget."""
-        if budget_usd is None and add_usd is None:
-            raise ValueError("Provide either budget_usd or add_usd.")
+        """Set an idle default, or target a specific live run and its pending approval."""
+        if (budget_usd is None) == (add_usd is None):
+            raise ValueError("Provide exactly one of budget_usd or add_usd.")
+        amount = round(float(budget_usd if budget_usd is not None else add_usd or 0), 6)
+        if not 0 < amount <= 5000:
+            raise ValueError("Invalid budget amount.")
         with self._lock:
-            tracker = self._active_cost_tracker
-            bus = self._active_event_bus
-            running = self._running
-
-        if add_usd is not None:
-            if add_usd <= 0:
-                raise ValueError("add_usd must be positive.")
-            if self.steering.has_pending_budget_request():
-                return self.submit_budget_approval(
-                    approved=True, add_usd=add_usd, note="Increased from Cockpit budget control"
-                )
-            if tracker is not None and running:
-                old_b = float(tracker.budget_usd or 0.0)
-                new_b = tracker.increase_budget(add_usd)
-                self.app_config.safety.default_budget_usd = new_b
-                if bus is not None:
-                    bus.emit(
-                        "BUDGET_INCREASED",
-                        summary=f"手动追加预算 +${add_usd:.2f}（新上限 ${new_b:.2f}）",
-                        data={"old_budget_usd": old_b, "add_usd": add_usd, "new_budget_usd": new_b},
-                    )
+            tracker = self._active_cost_tracker if self._running else None
+            if self._running and tracker is None:
+                raise ValueError("任务正在初始化，请稍后再调整预算。")
+            if tracker is None:
+                if workspace_root is not None or run_id is not None or request_id is not None:
+                    raise ValueError("The selected run is no longer active.")
+                old = self.app_config.safety.default_budget_usd
+                new = round(old + amount, 6) if add_usd is not None else amount
+                self.app_config.safety.default_budget_usd = new
             else:
-                new_b = round(float(self.app_config.safety.default_budget_usd) + float(add_usd), 4)
-                self.app_config.safety.default_budget_usd = new_b
-            return {"ok": True, "budget_usd": new_b, "status": self.cockpit_status()}
+                self._validate_budget_target_locked(workspace_root, run_id)
+                steering = self.steering
 
-        if budget_usd is None or budget_usd <= 0:
-            raise ValueError("budget_usd must be positive.")
-        new_b = round(float(budget_usd), 4)
-        self.app_config.safety.default_budget_usd = new_b
-        if tracker is not None and running:
-            old_b = float(tracker.budget_usd or 0.0)
-            if self.steering.has_pending_budget_request() and new_b > old_b:
-                return self.submit_budget_approval(
-                    approved=True,
-                    add_usd=round(new_b - old_b, 4),
-                    note="Raised max budget in Cockpit",
+        if tracker is not None:
+            if request_id is not None or steering.has_pending_budget_request():
+                if not request_id or not steering.has_pending_budget_request(request_id):
+                    raise ValueError("Budget approval is missing or expired.")
+                delta = (
+                    amount if add_usd is not None else round(amount - (tracker.budget_usd or 0), 6)
                 )
-            tracker.set_budget(new_b)
-            if bus is not None and new_b > old_b:
-                bus.emit(
-                    "BUDGET_INCREASED",
-                    summary=f"任务预算上限调整为 ${new_b:.2f}（原 ${old_b:.2f}）",
-                    data={
-                        "old_budget_usd": old_b,
-                        "add_usd": round(new_b - old_b, 4),
-                        "new_budget_usd": new_b,
-                    },
-                )
-        return {"ok": True, "budget_usd": new_b, "status": self.cockpit_status()}
+                if delta > 0:
+                    return self.submit_budget_approval(
+                        approved=True,
+                        add_usd=delta,
+                        note="Increased from Cockpit budget control",
+                        workspace_root=workspace_root or "",
+                        run_id=run_id or "",
+                        request_id=request_id,
+                    )
+            new = (
+                tracker.increase_budget(amount)
+                if add_usd is not None
+                else tracker.set_budget(amount)
+            )
+        return {"ok": True, "budget_usd": new, "status": self.cockpit_status()}
 
     def submit_budget_approval(
         self,
         *,
+        workspace_root: str,
+        run_id: str,
+        request_id: str,
         approved: bool,
         add_usd: float = 0.0,
         note: str = "",
     ) -> dict[str, Any]:
-        if approved and add_usd <= 0:
-            raise ValueError("add_usd must be positive when approving budget increase.")
-        resolved = self.steering.submit_budget_decision(
+        if approved and not 0 < round(add_usd, 6) <= 5000:
+            raise ValueError("Invalid budget increase.")
+        with self._lock:
+            self._validate_budget_target_locked(workspace_root, run_id)
+            steering = self.steering
+        resolved = steering.submit_budget_decision(
             BudgetDecision(
                 approved=approved,
-                add_usd=round(float(add_usd), 4) if approved else 0.0,
+                add_usd=round(float(add_usd), 6) if approved else 0.0,
                 note=note or ("Approved in Cockpit UI" if approved else "Declined in Cockpit UI"),
                 decided_by="human",
-            )
+            ),
+            request_id=request_id,
         )
+        if not resolved:
+            raise ValueError("Budget approval is expired or already resolved.")
         return {
             "ok": True,
-            "resolved": resolved,
-            "steering": self.steering.status_snapshot(),
+            "resolved": True,
+            "steering": steering.status_snapshot(),
             "status": self.cockpit_status(),
         }
 

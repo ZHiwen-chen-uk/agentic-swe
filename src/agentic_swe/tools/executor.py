@@ -1352,75 +1352,71 @@ class LocalExecutor(BaseExecutor):
         self,
         base_sha: str,
         message: str = "agentic-swe node checkpoint",
+        *,
+        verified_head: str | None = None,
     ) -> ToolResult:
-        """Squash intermediate WIP commits & working-tree edits into one clean checkpoint on base_sha."""
-        verify = self._run_git(["rev-parse", "--verify", base_sha])
-        if verify.returncode != 0:
-            return ToolResult(
-                ok=False,
-                tool="git_squash_checkpoint",
-                error=f"Invalid base_sha '{base_sha}': {verify.stderr.strip()}",
+        """Squash WIPs with a compare-and-swap, without resetting the index or moving files."""
+
+        def failure(error: str) -> ToolResult:
+            return ToolResult(ok=False, tool="git_squash_checkpoint", error=error)
+
+        verify = self._run_git(["rev-parse", "--verify", f"{base_sha}^{{commit}}"])
+        if verify.returncode:
+            return failure(f"Invalid base_sha '{base_sha}': {verify.stderr.strip()}")
+        base = verify.stdout.strip()
+        head = self._run_git(["rev-parse", "--verify", "HEAD"])
+        if head.returncode:
+            return failure(f"Failed to resolve HEAD: {head.stderr.strip()}")
+        expected = head.stdout.strip()
+        if self._run_git(["merge-base", "--is-ancestor", base, expected]).returncode:
+            return failure("Checkpoint base is not an ancestor of HEAD.")
+
+        if verified_head is not None:
+            # Agent edits and deterministic repairs were already committed before testing.
+            # Use the immutable tree that passed, never a fresh git add of the live checkout.
+            if (
+                expected != verified_head
+                or self._run_git(["diff", "--quiet", expected, "--"]).returncode
+                or self._run_git(["diff", "--cached", "--quiet", expected, "--"]).returncode
+            ):
+                return failure("Verification inputs or HEAD changed; run verification again.")
+            tree = self._run_git(["rev-parse", f"{verified_head}^{{tree}}"])
+        else:
+            # Direct callers can request a snapshot of the working tree without a gate.
+            staged = self._run_git(
+                ["add", "-A", "--", ".", ":(exclude).agent_logs", ":(exclude).agent_swe"]
             )
-        resolved_base = verify.stdout.strip()
-
-        head_now = self._run_git(["rev-parse", "HEAD"])
-        if head_now.returncode != 0:
-            return ToolResult(
-                ok=False,
-                tool="git_squash_checkpoint",
-                error=f"Failed to resolve HEAD: {head_now.stderr.strip()}",
+            if staged.returncode:
+                return failure(f"git add failed: {staged.stderr.strip()}")
+            tree = self._run_git(["write-tree"])
+        parent_tree = self._run_git(["rev-parse", f"{base}^{{tree}}"])
+        if tree.returncode or parent_tree.returncode:
+            return failure("Could not resolve the checkpoint tree.")
+        changed = tree.stdout.strip() != parent_tree.stdout.strip()
+        sha = base
+        if changed:
+            commit = self._run_git(
+                [
+                    *self._git_identity_args(),
+                    "commit-tree",
+                    tree.stdout.strip(),
+                    "-p",
+                    base,
+                    "-m",
+                    message,
+                ]
             )
-
-        if head_now.stdout.strip() != resolved_base:
-            soft_reset = self._run_git(["reset", "--soft", resolved_base])
-            if soft_reset.returncode != 0:
-                return ToolResult(
-                    ok=False,
-                    tool="git_squash_checkpoint",
-                    error=f"git reset --soft failed: {soft_reset.stderr.strip()}",
-                )
-
-        add_proc = self._run_git(
-            ["add", "-A", "--", ".", ":(exclude).agent_logs", ":(exclude).agent_swe"]
-        )
-        if add_proc.returncode != 0:
-            return ToolResult(
-                ok=False,
-                tool="git_squash_checkpoint",
-                error=f"git add failed: {add_proc.stderr.strip()}",
-            )
-
-        diff_cached = self._run_git(["diff", "--cached", "--quiet"])
-        if diff_cached.returncode == 0:
-            return ToolResult(
-                ok=True,
-                tool="git_squash_checkpoint",
-                output=f"No net diff from {resolved_base}; checkpoint stays at {resolved_base}.",
-                metadata={"commit_sha": resolved_base, "created_new_commit": False},
-            )
-
-        commit_proc = self._run_git(
-            [
-                *self._git_identity_args(),
-                "commit",
-                "-m",
-                message,
-            ]
-        )
-        if commit_proc.returncode != 0:
-            return ToolResult(
-                ok=False,
-                tool="git_squash_checkpoint",
-                error=f"git commit failed: {commit_proc.stderr.strip()}",
-            )
-
-        head_after = self._run_git(["rev-parse", "HEAD"])
-        sha = head_after.stdout.strip()
+            if commit.returncode:
+                return failure(f"git commit-tree failed: {commit.stderr.strip()}")
+            sha = commit.stdout.strip()
+        update = self._run_git(["update-ref", "-m", message, "HEAD", sha, expected])
+        if update.returncode:
+            return failure(f"Cannot advance checkpoint: {update.stderr.strip()}")
         return ToolResult(
             ok=True,
             tool="git_squash_checkpoint",
             output=f"Squashed checkpoint SHA: {sha}",
-            metadata={"commit_sha": sha, "created_new_commit": True, "base_sha": resolved_base},
+            metadata={"commit_sha": sha, "created_new_commit": changed, "base_sha": base},
         )
 
     def git_diff(

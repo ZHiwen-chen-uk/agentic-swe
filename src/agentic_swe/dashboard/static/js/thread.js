@@ -26,7 +26,17 @@ document.querySelectorAll(".prompt-chip").forEach((chip) => {
 
   // === Max Task Cost Budget Control & Live Warning Approval ===
   let budgetInitialized = false;
+  let editingBudgetTarget = null;
   const BUDGET_STORAGE_KEY = "agentic_swe_budget_usd";
+
+  function currentBudgetTarget() {
+    if (!currentStatus?.running) return {};
+    return {
+      workspace_root: currentStatus.workspace_root,
+      run_id: currentStatus.active_run_id,
+      request_id: currentStatus.steering?.pending_budget_request?.request_id,
+    };
+  }
 
   function getSelectedBudgetUsd() {
     const el = document.getElementById("optBudgetUsd");
@@ -55,17 +65,21 @@ document.querySelectorAll(".prompt-chip").forEach((chip) => {
     if (val > 500) val = 500;
     val = Math.round(val * 100) / 100;
     el.value = val.toFixed(2);
-    try { localStorage.setItem(BUDGET_STORAGE_KEY, val.toFixed(2)); } catch {}
+    const target = editingBudgetTarget ?? currentBudgetTarget();
     try {
       const resp = await fetch("/api/runs/budget", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ budget_usd: val }),
+        body: JSON.stringify({ budget_usd: val, ...target }),
       });
       if (resp.ok) {
+        try { localStorage.setItem(BUDGET_STORAGE_KEY, val.toFixed(2)); } catch {}
         document.getElementById("composerHintLine").textContent = `💰 单次任务最大花费上限已更新为 $${val.toFixed(2)}（接近 85% 时将暂停并弹窗确认）`;
-        fetchCockpitStatus();
+      } else {
+        document.getElementById("composerHintLine").textContent = "预算未更改，请核对当前任务和待处理审批。";
+        budgetInitialized = false;
       }
+      fetchCockpitStatus();
     } catch (err) {
       console.error("Failed to update budget:", err);
     }
@@ -81,12 +95,13 @@ document.querySelectorAll(".prompt-chip").forEach((chip) => {
         budgetInitialized = true;
       }
     } catch {}
+    el.addEventListener("focus", () => { editingBudgetTarget = currentBudgetTarget(); });
     el.addEventListener("change", applyManualBudgetChange);
+    el.addEventListener("blur", () => { editingBudgetTarget = null; });
     el.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         el.blur();
-        applyManualBudgetChange();
       }
     });
     document.getElementById("liveBudgetPill")?.addEventListener("click", () => {
@@ -102,15 +117,9 @@ document.querySelectorAll(".prompt-chip").forEach((chip) => {
 
   const isRunning = Boolean(currentStatus && currentStatus.running);
   if (isRunning) {
-    const resp = await fetch("/api/steering", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "inject_hint", hint: text }),
-    });
-    if (resp.ok) {
+    if (await sendSteering("inject_hint", text)) {
       appendChatBubble("实时引导 (INJECT_HINT)", text, "hint");
       inp.value = "";
-      fetchCockpitStatus();
     }
     return;
   }
@@ -174,12 +183,24 @@ document.getElementById("composerInput").addEventListener("keydown", (e) => {
 });
 
 async function sendSteering(action, hint = "") {
-  await fetch("/api/steering", {
+  if (!currentStatus?.running || !currentStatus.active_run_id || !currentStatus.workspace_root) {
+    fetchCockpitStatus();
+    return false;
+  }
+  const resp = await fetch("/api/steering", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, hint }),
+    body: JSON.stringify({
+      action, hint,
+      workspace_root: currentStatus.workspace_root,
+      run_id: currentStatus.active_run_id,
+    }),
   });
+  if (!resp.ok) {
+    document.getElementById("composerHintLine").textContent = "干预未发送，请核对当前项目和任务。";
+  }
   fetchCockpitStatus();
+  return resp.ok;
 }
 async function resetWorkspaceState() {
   const resp = await fetch("/api/runs/reset", {
@@ -187,8 +208,13 @@ async function resetWorkspaceState() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ reason: "Operator reset workspace from Cockpit UI" }),
   });
-  const data = resp.ok ? await resp.json() : null;
-  if (data && data.aborting) {
+  if (!resp.ok) {
+    document.getElementById("composerHintLine").textContent = "工作台未重置，请核对当前任务后重试。";
+    fetchCockpitStatus();
+    return;
+  }
+  const data = await resp.json();
+  if (data.aborting) {
     document.getElementById("composerHintLine").textContent = data.message || "已发送强制中止信号，等待当前调用退出...";
   } else {
     stationStates = {};
@@ -242,13 +268,15 @@ async function decideDependency(requestId, decision) {
   });
   fetchCockpitStatus();
 }
-async function decideBudget(approved, addUsd = null) {
+async function decideBudget(approved, addUsd, button) {
+  const card = button.closest(".budget-approval-box");
+  if (!card) return;
   let amount = 0;
   if (approved) {
     if (addUsd !== null && Number.isFinite(Number(addUsd))) {
       amount = Number(addUsd);
     } else {
-      const inp = document.getElementById("budgetAddCustomInput");
+      const inp = card.querySelector("#budgetAddCustomInput");
       amount = Number.parseFloat(inp ? inp.value : "2.0");
     }
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -260,17 +288,16 @@ async function decideBudget(approved, addUsd = null) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      workspace_root: card.dataset.workspaceRoot,
+      run_id: card.dataset.runId,
+      request_id: card.dataset.requestId,
       approved: Boolean(approved),
       add_usd: approved ? Math.round(amount * 100) / 100 : 0,
       note: approved ? "Approved in Cockpit UI" : "Declined in Cockpit UI",
     }),
   });
-  if (resp.ok) {
-    const d = await resp.json();
-    const newLim = d?.status?.live_budget?.budget_usd;
-    if (approved && Number.isFinite(Number(newLim))) {
-      syncBudgetInputDisplay(newLim, true);
-    }
+  if (!resp.ok) {
+    document.getElementById("composerHintLine").textContent = "这次预算审批已失效，请核对最新请求。";
   }
   const appSlot = document.getElementById("inlineApprovalSlot");
   if (appSlot) delete appSlot.dataset.budgetSig;
@@ -360,11 +387,9 @@ async function fetchCockpitStatus() {
     const spent = Number(lb.spent_usd || 0);
     const limit = Number(lb.budget_usd || lb.default_budget_usd || 2.0);
     const pct = Number(lb.pct_used || 0);
-    if (!budgetInitialized) {
-      syncBudgetInputDisplay(lb.default_budget_usd || limit, false);
+    if (data.running || !budgetInitialized) {
+      syncBudgetInputDisplay(data.running ? limit : (lb.default_budget_usd || limit), false);
       budgetInitialized = true;
-    } else if (data.running) {
-      syncBudgetInputDisplay(limit, false);
     }
     if (liveBudgetPill) {
       const displayLim = (data.running || spent > 0) ? limit : getSelectedBudgetUsd();
@@ -431,7 +456,7 @@ async function fetchCockpitStatus() {
   if (pendingBudget || steer.waiting_plan_approval || pendingAmends.length || pendingDeps.length) {
     document.getElementById("welcomeHero").style.display = "none";
     const budgetSig = pendingBudget
-      ? `${pendingBudget.run_id || ""}:${pendingBudget.spent_usd}:${pendingBudget.budget_usd}:${steer.waiting_plan_approval}:${pendingAmends.length}`
+      ? `${pendingBudget.request_id}:${lb?.budget_usd}:${steer.waiting_plan_approval}:${pendingAmends.length}`
       : "";
     if (pendingBudget && appSlot.dataset.budgetSig === budgetSig) {
       // Preserve custom USD amount input focus/edits across 5s status polls
@@ -439,8 +464,8 @@ async function fetchCockpitStatus() {
       let html = "";
       if (pendingBudget) {
         const bSpent = Number(pendingBudget.spent_usd || 0);
-        const bLim = Number(pendingBudget.budget_usd || 2);
-        const bPct = Number(pendingBudget.pct_used || 0);
+        const bLim = Number(lb?.budget_usd || pendingBudget.budget_usd || 2);
+        const bPct = 100 * bSpent / bLim;
         const bSug = Number(pendingBudget.suggested_add_usd || 2);
         const roleMap = pendingBudget.by_role_usd || {};
         const roleSummary = Object.entries(roleMap)
@@ -448,7 +473,9 @@ async function fetchCockpitStatus() {
           .map(([k, v]) => `${k}: $${Number(v).toFixed(3)}`)
           .join(" · ");
         html += `
-          <div class="budget-approval-box">
+          <div class="budget-approval-box" data-run-id="${escapeHtml(pendingBudget.run_id)}"
+               data-workspace-root="${escapeHtml(pendingBudget.workspace_root)}"
+               data-request-id="${escapeHtml(pendingBudget.request_id)}">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <div>
                 <strong style="color:#fde68a;font-size:13.5px;">⚠ 即将达到本次任务花费上限（任务流已暂停）</strong>
@@ -459,14 +486,14 @@ async function fetchCockpitStatus() {
             <div class="budget-stage-card"><strong style="color:#93c5fd;">当前任务阶段报告：</strong>\n${escapeHtml(pendingBudget.stage_summary || "任务执行中")}${roleSummary ? `\n\n<span style="color:#94a3b8;font-family:var(--mono);font-size:11px;">角色花费：${escapeHtml(roleSummary)}</span>` : ""}</div>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <button type="button" class="mini-btn" onclick="decideBudget(true, 1)">+$1 继续</button>
-                <button type="button" class="mini-btn" onclick="decideBudget(true, 2)">+$2 继续</button>
-                <button type="button" class="mini-btn" onclick="decideBudget(true, 5)">+$5 继续</button>
+                <button type="button" class="mini-btn" onclick="decideBudget(true, 1, this)">+$1 继续</button>
+                <button type="button" class="mini-btn" onclick="decideBudget(true, 2, this)">+$2 继续</button>
+                <button type="button" class="mini-btn" onclick="decideBudget(true, 5, this)">+$5 继续</button>
                 <span style="font-size:11px;color:var(--muted);margin-left:4px;">自定义 +$</span>
                 <input type="number" id="budgetAddCustomInput" class="budget-add-input" step="0.5" min="0.2" max="500" value="${bSug.toFixed(2)}" />
-                <button type="button" class="success" onclick="decideBudget(true)">✅ 允许加额继续</button>
+                <button type="button" class="success" onclick="decideBudget(true, null, this)">✅ 允许加额继续</button>
               </div>
-              <button type="button" class="danger" onclick="decideBudget(false, 0)">⏹ 拒绝加额并停止</button>
+              <button type="button" class="danger" onclick="decideBudget(false, 0, this)">⏹ 拒绝加额并停止</button>
             </div>
           </div>
         `;

@@ -18,6 +18,7 @@ import ast
 import hashlib
 import os
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -43,7 +44,7 @@ from agentic_swe.core.circuit_breaker import (
     compute_diff_hash,
 )
 from agentic_swe.core.cli_workers import CLISubscriptionManager, CLITurnResult
-from agentic_swe.core.cost_tracker import CostRecord
+from agentic_swe.core.cost_tracker import BudgetExceededError, CostRecord
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.core.human_wait import active_clock
 from agentic_swe.core.llm_router import LLMRouter
@@ -104,12 +105,14 @@ from agentic_swe.orchestrator.topology import (
 )
 from agentic_swe.orchestrator.validators import validate_task_dag
 from agentic_swe.orchestrator.verification import (
+    approved_verification_files,
     environment_failure,
     failure_digest,
     locked_test_preservation_issues,
     manifest_digest,
     missing_command,
     repair_test_formatting,
+    required_tests,
     workspace_manifest,
 )
 from agentic_swe.tools.executor import LocalExecutor
@@ -312,6 +315,7 @@ class SerialPipeline:
         self._explicit_run_dir = Path(run_dir).resolve() if run_dir is not None else None
         self.venv_path = Path(venv_path).resolve() if venv_path is not None else None
         self._explicit_event_bus = event_bus
+        self._pending_merge = False
         self.approval_callback = approval_callback
         self.amendment_callback = amendment_callback
         self.steering_callback = steering_callback
@@ -413,6 +417,28 @@ class SerialPipeline:
             state_path=state_path,
             events_path=events_path,
             repo_map=repo_map,
+        )
+
+    def _execute_audit(
+        self,
+        state: ProjectState,
+        run_dir: Path,
+        event_bus: EventBus,
+        *,
+        resumed: bool,
+    ) -> PipelineResult:
+        """Audit the current files without initializing Git or snapshotting local edits."""
+        event_bus.emit(
+            "PIPELINE_RESUMED" if resumed else "PIPELINE_STARTED",
+            summary=f"{'恢复' if resumed else '启动'}只读分析「{state.run_id}」：{state.goal[:140]}",
+            data={"read_only_audit": True},
+        )
+        return self._run_read_only_audit(
+            state=state,
+            admin_exec=self._make_admin_executor(run_dir / "tool_logs"),
+            event_bus=event_bus,
+            state_path=run_dir / "state.json",
+            events_path=run_dir / "events.jsonl",
         )
 
     def _make_role_executor(
@@ -520,6 +546,23 @@ class SerialPipeline:
             state.last_good_commit_sha = sha
         return sha
 
+    def _execution_base(self, state: ProjectState, admin_exec: LocalExecutor) -> str:
+        """Keep commits made during approval below any future squash or rollback."""
+        checkpoint = state.last_good_commit_sha
+        if not checkpoint:
+            return self._ensure_git_baseline(state, admin_exec)
+        head = self._run_git(["rev-parse", "--verify", "HEAD"])
+        sha = head.stdout.strip()
+        if head.returncode or not sha:
+            raise ValueError("无法读取当前 Git 版本。")
+        if (
+            sha != checkpoint
+            and self._run_git(["merge-base", "--is-ancestor", checkpoint, sha]).returncode
+        ):
+            raise ValueError("当前 Git 分支已偏离原运行检查点，请先处理其他提交再继续。")
+        # Never promote this HEAD to last_good until it has actually passed the gate.
+        return sha
+
     def _sync_cost_summary(self, state: ProjectState) -> None:
         if self.router.cost_tracker is not None:
             state.cost_summary = self.router.cost_tracker.summary()
@@ -555,11 +598,13 @@ class SerialPipeline:
         if run_id is not None:
             state.run_id = run_id
 
-        run_dir = (
-            self._explicit_run_dir
-            if self._explicit_run_dir is not None
-            else (self.workspace_root / ".agent_swe" / state.run_id).resolve()
-        )
+        if self._explicit_run_dir is not None:
+            run_dir = self._explicit_run_dir
+        elif self.config.read_only_audit:
+            # Keep state/events available through PipelineResult outside the audited tree.
+            run_dir = Path(tempfile.mkdtemp(prefix="agentic-swe-audit-"))
+        else:
+            run_dir = (self.workspace_root / ".agent_swe" / state.run_id).resolve()
         run_dir.mkdir(parents=True, exist_ok=True)
         preflight = self._preflight_environment(state, run_dir)
         if preflight is not None:
@@ -579,11 +624,21 @@ class SerialPipeline:
         """Resume a paused or waiting_for_approval pipeline from state.json."""
         spath = Path(state_path).resolve()
         state = ProjectState.load(spath)
+        if Path(state.workspace_root).resolve() != self.workspace_root:
+            raise ValueError("运行记录与当前工作区不一致。")
         run_dir = self._explicit_run_dir if self._explicit_run_dir is not None else spath.parent
+
+        if self.config.read_only_audit:
+            if state.nodes or retry_node_id is not None or dependency_decisions:
+                raise ValueError("只读分析无法恢复代码交付任务或处理依赖安装。")
+            return self._execute(state=state, run_dir=run_dir, resumed=True)
 
         if retry_node_id is not None:
             self._prepare_node_retry(state, retry_node_id, retry_mode)
             state.save(spath)
+        elif state.last_good_commit_sha:
+            # Validate ancestry before dependency installation or a baseline snapshot.
+            self._execution_base(state, self._make_admin_executor(run_dir / "tool_logs"))
 
         if plan_approval is not None and not state.plan_approved:
             if plan_approval.decision == "approved":
@@ -680,30 +735,25 @@ class SerialPipeline:
             raise ValueError("无效的继续执行方式。")
         if not state.last_good_commit_sha:
             raise ValueError("运行记录缺少已验证的 Git 检查点，无法安全续跑。")
-        if node.verification_evidence.get("retained_worktree"):
-            dirty = self._run_git(["status", "--porcelain"])
-            if dirty.returncode or dirty.stdout.strip():
+        retained = node.verification_evidence.get("retained_worktree")
+        if retained:
+            # The standalone runner stores its own logs and worktrees inside the repo.
+            dirty = self._run_git(["status", "--porcelain", "--untracked-files=all"])
+            if dirty.returncode or any(
+                not line.startswith(f"?? .agent_swe/{state.run_id}/")
+                for line in dirty.stdout.splitlines()
+            ):
                 raise ValueError(
                     "该节点使用保留的并行工作区；请在该工作区修复，并先处理主工作区未提交的改动。"
                 )
-        ancestor = self._run_git(
-            ["merge-base", "--is-ancestor", state.last_good_commit_sha, "HEAD"]
-        )
-        history = self._run_git(["log", "--format=%s", f"{state.last_good_commit_sha}..HEAD"])
-        has_external_commits = any(
-            not (line.startswith("[wip]") or line == "agentic-swe pipeline baseline")
-            for line in history.stdout.splitlines()
-            if line.strip()
-        )
-        if (
-            ancestor.returncode
-            or history.returncode
-            or (has_external_commits and node.verification_evidence.get("retained_worktree"))
-        ):
-            raise ValueError("当前 Git 分支已偏离原运行检查点，请先处理其他提交再继续。")
         head = self._run_git(["rev-parse", "--verify", "HEAD"])
         if head.returncode:
             raise ValueError("无法确定当前 Git 版本，无法安全续跑。")
+        ancestor = self._run_git(
+            ["merge-base", "--is-ancestor", state.last_good_commit_sha, "HEAD"]
+        )
+        if ancestor.returncode or (retained and head.stdout.strip() != state.last_good_commit_sha):
+            raise ValueError("当前 Git 分支已偏离原运行检查点，请先处理其他提交再继续。")
         if mode == "repair":
             self._restore_empty_legacy_approvals(state, node)
         for item in state.nodes.values():
@@ -720,15 +770,17 @@ class SerialPipeline:
         )
         node.external_test_digests = {}
         if mode == "verify":
-            retained = node.verification_evidence.get("retained_worktree") or {}
-            test_root = (
-                Path(retained["worktree_path"]).resolve() if retained else self.workspace_root
-            )
-            if retained and (
-                self._explicit_run_dir is None
-                or not test_root.is_relative_to((self._explicit_run_dir / "worktrees").resolve())
-            ):
-                raise ValueError("保留的并行工作区路径无效。")
+            test_root = self.workspace_root
+            if retained:
+                run_dir = self._explicit_run_dir
+                if run_dir is None:
+                    runs = self.workspace_root / ".agent_swe"
+                    run_dir = (runs / state.run_id).resolve()
+                    if run_dir.parent != runs:
+                        raise ValueError("运行目录无效。")
+                test_root = Path(retained["worktree_path"]).resolve()
+                if not test_root.is_relative_to(run_dir / "worktrees"):
+                    raise ValueError("保留的并行工作区路径无效。")
             for raw in node.test_files:
                 rel = raw.replace("\\", "/")
                 path = (test_root / rel).resolve()
@@ -739,9 +791,7 @@ class SerialPipeline:
                     and path.is_file()
                 ):
                     node.external_test_digests[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
-        node.retry_checkpoint_base_sha = (
-            None if node.verification_evidence.get("retained_worktree") else head.stdout.strip()
-        )
+        node.retry_checkpoint_base_sha = None if retained else head.stdout.strip()
         state.execution_order.remove(node_id)
         state.execution_order.insert(0, node_id)
         state.status = "running"
@@ -964,6 +1014,9 @@ class SerialPipeline:
         detach_cost = self._attach_cost_bridge(event_bus)
 
         try:
+            if self.config.read_only_audit:
+                return self._execute_audit(state, run_dir, event_bus, resumed=resumed)
+
             ctx = self._build_run_context(state=state, run_dir=run_dir, event_bus=event_bus)
             admin_exec = ctx.admin_exec
             baseline_sha = ctx.baseline_sha
@@ -987,15 +1040,6 @@ class SerialPipeline:
                 )
 
             state.save(state_path)
-
-            if self.config.read_only_audit:
-                return self._run_read_only_audit(
-                    state=state,
-                    admin_exec=admin_exec,
-                    event_bus=event_bus,
-                    state_path=state_path,
-                    events_path=events_path,
-                )
 
             replan_feedback = ""
             if state.replan_history:
@@ -1413,12 +1457,40 @@ class SerialPipeline:
             risk_tagged=node.risk_tagged,
         )
 
+    def _commit_verified_checkpoint(
+        self, admin: LocalExecutor, node: TaskNode, base_sha: str, report: IntegrationGateReport
+    ) -> ToolResult:
+        """Only publish the Git tree that produced the successful gate report."""
+        manifest = workspace_manifest(self.workspace_root)
+        tracked = self._run_git(["ls-files", "-z"])
+        if (
+            not report.passed
+            or not report.git_commit_sha
+            or not report.input_digest
+            or report.input_digest != report.output_digest
+            or manifest_digest(manifest) != report.output_digest
+            or tracked.returncode
+            or manifest.keys() - set(tracked.stdout.split("\0"))
+        ):
+            return ToolResult(
+                ok=False,
+                tool="git_squash_checkpoint",
+                error="Verification inputs changed or are not tracked. Re-run verification.",
+            )
+        return admin.git_squash_checkpoint(
+            base_sha=node.retry_checkpoint_base_sha or base_sha,
+            message=f"checkpoint({node.id}): {node.title}",
+            verified_head=report.git_commit_sha,
+        )
+
     def _maybe_fast_track_l0_gate(self, run: _NodeRun) -> _PhaseResult:
-        """L0 Choice 2A: skip Tester when existing tests run non-empty and no public signature was added."""
+        """Skip Tester only for a covered internal change with unchanged public signatures."""
         state = run.state
         node = run.node
         profile = self._active_topology_profile(state)
         if profile is None or not profile.skip_tester_on_covered_internal_fix:
+            return None
+        if node.touches_public_api or node.risk_tagged:
             return None
         if node.external_repair_validation or state.approved_amendment_files(node.id):
             return None
@@ -1448,8 +1520,10 @@ class SerialPipeline:
             return None
 
         gate_report = self._run_gate_with_repairs(run)
-        if gate_report.passed and gate_report.passed_test_count == 0:
-            # Gate ran zero tests -> fall through to Tester so tests are written/executed.
+        if gate_report.missing_test_files or (
+            gate_report.passed and (gate_report.passed_test_count or 0) <= 0
+        ):
+            # Unrelated or skipped tests cannot justify skipping Tester.
             return None
 
         node.verification_evidence = gate_report.model_dump()
@@ -1463,23 +1537,19 @@ class SerialPipeline:
                 ),
                 data={"checks": [c.name for c in gate_report.checks], "l0_fast_track": True},
             )
-            ckpt_res = run.admin_exec.git_squash_checkpoint(
-                base_sha=node.retry_checkpoint_base_sha or run.node_base_sha,
-                message=f"checkpoint({node.id}): {node.title}",
+            ckpt_res = self._commit_verified_checkpoint(
+                run.admin_exec, node, run.node_base_sha, gate_report
             )
             if not ckpt_res.ok:
                 return (
-                    self._abort_or_escalate_node(
-                        state=state,
-                        node=node,
-                        admin_exec=run.admin_exec,
-                        event_bus=run.event_bus,
-                        state_path=run.state_path,
-                        events_path=run.events_path,
-                        rollback_sha=run.node_base_sha,
-                        role="coder",
-                        agent_status="budget_exceeded",
+                    self._stop_node_preserving_work(
+                        state,
+                        node,
+                        run.state_path,
+                        run.events_path,
+                        run.event_bus,
                         reason=f"Git checkpoint commit failed: {ckpt_res.error}",
+                        category="test_authoring",
                     ),
                     None,
                 )
@@ -1661,6 +1731,22 @@ class SerialPipeline:
                         reason=sig.hint or f"Operator {sig.action} before CLI turn.",
                     )
 
+            if self.router.cost_tracker is not None:
+                try:
+                    self.router.cost_tracker.check_budget()
+                except BudgetExceededError as exc:
+                    return None, self._abort_or_escalate_node(
+                        state=state,
+                        node=node,
+                        admin_exec=admin_exec,
+                        event_bus=event_bus,
+                        state_path=state_path,
+                        events_path=events_path,
+                        rollback_sha=node_base_sha,
+                        role="coder",
+                        agent_status="budget_exceeded",
+                        reason=str(exc),
+                    )
             seat_id = seat["seat_id"]
             seat_title = seat["title"]
             # Rounded: (start + budget) - now can exceed the budget by float error when the
@@ -1859,7 +1945,7 @@ class SerialPipeline:
         - `(None, feedback_str)` -> breaker tripped, rolled back, and REPLAN triggered
         - `(PipelineResult, None)` -> pipeline paused, waiting_for_approval, aborted, or escalated
         """
-        node_base_sha = state.last_good_commit_sha or self._ensure_git_baseline(state, admin_exec)
+        node_base_sha = self._execution_base(state, admin_exec)
         state.current_node_id = node.id
         advance(node, Started())
         state.save(state_path)
@@ -1913,7 +1999,7 @@ class SerialPipeline:
             config=self.config.gate,
             log_dir=tool_log_dir,
             venv_path=self.venv_path,
-            baseline_sha=node_base_sha,
+            baseline_sha=state.last_good_commit_sha or node_base_sha,
         )
         py_env = self._pythonpath_env()
 
@@ -2046,7 +2132,7 @@ class SerialPipeline:
 
         # 5-Layer Zero-Stall Dispatch respecting user-selected routing priority:
         # - cli_first: VIP CLIs -> backup VIP CLIs -> API CoderAgent
-        # - api_first: API CoderAgent -> (on API/budget failure) backup VIP CLIs
+        # - api_first: API CoderAgent -> (on provider failure) backup VIP CLIs
         if routing_mode == "cli_first" and self.cli_worker_manager is not None:
             cli_outcome, cli_term = self._run_vip_cli_chain(
                 state=state,
@@ -2104,6 +2190,7 @@ class SerialPipeline:
                 "completed",
                 "paused",
                 "aborted",
+                "budget_exceeded",
             ):
                 backup_clis = self.cli_worker_manager.get_candidate_seats(
                     preferred_seat_id=preferred_cli_seat_id
@@ -3059,6 +3146,25 @@ class SerialPipeline:
             },
         )
 
+        # The Tester did not add the requested supplement. Keep the missing evidence
+        # as a failure without paying to review the same rejected code again.
+        previous = node.last_delivery_rejection
+        if (
+            gate_report.missing_test_files
+            and set(gate_report.missing_test_files).issubset(node.supplemental_test_files)
+            and gate_report.output_digest
+            and previous.get("key", "").partition("|")[0] == gate_report.output_digest
+            and not node.external_repair_validation
+        ):
+            return self._stop_review_unchanged(
+                state,
+                node,
+                state_path,
+                events_path,
+                event_bus,
+                previous.get("failure", "") + "\n" + gate_feedback(gate_report),
+            ), None
+
         delivery_ok = True
         delivery_failure = ""
         if tester_claimed_pass and gate_report.passed and not tester_audit_violation:
@@ -3133,27 +3239,22 @@ class SerialPipeline:
             and delivery_ok
         ):
             # Squash WIP commits into one atomic verified checkpoint on node_base_sha!
-            ckpt_res = admin_exec.git_squash_checkpoint(
-                base_sha=node.retry_checkpoint_base_sha or node_base_sha,
-                message=f"checkpoint({node.id}): {node.title}",
+            ckpt_res = self._commit_verified_checkpoint(
+                admin_exec, node, node_base_sha, gate_report
             )
             if not ckpt_res.ok:
                 return (
-                    self._abort_or_escalate_node(
-                        state=state,
-                        node=node,
-                        admin_exec=admin_exec,
-                        event_bus=event_bus,
-                        state_path=state_path,
-                        events_path=events_path,
-                        rollback_sha=node_base_sha,
-                        role="tester",
-                        agent_status="budget_exceeded",
+                    self._stop_node_preserving_work(
+                        state,
+                        node,
+                        state_path,
+                        events_path,
+                        event_bus,
                         reason=f"Git checkpoint commit failed: {ckpt_res.error}",
+                        category="test_authoring",
                     ),
                     None,
                 )
-
             ckpt_sha = str(ckpt_res.metadata["commit_sha"])
             state.record_checkpoint(
                 git_commit_sha=ckpt_sha,
@@ -3162,7 +3263,8 @@ class SerialPipeline:
             )
             advance(node, Checkpointed())
             node.retry_checkpoint_base_sha = None
-            node.external_test_digests = {}
+            if not self._pending_merge:
+                node.external_test_digests = {}
             node.commit_sha = ckpt_sha
             node.verification_evidence["verified_commit_sha"] = ckpt_sha
             node.last_failure = None
@@ -3340,26 +3442,16 @@ class SerialPipeline:
     def _run_gate_with_repairs(self, run: _NodeRun) -> IntegrationGateReport:
         """Run the deterministic gate; fix layout-only lint in node tests and re-run."""
         state, node, gate, event_bus = run.state, run.node, run.gate, run.event_bus
-        scoped_tests = (
-            list(dict.fromkeys([*node.test_files, *node.locked_test_files]))
-            if self.config.scoped_node_tests
-            else None
+        gate.config.required_test_files = sorted(
+            set(self.config.gate.required_test_files).union(required_tests(node))
         )
-        gate.approved_test_files = {
-            p
-            for request in state.amendment_requests
-            if request.node_id == node.id and request.status == "approved"
-            for p in request.target_test_files
-        }
-        for rel, digest in node.external_test_digests.items():
-            path = (self.workspace_root / rel).resolve()
-            if (
-                path.is_relative_to(self.workspace_root)
-                and path.is_file()
-                and hashlib.sha256(path.read_bytes()).hexdigest() == digest
-            ):
-                gate.approved_test_files.add(rel)
-        gate_report = gate.verify(scoped_test_files=scoped_tests)
+        scoped_tests = gate.config.required_test_files if self.config.scoped_node_tests else None
+
+        def verify() -> IntegrationGateReport:
+            gate.approved_test_files = approved_verification_files(state, node, self.workspace_root)
+            return gate.verify(scoped_test_files=scoped_tests)
+
+        gate_report = verify()
         # Layout-only lint findings in node tests are fixed deterministically (no LLM
         # round): whitespace/import order first, then simple long assertions. This runs even
         # when other checks fail too, so the next repair round sees only real problems.
@@ -3386,13 +3478,21 @@ class SerialPipeline:
             )
             if not repaired:
                 break
+            # A second verification must refer to the repaired Git tree, just like the first.
+            snapshot = run.admin_exec.git_snapshot(f"[wip] {node.id} deterministic test formatting")
+            if not snapshot.ok:
+                return IntegrationGateReport(
+                    passed=False,
+                    failure_origin="environment",
+                    combined_failure_output=f"Could not snapshot repaired tests: {snapshot.error}",
+                )
             event_bus.emit(
                 "TEST_FORMAT_REPAIRED",
                 node_id=node.id,
                 summary="已自动修正测试文件的格式问题（不改变测试语义），正在重新执行全部门禁。",
                 data={"files": repaired, "original_evidence_id": gate_report.evidence_id},
             )
-            gate_report = gate.verify(scoped_test_files=scoped_tests)
+            gate_report = verify()
         return gate_report
 
     @staticmethod
@@ -3568,6 +3668,7 @@ class SerialPipeline:
             not evidence.get("tester_passed_for_review")
             or report is None
             or not report.passed
+            or not set(required_tests(node)).issubset(report.verified_test_files)
             or not report.output_digest
             or manifest_digest(workspace_manifest(self.workspace_root)) != report.output_digest
         ):
@@ -3662,10 +3763,7 @@ class SerialPipeline:
             )
             return terminal, feedback, False
 
-        checkpoint = admin_exec.git_squash_checkpoint(
-            base_sha=node.retry_checkpoint_base_sha or node_base_sha,
-            message=f"checkpoint({node.id}): {node.title}",
-        )
+        checkpoint = self._commit_verified_checkpoint(admin_exec, node, node_base_sha, report)
         if not checkpoint.ok:
             return (
                 self._stop_node_preserving_work(
@@ -3685,7 +3783,8 @@ class SerialPipeline:
         advance(node, Checkpointed())
         node.commit_sha = sha
         node.retry_checkpoint_base_sha = None
-        node.external_test_digests = {}
+        if not self._pending_merge:
+            node.external_test_digests = {}
         node.verification_evidence["verified_commit_sha"] = sha
         node.last_failure = None
         self._sync_cost_summary(state)
@@ -3714,6 +3813,13 @@ class SerialPipeline:
         failure: str,
     ) -> PipelineResult:
         """Workers could not change anything the reviewer objected to: stop, keep the work."""
+        event_bus.emit(
+            "DELIVERY_REVIEW_FINISHED",
+            node_id=node.id,
+            role="critic",
+            summary="代码和测试仍与上次驳回时相同，保留驳回结论，未再次调用模型。",
+            data={"passed": False, "reused": True, "worker_id": "station_critic"},
+        )
         return self._stop_node_preserving_work(
             state,
             node,
@@ -3722,7 +3828,7 @@ class SerialPipeline:
             event_bus,
             category="review_unchanged",
             reason=(
-                "代码、测试与门禁证据自上次终审驳回后没有任何变化，再次审查只会重复同一结论，"
+                "代码和测试自上次终审驳回后没有变化，再次审查只会重复同一结论，"
                 "已停止以避免重复花费并保留现场。上次驳回原因：\n" + failure[:1500]
             ),
         )
@@ -3977,13 +4083,6 @@ class SerialPipeline:
         )
         previous = node.last_delivery_rejection
         if previous.get("key") == review_key:
-            event_bus.emit(
-                "DELIVERY_REVIEW_FINISHED",
-                node_id=node.id,
-                role="critic",
-                summary="代码、测试与验证证据与上次被驳回时完全相同，沿用上次终审结论，未再次调用模型。",
-                data={"passed": False, "reused": True, "worker_id": "station_critic"},
-            )
             return (
                 False,
                 previous.get("failure", ""),

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -79,12 +78,10 @@ class WorktreeManager:
         wt_path = (self.worktrees_root / f"{safe_run}_{safe_node}").resolve()
 
         self.worktrees_root.mkdir(parents=True, exist_ok=True)
-        if wt_path.exists():
-            self._run_git(["worktree", "remove", "--force", str(wt_path)])
-            shutil.rmtree(wt_path, ignore_errors=True)
-            self._run_git(["worktree", "prune"])
+        if wt_path.exists() or wt_path.parent != self.worktrees_root:
+            raise RuntimeError(f"Worktree path unavailable: {wt_path}")
 
-        proc = self._run_git(["worktree", "add", "-B", branch, str(wt_path), base_sha])
+        proc = self._run_git(["worktree", "add", "-b", branch, str(wt_path), base_sha])
         if proc.returncode != 0:
             raise RuntimeError(
                 f"Failed to create git worktree for '{node_id}': {proc.stderr.strip()}"
@@ -107,6 +104,35 @@ class WorktreeManager:
         if email_proc.returncode != 0 or not email_proc.stdout.strip():
             args.extend(["-c", "user.email=agent@local"])
         return args
+
+    def clean_at(self, expected_sha: str | None, *, cwd: Path | None = None) -> bool:
+        """Check the tracked tree and index as well as HEAD before changing a merge."""
+        if not expected_sha:
+            return False
+        diff = self._run_git(["status", "--porcelain", "--untracked-files=no"], cwd=cwd)
+        if diff.returncode or diff.stdout.strip():
+            return False
+        head = self._run_git(["rev-parse", "--verify", "HEAD"], cwd=cwd)
+        return head.returncode == 0 and head.stdout.strip() == expected_sha
+
+    def undo_unverified_merge(self, merge: MergeResult, base_sha: str) -> bool:
+        """Undo only this exact two-parent merge, keeping its worker branch and local files."""
+        if merge.merged_sha == base_sha:  # Already up to date.
+            return self.clean_at(base_sha)
+        if not merge.merged_sha:
+            return False
+        parents = self._run_git(["show", "-s", "--format=%P", merge.merged_sha])
+        worker = self._run_git(["rev-parse", "--verify", merge.branch_name])
+        if (
+            parents.returncode
+            or worker.returncode
+            or parents.stdout.split() != [base_sha, worker.stdout.strip()]
+            or not self.clean_at(merge.merged_sha)
+        ):
+            return False
+        # Never clean untracked files or discard edits made during regression checks.
+        result = self._run_git(["reset", "--keep", base_sha])
+        return result.returncode == 0 and self.clean_at(base_sha)
 
     def merge_branch(
         self,
@@ -147,11 +173,10 @@ class WorktreeManager:
         )
 
     def remove_worktree(self, handle: WorktreeHandle, *, delete_branch: bool = True) -> None:
-        """Force-remove a git worktree directory and prune its branch metadata."""
-        wt_path = Path(handle.worktree_path)
-        self._run_git(["worktree", "remove", "--force", str(wt_path)])
-        if wt_path.exists():
-            shutil.rmtree(wt_path, ignore_errors=True)
-        self._run_git(["worktree", "prune"])
-        if delete_branch:
+        """Let Git refuse cleanup of a dirty worktree, including new untracked files."""
+        wt_path = Path(handle.worktree_path).resolve()
+        if wt_path.parent != self.worktrees_root:
+            raise ValueError(f"Unexpected worktree location: {wt_path}")
+        removed = self._run_git(["worktree", "remove", str(wt_path)])
+        if removed.returncode == 0 and delete_branch:
             self._run_git(["branch", "-D", handle.branch_name])

@@ -804,9 +804,6 @@ class LLMRouter:
         node_id: str | None = None,
         model_override: str | None = None,
     ) -> LLMResponse:
-        if self.cost_tracker is not None:
-            self.cost_tracker.check_budget()
-
         route_max_tokens: int | None = None
         if model_override:
             override_model = self.registry.get_model(model_override)
@@ -869,6 +866,10 @@ class LLMRouter:
                 continue
 
             for attempt in range(defaults.max_retries + 1):
+                # A concurrent worker may have spent the balance or received a stop
+                # decision during backoff or before a fallback provider is tried.
+                if self.cost_tracker is not None:
+                    self.cost_tracker.check_budget()
                 try:
                     resp = adapter.complete(
                         model,

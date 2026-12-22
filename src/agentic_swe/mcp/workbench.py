@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -23,8 +24,15 @@ from agentic_swe.core.state import ProjectState, TaskNode
 from agentic_swe.knowledge.context_packer import ContextPacker, JsonlRAGStore, WikiRepository
 from agentic_swe.knowledge.repo_map import RepoMapBuilder
 from agentic_swe.knowledge.workspace_memory import WorkspaceMemoryStore
-from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfig
+from agentic_swe.mcp.verification import clean_head, verification_target
+from agentic_swe.orchestrator.gates import (
+    GateCheckResult,
+    IntegrationGate,
+    IntegrationGateConfig,
+    IntegrationGateReport,
+)
 from agentic_swe.orchestrator.lifecycle import ExternallyVerified, advance
+from agentic_swe.orchestrator.verification import approved_verification_files, required_tests
 from agentic_swe.tools.scrubber import scrub_secrets
 
 if TYPE_CHECKING:
@@ -79,6 +87,7 @@ class MCPWorkbenchService:
             )
         )
         self._standalone_runtime: CockpitRuntime | None = None
+        self._delegated_run: tuple[Path, str] | None = None
 
     def resolve_workspace(self, workspace_root: str | Path | None = None) -> Path:
         """Resolve explicit workspace_root, default_workspace, live Cockpit workspace, or project_root."""
@@ -93,7 +102,7 @@ class MCPWorkbenchService:
                 return Path(ws).expanduser().resolve()
         return self.app_config.paths.project_root
 
-    def _probe_remote_cockpit_status(self) -> dict[str, Any] | None:
+    def _probe_remote_cockpit_status(self, *, strict: bool = False) -> dict[str, Any] | None:
         """Probe local HTTP Cockpit `GET /api/cockpit/status` when running standalone."""
         if self.live_runtime is not None:
             return self.live_runtime.cockpit_status()
@@ -108,14 +117,25 @@ class MCPWorkbenchService:
                 data = resp.json()
                 if isinstance(data, dict):
                     return data
-        except (httpx.HTTPError, ValueError):
-            pass
+        except httpx.ConnectError:
+            return None
+        except (httpx.HTTPError, ValueError) as exc:
+            if strict:
+                raise RuntimeError(
+                    "Could not confirm Cockpit status. Check the run first."
+                ) from exc
+        if strict:
+            raise RuntimeError("Cockpit returned an invalid status response. Check the run first.")
         return None
 
     def _post_remote_cockpit(self, route: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        """Forward a control request to a live HTTP Cockpit when token-authenticated."""
-        if not self.probe_cockpit or not self.cockpit_url or not self.cockpit_token:
+        """Only fall back offline before any POST, never replay a rejected or ambiguous command."""
+        if not self.probe_cockpit or not self.cockpit_url:
             return None
+        if not self.cockpit_token:
+            if self._probe_remote_cockpit_status(strict=True) is None:
+                return None
+            raise RuntimeError("Cockpit is online. Set AGENT_COCKPIT_TOKEN to control it.")
         headers = {"X-Cockpit-Token": self.cockpit_token}
         try:
             resp = httpx.post(
@@ -124,13 +144,18 @@ class MCPWorkbenchService:
                 headers=headers,
                 timeout=10.0,
             )
-            if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, dict):
-                    return data
-        except (httpx.HTTPError, ValueError):
-            pass
-        return None
+        except httpx.HTTPError as exc:
+            raise RuntimeError("Cockpit request failed. Check the run before retrying.") from exc
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if resp.status_code != 200 or not isinstance(data, dict) or data.get("ok") is not True:
+            detail = str(data.get("error") or "") if isinstance(data, dict) else ""
+            raise RuntimeError(
+                f"Cockpit request failed (HTTP {resp.status_code}). {scrub_secrets(detail[:500])}"
+            )
+        return data
 
     def _ensure_local_runtime(self) -> CockpitRuntime:
         if self.live_runtime is not None:
@@ -145,6 +170,12 @@ class MCPWorkbenchService:
             )
         return self._standalone_runtime
 
+    def _remember_delegation(self, ws: Path, response: dict[str, Any]) -> dict[str, Any]:
+        """A successful remote start supersedes the inactive offline instance."""
+        self._standalone_runtime = None
+        self._delegated_run = (ws, str(response["run_id"])) if response.get("run_id") else None
+        return {"delegated_to_cockpit": True, **response}
+
     def load_latest_state(
         self, workspace_root: str | Path | None = None
     ) -> tuple[Path, ProjectState | None, Path | None]:
@@ -158,7 +189,12 @@ class MCPWorkbenchService:
             st_path = Path(sess.last_state_path)
             if st_path.is_file():
                 try:
-                    return ws, ProjectState.load(st_path), st_path
+                    st = ProjectState.load(st_path)
+                    if Path(st.workspace_root).resolve() == ws and (
+                        not sess.last_run_id or sess.last_run_id == st.run_id
+                    ):
+                        return ws, st, st_path
+                    return ws, None, None
                 except (OSError, ValueError):
                     logger.debug("Failed loading ProjectState from %s", st_path)
 
@@ -232,7 +268,9 @@ class MCPWorkbenchService:
 
     @staticmethod
     def _select_focus_node(state: ProjectState, node_id: str | None) -> TaskNode | None:
-        if node_id and node_id in state.nodes:
+        if node_id is not None:
+            if node_id not in state.nodes:
+                raise ValueError("Unknown handoff node.")
             return state.nodes[node_id]
         if state.current_node_id and state.current_node_id in state.nodes:
             return state.nodes[state.current_node_id]
@@ -454,10 +492,115 @@ class MCPWorkbenchService:
 
         return out
 
+    def _check_stopped_run(self, ws: Path, state: ProjectState, path: Path) -> str:
+        """Recheck session identity as well as the file, which can outlive an active run."""
+        if self.live_runtime is None:
+            try:
+                remote = self._probe_remote_cockpit_status(strict=True)
+            except RuntimeError as exc:
+                raise ValueError(str(exc)) from exc
+            if (
+                remote
+                and remote.get("running")
+                and (
+                    not remote.get("workspace_root")
+                    or Path(remote["workspace_root"]).resolve() == ws
+                )
+            ):
+                raise ValueError("Wait for the active Cockpit run to stop before verification.")
+        root = (self.app_config.paths.workspace_root / "runs").resolve()
+        resolved = path.resolve()
+        session = self.workspace_memory.load_session(ws).ensure_normalized()
+        if (
+            resolved.parent.parent != root
+            or resolved.parent.name != state.run_id
+            or resolved.name != "state.json"
+            or session.last_run_id != state.run_id
+            or not session.last_state_path
+            or Path(session.last_state_path).resolve() != resolved
+            or session.last_status == "running"
+            or not resolved.is_file()
+            or ProjectState.load(path) != state
+        ):
+            raise ValueError("The selected run changed or is still active. Refresh the handoff.")
+        return session.session_id
+
+    def _certify_node(
+        self,
+        ws: Path,
+        state: ProjectState,
+        path: Path,
+        node_id: str | None,
+        gate: IntegrationGate,
+    ) -> IntegrationGateReport:
+        node = verification_target(state, node_id, ws)
+        runtime = self.live_runtime or self._standalone_runtime
+        with runtime.guard_external_verification(ws) if runtime is not None else nullcontext():
+            session_id = self._check_stopped_run(ws, state, path)
+        head = clean_head(ws, state, node)
+        gate.baseline_sha = state.last_good_commit_sha or state.baseline_commit_sha
+        gate.approved_test_files = approved_verification_files(state, node, ws)
+        gate.config.required_test_files = required_tests(node)
+        report = gate.verify()
+        if not report.passed:
+            return report
+        if (
+            not report.passed_test_count
+            or report.failed_test_count
+            or not report.input_digest
+            or report.input_digest != report.output_digest
+            or head != report.git_commit_sha
+            or clean_head(ws, state, node, digest=report.output_digest) != head
+        ):
+            raise ValueError("Verification requires passing tests on one unchanged Git commit.")
+
+        # Keep test execution and subprocess calls outside the runtime lock.
+        with runtime.guard_external_verification(ws) if runtime is not None else nullcontext():
+            if self._check_stopped_run(ws, state, path) != session_id:
+                raise ValueError("The selected session changed during verification.")
+            advance(node, ExternallyVerified())
+            node.last_failure = None
+            node.commit_sha = head
+            node.external_test_digests = {}
+            node.verification_evidence = report.model_dump()
+            node.verification_evidence.update(
+                verified_passed=True,
+                verified_via="mcp_external_handoff",
+                verified_commit_sha=head,
+            )
+            state.record_checkpoint(git_commit_sha=head, label=f"node:{node.id}", node_id=node.id)
+            state.current_node_id = None
+            if all(n.status == "completed" for n in state.nodes.values()):
+                state.status = "completed"
+                state.escalation_summary = None
+            state.save(path)
+            completed = state.completed_node_ids()
+            events = path.with_name("events.jsonl")
+            self.workspace_memory.record_run_outcome(
+                ws,
+                run_id=state.run_id,
+                goal=state.goal,
+                status=state.status,
+                plan_summary=state.plan_summary,
+                completed_nodes=completed,
+                modified_files=[
+                    p
+                    for nid in completed
+                    for p in [*state.nodes[nid].target_files, *state.nodes[nid].test_files]
+                ],
+                commit_sha=head,
+                cost_usd=float(state.cost_summary.get("total_cost_usd") or 0.0),
+                state_path=path,
+                events_path=events if events.is_file() else None,
+                session_id=session_id,
+            )
+        return report
+
     def run_verification_gate(
         self,
         workspace_root: str | Path | None = None,
         *,
+        run_id: str | None = None,
         node_id: str | None = None,
         mark_verified: bool = False,
         scoped_test_files: list[str] | None = None,
@@ -467,77 +610,45 @@ class MCPWorkbenchService:
         ws, state, state_path = self.load_latest_state(workspace_root)
         if not ws.is_dir():
             raise ValueError(f"Workspace directory does not exist: {ws}")
-
-        baseline_sha = state.baseline_commit_sha if state is not None else None
-        effective_scoped = list(scoped_test_files) if scoped_test_files else None
-        if effective_scoped is None and state is not None and node_id and node_id in state.nodes:
-            target_node = state.nodes[node_id]
-            if target_node.test_files:
-                effective_scoped = list(target_node.test_files)
+        if self.live_runtime is not None:
+            self.live_runtime.inspect_workspace(str(ws))
 
         venv_candidate = ws / ".venv"
         gate = IntegrationGate(
             ws,
-            config=IntegrationGateConfig(require_tests=require_tests),
+            config=IntegrationGateConfig(require_tests=mark_verified or require_tests),
             log_dir=self.app_config.paths.log_dir,
             venv_path=venv_candidate if venv_candidate.is_dir() else None,
-            baseline_sha=baseline_sha,
+            baseline_sha=state.baseline_commit_sha if state else None,
         )
-        if state is not None:
-            for nid, n in state.nodes.items():
-                gate.approved_test_files.update(n.test_files)
-                gate.approved_test_files.update(n.supplemental_test_files)
-                gate.approved_test_files.update(state.approved_amendment_files(nid))
+        if state is not None and not mark_verified:
+            for n in state.nodes.values():
+                gate.approved_test_files.update(required_tests(n))
 
-        report = gate.verify(scoped_test_files=effective_scoped)
-
-        state_updated = False
-        if mark_verified and report.passed and state is not None and state_path is not None:
-            target_nid = node_id or state.current_node_id
-            if target_nid and target_nid in state.nodes:
-                node = state.nodes[target_nid]
-                advance(node, ExternallyVerified())
-                node.last_failure = None
-                node.verification_evidence = {
-                    **node.verification_evidence,
-                    "verified_passed": True,
-                    "verified_via": "mcp_external_handoff",
-                    "evidence_id": report.evidence_id,
-                    "git_commit_sha": report.git_commit_sha,
-                    "input_digest": report.input_digest,
-                    "output_digest": report.output_digest,
-                    "passed_test_count": report.passed_test_count,
-                }
-                if report.git_commit_sha:
-                    node.commit_sha = report.git_commit_sha
-                    state.last_good_commit_sha = report.git_commit_sha
-
-                order = state.execution_order or list(state.nodes.keys())
-                if order and all(
-                    nid in state.nodes and state.nodes[nid].status == "completed" for nid in order
-                ):
-                    state.status = "completed"
-                    state.current_node_id = None
-                state.save(state_path)
-                state_updated = True
-
-                modified: list[str] = []
-                for cid in state.completed_node_ids():
-                    cn = state.nodes[cid]
-                    modified.extend(cn.target_files)
-                    modified.extend(cn.test_files)
-                self.workspace_memory.record_run_outcome(
-                    ws,
-                    run_id=state.run_id,
-                    goal=state.goal,
-                    status=state.status,
-                    plan_summary=state.plan_summary,
-                    completed_nodes=state.completed_node_ids(),
-                    modified_files=modified,
-                    commit_sha=state.last_good_commit_sha,
-                    cost_usd=float(state.cost_summary.get("total_usd") or 0.0),
-                    state_path=state_path,
-                )
+        try:
+            if run_id is not None and (not state or state.run_id != run_id):
+                raise ValueError("The verification request refers to a different run.")
+            if mark_verified:
+                if not state or not state_path:
+                    raise ValueError("Select an interrupted run before marking a node verified.")
+                report = self._certify_node(ws, state, state_path, node_id, gate)
+            else:
+                if node_id:
+                    node = state.nodes.get(node_id) if state else None
+                    if node is None:
+                        raise ValueError("Unknown verification node.")
+                    if node.verification_evidence.get("retained_worktree"):
+                        raise ValueError(
+                            "Run diagnostics in the retained worktree, not the main checkout."
+                        )
+                    scoped_test_files = scoped_test_files or node.test_files
+                report = gate.verify(scoped_test_files=scoped_test_files)
+        except ValueError as exc:
+            report = IntegrationGateReport(
+                passed=False,
+                combined_failure_output=str(exc),
+                checks=[GateCheckResult(name="verification_target", passed=False, error=str(exc))],
+            )
 
         return {
             "workspace_root": str(ws),
@@ -547,7 +658,7 @@ class MCPWorkbenchService:
             "passed_test_count": report.passed_test_count,
             "failed_test_count": report.failed_test_count,
             "git_commit_sha": report.git_commit_sha,
-            "state_updated": state_updated,
+            "state_updated": mark_verified and report.passed,
             "combined_failure_output": scrub_secrets(report.combined_failure_output[:6000]),
             "checks": [
                 {
@@ -568,6 +679,7 @@ class MCPWorkbenchService:
         action: Literal["status", "start", "retry_node", "pause", "resume", "inject_hint", "abort"],
         *,
         workspace_root: str | Path | None = None,
+        run_id: str | None = None,
         goal: str = "",
         node_id: str = "",
         retry_mode: Literal["repair", "verify"] = "verify",
@@ -576,9 +688,17 @@ class MCPWorkbenchService:
     ) -> dict[str, Any]:
         """Inspect or steer a pipeline run, syncing with live Cockpit when reachable."""
         ws, disk_state, state_path = self.load_latest_state(workspace_root)
+        local = self._standalone_runtime
+        local_status = local.cockpit_status() if local else None
+        local_active = bool(local_status and local_status.get("running"))
+        runtime = self.live_runtime or (local if local_active else None)
 
         if action == "status":
-            live = self._probe_remote_cockpit_status()
+            live = (
+                local_status
+                if local_active
+                else self._probe_remote_cockpit_status() or local_status
+            )
             return {
                 "workspace_root": str(ws),
                 "cockpit_online": live is not None,
@@ -598,13 +718,31 @@ class MCPWorkbenchService:
             }
 
         if action in ("pause", "resume", "inject_hint", "abort"):
-            if self.live_runtime is not None:
-                return self.live_runtime.apply_steering(action, hint)
-            remote = self._post_remote_cockpit("/api/steering", {"action": action, "hint": hint})
+            target = run_id
+            if not target and self._delegated_run and self._delegated_run[0] == ws:
+                target = self._delegated_run[1]
+            target = target or self.workspace_memory.load_session(ws).last_run_id
+            if not target:
+                status = (
+                    runtime.cockpit_status() if runtime else self._probe_remote_cockpit_status()
+                )
+                if (
+                    not status
+                    or not status.get("running")
+                    or not status.get("active_run_id")
+                    or not status.get("workspace_root")
+                    or Path(status["workspace_root"]).resolve() != ws
+                ):
+                    raise ValueError("No active run in the selected workspace to steer.")
+                target = str(status["active_run_id"])
+            if runtime is not None:
+                return runtime.apply_steering(action, hint, workspace_root=str(ws), run_id=target)
+            remote = self._post_remote_cockpit(
+                "/api/steering",
+                {"action": action, "hint": hint, "workspace_root": str(ws), "run_id": target},
+            )
             if remote is not None:
                 return {"delegated_to_cockpit": True, **remote}
-            if self._standalone_runtime is not None:
-                return self._standalone_runtime.apply_steering(action, hint)
             return {
                 "ok": False,
                 "error": (
@@ -612,6 +750,11 @@ class MCPWorkbenchService:
                     "Set AGENT_COCKPIT_TOKEN if steering an external Cockpit server."
                 ),
             }
+
+        if local_active:
+            raise RuntimeError(
+                "Local pipeline already in progress. Stop it before starting or retrying."
+            )
 
         if action == "start":
             if not goal.strip():
@@ -631,7 +774,8 @@ class MCPWorkbenchService:
                 },
             )
             if remote is not None:
-                return {"delegated_to_cockpit": True, **remote}
+                return self._remember_delegation(ws, remote)
+            self._delegated_run = None
             rt = self._ensure_local_runtime()
             return rt.start_run(
                 goal=goal.strip(),
@@ -642,9 +786,13 @@ class MCPWorkbenchService:
         if action == "retry_node":
             if not node_id.strip():
                 raise ValueError("`node_id` is required when action='retry_node'.")
-            run_id = disk_state.run_id if disk_state is not None else ""
-            if not run_id:
+            if disk_state is None:
                 raise ValueError(f"No persisted run found for workspace '{ws}'.")
+            if run_id is not None and run_id != disk_state.run_id:
+                raise ValueError("Retry target does not match the selected run.")
+            if node_id.strip() not in disk_state.nodes:
+                raise ValueError("Unknown retry node.")
+            run_id = disk_state.run_id
             if self.live_runtime is not None:
                 return self.live_runtime.retry_node(
                     run_id=run_id, node_id=node_id.strip(), mode=retry_mode
@@ -654,9 +802,12 @@ class MCPWorkbenchService:
                 {"run_id": run_id, "node_id": node_id.strip(), "mode": retry_mode},
             )
             if remote is not None:
-                return {"delegated_to_cockpit": True, **remote}
+                return self._remember_delegation(ws, remote)
+            self._delegated_run = None
             if retry_mode == "verify":
-                return self.run_verification_gate(ws, node_id=node_id.strip(), mark_verified=True)
+                return self.run_verification_gate(
+                    ws, run_id=run_id, node_id=node_id.strip(), mark_verified=True
+                )
             rt = self._ensure_local_runtime()
             return rt.retry_node(run_id=run_id, node_id=node_id.strip(), mode=retry_mode)
 

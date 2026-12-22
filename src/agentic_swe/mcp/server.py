@@ -90,17 +90,18 @@ class RunVerificationGateArgs(BaseModel):
         default=None,
         description="Optional DAG node ID being verified after external repair.",
     )
+    run_id: str | None = Field(default=None, description="Expected interrupted run ID.")
     mark_verified: bool = Field(
         default=False,
-        description="If True and gate passes, persist verified completion back to state.json & session.json.",
+        description="Certify a clean Git commit for an interrupted node after a full test run.",
     )
     scoped_test_files: list[str] | None = Field(
         default=None,
-        description="Optional subset of relative test files to run when workspace has >5 test files.",
+        description="Optional diagnostic test subset. Formal verification always runs all tests.",
     )
     require_tests: bool = Field(
         default=True,
-        description="Whether verification fails if zero test files exist.",
+        description="Require tests for diagnostics. Formal verification always requires tests.",
     )
 
 
@@ -114,6 +115,9 @@ class ControlPipelineArgs(BaseModel):
     workspace_root: str | None = Field(
         default=None,
         description="Target project workspace path.",
+    )
+    run_id: str | None = Field(
+        default=None, description="Expected active run ID for steering or retry."
     )
     goal: str = Field(
         default="",
@@ -285,6 +289,7 @@ class AgenticSWEMCPServer:
                 parsed_vg = RunVerificationGateArgs.model_validate(raw_args)
                 data = self.workbench.run_verification_gate(
                     parsed_vg.workspace_root,
+                    run_id=parsed_vg.run_id,
                     node_id=parsed_vg.node_id,
                     mark_verified=parsed_vg.mark_verified,
                     scoped_test_files=parsed_vg.scoped_test_files,
@@ -295,6 +300,7 @@ class AgenticSWEMCPServer:
                 data = self.workbench.control_pipeline(
                     parsed_cp.action,
                     workspace_root=parsed_cp.workspace_root,
+                    run_id=parsed_cp.run_id,
                     goal=parsed_cp.goal,
                     node_id=parsed_cp.node_id,
                     retry_mode=parsed_cp.retry_mode,

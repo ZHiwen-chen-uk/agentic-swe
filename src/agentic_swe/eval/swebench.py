@@ -6,7 +6,7 @@ For every instance it:
 2. best-effort provisions a virtualenv for the agents' own test runs (``uv``);
 3. runs ``ParallelDAGPipeline`` in *benchmark mode*: no human waits (plans auto-approved, test
    amendments and undeclared dependencies auto-rejected), a hard per-instance budget, gate
-   checks limited to the tests the agents touched, and no network for agent shells (blocked
+   checks limited to changed and explicitly required tests, and no network for agent shells (blocked
    attempts are audited);
 4. writes the product-code diff to ``predictions.jsonl`` in the official format (preferring a
    gate-green version over a later unverified one), plus per-instance metrics (cost, calls,
@@ -25,6 +25,7 @@ CLI::
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -40,7 +41,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from agentic_swe.config import AppConfig, RoleRouteConfig
-from agentic_swe.core.cost_tracker import CostTracker
+from agentic_swe.core.cost_tracker import BudgetExceededError, CostTracker
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.core.state import ApprovalDecision
@@ -550,6 +551,8 @@ class SWEBenchRunner:
         self.out_dir = cfg.out_dir.resolve()
         self.app = app_config or AppConfig.load()
         if cfg.model:
+            # A single-model baseline must not mutate another runner's shared roster.
+            self.app = self.app.model_copy(deep=True)
             force_single_model(self.app, cfg.model)
         self.router_factory = router_factory or (
             lambda app, tracker: LLMRouter(registry=app.registry, cost_tracker=tracker)
@@ -562,6 +565,45 @@ class SWEBenchRunner:
     def model_name(self) -> str:
         return f"{self.cfg.label}__{self.cfg.model or 'roster'}"
 
+    def _ensure_run_config(self) -> None:
+        """Bind the output directory to one benchmark configuration before any side effects."""
+        # Alias names alone do not identify provider endpoints, pricing or fallback order.
+        # Persist only a digest of routing details. Never resolve or serialize API keys.
+        registry = self.app.registry.model_dump(
+            mode="json", exclude={"models": {"__all__": {"billing"}}}
+        )
+        for alias, model in self.app.registry.models.items():
+            registry["models"][alias]["base_url"] = model.resolve_base_url()
+        config = self.cfg.model_dump(mode="json")
+        config["registry_sha256"] = hashlib.sha256(
+            json.dumps(registry, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        config_path = self.out_dir / "config.json"
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        if config_path.exists():
+            previous = json.loads(config_path.read_text(encoding="utf-8"))
+            if not isinstance(previous, dict):
+                raise ValueError("Invalid SWE-bench config.json. Use a new --out directory.")
+            # The output directory may have been moved without changing the experiment.
+            changed = sorted(
+                key for key in config if key != "out_dir" and previous.get(key) != config[key]
+            )
+            if changed:
+                raise ValueError(
+                    f"SWE-bench configuration mismatch ({', '.join(changed)}). "
+                    "Use a new --out directory to preserve the existing results."
+                )
+            return
+        if any(
+            path.exists()
+            for path in (self.metrics_path, self.predictions_path, self.out_dir / "instances")
+        ):
+            raise ValueError(
+                "Existing SWE-bench results have no config.json. Use a new --out directory."
+            )
+        with config_path.open("x", encoding="utf-8") as fh:
+            json.dump(config, fh, indent=2)
+
     def done_ids(self) -> set[str]:
         if not self.metrics_path.is_file():
             return set()
@@ -572,10 +614,7 @@ class SWEBenchRunner:
         }
 
     def run(self, instances: list[SWEBenchInstance], *, log: Callable[[str], None] = print) -> None:
-        self.out_dir.mkdir(parents=True, exist_ok=True)
-        (self.out_dir / "config.json").write_text(
-            self.cfg.model_dump_json(indent=2), encoding="utf-8"
-        )
+        self._ensure_run_config()
         done = self.done_ids()
         for idx, inst in enumerate(instances, 1):
             if inst.instance_id in done:
@@ -583,6 +622,7 @@ class SWEBenchRunner:
                 continue
             log(f"[{idx}/{len(instances)}] {inst.instance_id}: running")
             res = self.run_instance(inst)
+            done.add(inst.instance_id)
             log(
                 f"    -> {res.status}, {len(res.patch_files)} file(s) patched, "
                 f"${res.cost_usd:.3f}, {res.duration_sec:.0f}s"
@@ -590,6 +630,7 @@ class SWEBenchRunner:
             )
 
     def run_instance(self, inst: SWEBenchInstance) -> InstanceResult:
+        self._ensure_run_config()
         t0 = time.perf_counter()
         inst_dir = self.out_dir / "instances" / inst.instance_id
         repo_dir, run_dir, venv_dir = inst_dir / "repo", inst_dir / "run", inst_dir / "venv"
@@ -607,7 +648,10 @@ class SWEBenchRunner:
                 else Path(sys.executable)
             )
             runner = "django" if inst.repo == "django/django" else "pytest"
-            test_cmd = f'"{python}" "{_RUNNER_SCRIPT}" --base {base_sha} --runner {runner}'
+            test_cmd = (
+                f'"{python}" "{_RUNNER_SCRIPT}" --base {base_sha} --runner {runner} '
+                '--junitxml "{junit_path}" --required {required_tests}'
+            )
             bus = EventBus(run_id=f"bench_{inst.instance_id}", events_path=run_dir / "events.jsonl")
             snapshots = PatchSnapshots(repo_dir, base_sha)
             bus.subscribe(snapshots)
@@ -627,12 +671,17 @@ class SWEBenchRunner:
                     build_goal(inst, include_hints=self.cfg.include_hints),
                     run_id=f"bench_{inst.instance_id}",
                 )
-                result.status = outcome.status
+                # Agents translate BudgetExceededError into a pipeline escalation.
+                result.status = (
+                    "budget_exceeded"
+                    if tracker.budget_stopped and outcome.status != "completed"
+                    else outcome.status
+                )
                 if outcome.status != "completed" and outcome.message:
                     result.error = outcome.message[:2000]
             except Exception as exc:  # noqa: BLE001 - budget stop, provider error, pipeline bug
                 result.status = (
-                    "budget_exceeded" if type(exc).__name__ == "BudgetExceededError" else "error"
+                    "budget_exceeded" if isinstance(exc, BudgetExceededError) else "error"
                 )
                 result.error = f"{type(exc).__name__}: {exc}"[:2000]
                 (run_dir / "exception.txt").write_text(traceback.format_exc(), encoding="utf-8")
@@ -645,6 +694,8 @@ class SWEBenchRunner:
                 final_patch, _, _ = extract_patch(repo_dir, base_sha)
                 (inst_dir / "final_unverified.patch").write_text(final_patch, encoding="utf-8")
         except Exception as exc:  # noqa: BLE001 - one bad instance must not end the run
+            if isinstance(exc, BudgetExceededError):
+                result.status = "budget_exceeded"
             result.error = f"{type(exc).__name__}: {exc}"[:2000]
             (run_dir / "exception.txt").write_text(traceback.format_exc(), encoding="utf-8")
         result.network_blocked, result.network_commands = network_attempts(run_dir)

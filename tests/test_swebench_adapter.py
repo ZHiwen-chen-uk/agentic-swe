@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
-from agentic_swe.config import AppConfig
+from agentic_swe.config import AppConfig, ModelPricing
+from agentic_swe.core.cost_tracker import BudgetExceededError, TokenUsage
+from agentic_swe.core.llm_router import LLMResponse, LLMRouter
 from agentic_swe.core.state import ApprovalDecision
 from agentic_swe.eval import bench_test_runner
 from agentic_swe.eval.swebench import (
@@ -27,6 +32,8 @@ from agentic_swe.eval.swebench import (
     prepare_repo,
     python_version_for,
 )
+from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfig
+from tests.test_mcp_server import _init_mini_git_repo, _make_app_config
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -204,6 +211,152 @@ def test_runner_records_failures_and_resumes(tmp_path: Path) -> None:
     results.write_text(json.dumps({"resolved_ids": []}), encoding="utf-8")
     report = build_report(cfg.out_dir.resolve(), results_path=results, dataset_size=500)
     assert "Resolved: 0/1" in report and "0/500" in report
+
+
+def test_resume_checks_settings_and_effective_roster_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _make_app_config(tmp_path)
+    app.registry.get_model("mock-primary").base_url_env = "BENCH_TEST_ENDPOINT"
+    monkeypatch.setenv("BENCH_TEST_ENDPOINT", "http://private.example/original")
+    out = tmp_path / "results"
+    cfg = BenchConfig(out_dir=out, setup_env=False, label="baseline")
+    inst = SWEBenchInstance.model_validate(_row("o__p-1"))
+    prepare = Mock(side_effect=RuntimeError("offline"))
+
+    def runner(settings):
+        return SWEBenchRunner(settings, app_config=app, repo_preparer=prepare)
+
+    runner(cfg).run([inst])
+    paths = [out / name for name in ("config.json", "predictions.jsonl", "metrics.jsonl")]
+    saved = [p.read_bytes() for p in paths]
+    assert b"private.example" not in saved[0]
+    runner(cfg).run([inst])
+    for update in (
+        {"budget_usd": 3.0},
+        {"label": "new-test"},
+        {"model": "mock-primary"},
+        {"dataset": "lite"},
+        {"critic": True},
+    ):
+        with pytest.raises(ValueError, match="configuration mismatch"):
+            runner(cfg.model_copy(update=update)).run([inst])
+    monkeypatch.setenv("BENCH_TEST_ENDPOINT", "http://private.example/changed")
+    with pytest.raises(ValueError, match="registry_sha256"):
+        runner(cfg).run_instance(inst)
+    monkeypatch.setenv("BENCH_TEST_ENDPOINT", "http://private.example/original")
+    app.registry.get_model("mock-primary").model_id = "renamed-upstream-model"
+    with pytest.raises(ValueError, match="registry_sha256"):
+        runner(cfg).run([inst])
+    prepare.assert_called_once()
+    assert [p.read_bytes() for p in paths] == saved
+
+
+def test_resume_preserves_results_without_an_identifiable_configuration(tmp_path: Path) -> None:
+    app = _make_app_config(tmp_path)
+    path = tmp_path / "predictions.jsonl"
+    path.write_text("prior result", encoding="utf-8")
+    runner = SWEBenchRunner(BenchConfig(out_dir=tmp_path), app_config=app)
+    with pytest.raises(ValueError, match="no config.json"):
+        runner.run([])
+    assert path.read_text(encoding="utf-8") == "prior result"
+    assert not (tmp_path / "config.json").exists()
+
+
+def test_bench_reports_budget_stop_caught_by_the_agent(tmp_path: Path) -> None:
+    app = _make_app_config(tmp_path)
+    app.registry.get_model("mock-primary").pricing_per_1m = ModelPricing(input=1)
+    cfg = BenchConfig(out_dir=tmp_path / "out", setup_env=False, budget_usd=1.0)
+    adapter = Mock()
+    adapter.complete.return_value = LLMResponse(
+        content="{}", usage=TokenUsage(input_tokens=1_100_000)
+    )
+    runner = SWEBenchRunner(
+        cfg,
+        app_config=app,
+        router_factory=lambda app, tracker: LLMRouter(
+            app.registry, tracker, adapters={"openai_compatible": adapter}
+        ),
+        repo_preparer=lambda i, repo: _init_mini_git_repo(repo),
+    )
+    result = runner.run_instance(SWEBenchInstance.model_validate(_row("o__p-1")))
+    assert result.status == "budget_exceeded"
+    assert result.cost_usd == pytest.approx(1.1)
+    assert "Budget stops: 1, errors: 0" in build_report(cfg.out_dir)
+    adapter.complete.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [(BudgetExceededError(1.1, 1), "budget_exceeded"), (RuntimeError("Budget exceeded"), "error")],
+)
+def test_bench_uses_structured_budget_errors(
+    tmp_path: Path, error, expected: str, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "agentic_swe.eval.swebench.ParallelDAGPipeline.run", Mock(side_effect=error)
+    )
+    runner = SWEBenchRunner(
+        BenchConfig(out_dir=tmp_path / "out", setup_env=False),
+        app_config=_make_app_config(tmp_path),
+        repo_preparer=lambda i, repo: _init_mini_git_repo(repo),
+    )
+    assert runner.run_instance(SWEBenchInstance.model_validate(_row("o__p-1"))).status == expected
+
+
+def test_bench_pytest_report_proves_each_required_file_ran(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    sha = _init_mini_git_repo(repo)
+    extra = repo / "tests/test_extra.py"
+    extra.write_text("def test_extra(): pass\n", encoding="utf-8")
+    command = (
+        f'"{sys.executable}" "{bench_test_runner.__file__}" --base {sha} --runner pytest '
+        '--junitxml "{junit_path}" --required {required_tests}'
+    )
+    gate = IntegrationGate(
+        repo,
+        log_dir=tmp_path / "logs",
+        config=IntegrationGateConfig(
+            test_command=command, required_test_files=["tests/test_calc.py", "tests/test_extra.py"]
+        ),
+    )
+    report = gate.verify()
+    assert report.passed, report.combined_failure_output
+    assert report.passed_test_count == 2
+    extra.write_text("import pytest\ndef test_extra(): pytest.skip()\n", encoding="utf-8")
+    report = gate.verify()
+    assert not report.passed and "tests/test_extra.py" in report.combined_failure_output
+
+
+def test_bench_django_reports_actual_execution_by_module(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    sha = _init_mini_git_repo(repo)
+    monkeypatch.chdir(repo)
+    (repo / "tests/test_other.py").write_text("", encoding="utf-8")
+    # Simulate the target interpreter's verbose unittest output without installing Django.
+    (repo / "tests/runtests.py").write_text(
+        "import sys\n"
+        "print('Ran 1 test in 0.000s')\n"
+        "print('OK (skipped=1)' if sys.argv[-1] == 'test_other' else 'OK')\n",
+        encoding="utf-8",
+    )
+    report = tmp_path / "out.xml"
+    result = bench_test_runner.main(
+        [
+            "--base",
+            sha,
+            "--runner",
+            "django",
+            "--junitxml",
+            str(report),
+            "--required",
+            "tests/test_calc.py",
+        ]
+    )
+    assert result == 0
+    cases = {c.attrib["file"]: c for c in ET.parse(report).getroot().iter("testcase")}
+    assert cases["tests/test_calc.py"].find("skipped") is None
+    assert cases["tests/test_other.py"].find("skipped") is not None
 
 
 def test_snapshots_recover_product_patch_after_rollback(tmp_path: Path) -> None:

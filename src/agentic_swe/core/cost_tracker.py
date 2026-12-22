@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,12 +19,17 @@ logger = logging.getLogger(__name__)
 
 
 class BudgetExceededError(RuntimeError):
-    """Raised when cumulative LLM spend hits or exceeds the configured budget."""
+    """Raised on a hard limit or an operator's decision to stop at a warning."""
 
     def __init__(self, spent_usd: float, budget_usd: float) -> None:
         self.spent_usd = spent_usd
         self.budget_usd = budget_usd
-        super().__init__(f"Budget exceeded: spent ${spent_usd:.4f} >= limit ${budget_usd:.4f}")
+        if spent_usd < budget_usd:
+            super().__init__(
+                f"Budget increase declined: spent ${spent_usd:.4f} of ${budget_usd:.4f}"
+            )
+        else:
+            super().__init__(f"Budget exceeded: spent ${spent_usd:.4f} >= limit ${budget_usd:.4f}")
 
 
 class TokenUsage(BaseModel):
@@ -136,6 +142,9 @@ class CostTracker:
         on_record: Callable[[CostRecord], None] | None = None,
         budget_warn_ratio: float = 0.85,
         budget_approval_callback: Callable[[BudgetWarningContext], float | None] | None = None,
+        prior_records: Iterable[CostRecord] = (),
+        prior_summary: dict[str, Any] | None = None,
+        on_budget_change: Callable[[float, float, bool], None] | None = None,
     ) -> None:
         self.run_id = run_id
         self.budget_usd = budget_usd
@@ -145,10 +154,40 @@ class CostTracker:
         self._budget_approval_callback = budget_approval_callback
         self._lock = threading.Lock()
         self._approval_lock = threading.Lock()
-        self._records: list[CostRecord] = []
+        self._budget_change_lock = threading.Lock()
+        self._on_budget_change = on_budget_change
+        # Replay already-priced calls without emitting new COST_TICKs or repricing them.
+        self._records = [r for r in prior_records if r.run_id == run_id]
+        self._opening: dict[str, Any] = {}
+        if prior_summary and prior_summary.get("run_id", run_id) == run_id:
+            # A missing or incomplete event log must never grant a fresh spending limit.
+            # Use the larger snapshot as an opening balance, never add overlapping totals.
+            snapshot_total = float(prior_summary.get("total_cost_usd") or 0)
+            if snapshot_total > round(self._spent_unlocked(), 6) or (
+                not self._records and prior_summary.get("calls")
+            ):
+                self._opening = prior_summary
+                self._records = []
         self._active_phase: str = ""
-        self._warned_budget_level: float = 0.0
         self._budget_declined_at: float | None = None
+        self._budget_stopped = False
+
+    @property
+    def budget_stopped(self) -> bool:
+        """Whether the budget breaker stopped a call, even if an agent caught the error."""
+        with self._lock:
+            return self._budget_stopped
+
+    def _budget_error_unlocked(self, spent: float, limit: float) -> BudgetExceededError:
+        self._budget_stopped = True
+        return BudgetExceededError(spent, limit)
+
+    def _spent_unlocked(self) -> float:
+        opening = float(self._opening.get("total_cost_usd") or 0)
+        return round(opening + sum(r.cost_usd for r in self._records), 8)
+
+    def _calls_unlocked(self) -> int:
+        return int(self._opening.get("calls") or 0) + len(self._records)
 
     def set_phase(self, phase: str) -> None:
         """Set default active pipeline phase for subsequent cost records."""
@@ -160,7 +199,8 @@ class CostTracker:
         """Total USD spent across triage, planning, and plan-debate phases."""
         with self._lock:
             return round(
-                sum(
+                float(self._opening.get("planning_cost_usd") or 0)
+                + sum(
                     r.cost_usd
                     for r in self._records
                     if (r.phase or infer_cost_phase(r.role, r.node_id))
@@ -177,109 +217,95 @@ class CostTracker:
     @property
     def total_cost_usd(self) -> float:
         with self._lock:
-            return round(sum(r.cost_usd for r in self._records), 8)
+            return self._spent_unlocked()
 
     @property
     def remaining_budget_usd(self) -> float | None:
         with self._lock:
             if self.budget_usd is None:
                 return None
-            spent = round(sum(r.cost_usd for r in self._records), 8)
+            spent = self._spent_unlocked()
             return max(0.0, round(self.budget_usd - spent, 8))
 
     def set_budget(self, new_budget_usd: float) -> float:
-        """Update the active run budget limit thread-safely and clear prior warning latches."""
-        if new_budget_usd <= 0:
-            raise ValueError("budget_usd must be positive.")
-        with self._lock:
-            self.budget_usd = round(float(new_budget_usd), 6)
-            self._warned_budget_level = 0.0
-            self._budget_declined_at = None
-            return self.budget_usd
+        """Only a higher authorized limit can undo a previous stop decision."""
+        return self._change_budget(new_budget_usd, relative=False)
 
     def increase_budget(self, add_usd: float) -> float:
         """Increase active budget limit by `add_usd` thread-safely."""
-        if add_usd <= 0:
-            raise ValueError("add_usd must be positive.")
-        with self._lock:
-            base = self.budget_usd or 0.0
-            self.budget_usd = round(base + float(add_usd), 6)
-            self._warned_budget_level = 0.0
-            self._budget_declined_at = None
-            return self.budget_usd
+        return self._change_budget(add_usd, relative=True)
+
+    def _change_budget(self, amount: float, *, relative: bool, approved: bool = False) -> float:
+        """Publish actual applied limits in mutation order, outside the ledger lock."""
+        if not math.isfinite(amount) or round(amount, 6) <= 0:
+            raise ValueError("Budget amount must be finite and positive.")
+        with self._budget_change_lock:
+            with self._lock:
+                old = self.budget_usd or 0.0
+                new = round((old if relative else 0.0) + amount, 6)
+                self.budget_usd = new
+                if new > old and (
+                    self._budget_declined_at is None or new > self._budget_declined_at
+                ):
+                    self._budget_declined_at = None
+                    self._budget_stopped = False
+            if new != old and self._on_budget_change is not None:
+                self._on_budget_change(old, new, approved)
+            return new
 
     def _by_role_unlocked(self) -> dict[str, float]:
-        by_role: dict[str, float] = {}
+        by_role: dict[str, float] = dict(self._opening.get("by_role_usd", {}))
         for r in self._records:
             by_role[r.role] = round(by_role.get(r.role, 0.0) + r.cost_usd, 6)
         return by_role
 
     def _by_phase_unlocked(self) -> dict[str, float]:
-        by_phase: dict[str, float] = {}
+        by_phase: dict[str, float] = dict(self._opening.get("by_phase_usd", {}))
         for r in self._records:
             ph = r.phase or infer_cost_phase(r.role, r.node_id)
             by_phase[ph] = round(by_phase.get(ph, 0.0) + r.cost_usd, 6)
         return by_phase
 
     def check_budget(self) -> None:
-        with self._lock:
-            limit = self.budget_usd
-            if limit is None:
-                return
-            spent = round(sum(r.cost_usd for r in self._records), 8)
-            warn_threshold = round(limit * self.budget_warn_ratio, 8)
-            needs_prompt = (
-                self._budget_approval_callback is not None
-                and self._budget_declined_at != limit
-                and (
-                    spent >= limit
-                    or (spent >= warn_threshold and self._warned_budget_level < limit)
+        # Serialize callers across the decision. The ledger remains available for in-flight
+        # charges and the cockpit while the operator decides whether to continue.
+        with self._approval_lock:
+            with self._lock:
+                limit = self.budget_usd
+                if limit is None:
+                    return
+                spent = self._spent_unlocked()
+                if self._budget_declined_at is not None:
+                    raise self._budget_error_unlocked(spent, limit)
+                callback = self._budget_approval_callback
+                if callback is None or spent < round(limit * self.budget_warn_ratio, 8):
+                    if spent >= limit:
+                        raise self._budget_error_unlocked(spent, limit)
+                    return
+                ctx = BudgetWarningContext(
+                    run_id=self.run_id,
+                    spent_usd=spent,
+                    budget_usd=limit,
+                    pct_used=round((spent / limit) * 100.0, 1) if limit > 0 else 100.0,
+                    warn_ratio=self.budget_warn_ratio,
+                    exceeded=(spent >= limit),
+                    calls=self._calls_unlocked(),
+                    by_role_usd=self._by_role_unlocked(),
+                    by_phase_usd=self._by_phase_unlocked(),
                 )
-            )
 
-        if needs_prompt:
-            with self._approval_lock:
+            added = callback(ctx)
+            if added is None or added <= 0:
                 with self._lock:
-                    limit = self.budget_usd
-                    if limit is None:
-                        return
-                    spent = round(sum(r.cost_usd for r in self._records), 8)
-                    warn_threshold = round(limit * self.budget_warn_ratio, 8)
-                    still_needs = self._budget_declined_at != limit and (
-                        spent >= limit
-                        or (spent >= warn_threshold and self._warned_budget_level < limit)
+                    self._budget_declined_at = self.budget_usd or limit
+                    raise self._budget_error_unlocked(
+                        self._spent_unlocked(), self._budget_declined_at
                     )
-                    ctx: BudgetWarningContext | None = None
-                    if still_needs:
-                        ctx = BudgetWarningContext(
-                            run_id=self.run_id,
-                            spent_usd=spent,
-                            budget_usd=limit,
-                            pct_used=round((spent / limit) * 100.0, 1) if limit > 0 else 100.0,
-                            warn_ratio=self.budget_warn_ratio,
-                            exceeded=(spent >= limit),
-                            calls=len(self._records),
-                            by_role_usd=self._by_role_unlocked(),
-                            by_phase_usd=self._by_phase_unlocked(),
-                        )
-
-                if ctx is not None and self._budget_approval_callback is not None:
-                    added = self._budget_approval_callback(ctx)
-                    with self._lock:
-                        if added is not None and added > 0:
-                            self.budget_usd = round((self.budget_usd or 0.0) + float(added), 6)
-                            self._warned_budget_level = 0.0
-                            self._budget_declined_at = None
-                        else:
-                            self._warned_budget_level = limit
-                            self._budget_declined_at = limit
-                            raise BudgetExceededError(spent_usd=spent, budget_usd=limit)
-
-        with self._lock:
-            if self.budget_usd is not None:
-                spent = round(sum(r.cost_usd for r in self._records), 8)
-                if spent >= self.budget_usd:
-                    raise BudgetExceededError(spent_usd=spent, budget_usd=self.budget_usd)
+            self._change_budget(added, relative=True, approved=True)
+            with self._lock:
+                spent = self._spent_unlocked()
+                if self.budget_usd is not None and spent >= self.budget_usd:
+                    raise self._budget_error_unlocked(spent, self.budget_usd)
 
     def record(
         self,
@@ -331,24 +357,30 @@ class CostTracker:
 
     def summary(self) -> dict[str, Any]:
         with self._lock:
-            total_input = sum(r.usage.input_tokens for r in self._records)
-            total_cache_read = sum(r.usage.cache_read_tokens for r in self._records)
-            total_cache_write = sum(r.usage.cache_write_tokens for r in self._records)
-            total_output = sum(r.usage.output_tokens for r in self._records)
-            total_reasoning = sum(r.usage.reasoning_tokens for r in self._records)
-            total_cost = round(sum(r.cost_usd for r in self._records), 6)
+            tokens = self._opening.get("tokens", {})
+            total_input = tokens.get("input", 0) + sum(r.usage.input_tokens for r in self._records)
+            total_cache_read = tokens.get("cache_read", 0) + sum(
+                r.usage.cache_read_tokens for r in self._records
+            )
+            total_cache_write = tokens.get("cache_write", 0) + sum(
+                r.usage.cache_write_tokens for r in self._records
+            )
+            total_output = tokens.get("output", 0) + sum(
+                r.usage.output_tokens for r in self._records
+            )
+            total_reasoning = tokens.get("reasoning", 0) + sum(
+                r.usage.reasoning_tokens for r in self._records
+            )
+            total_cost = round(self._spent_unlocked(), 6)
 
             all_in = total_input + total_cache_read + total_cache_write
             cache_hit_rate = round(total_cache_read / all_in, 4) if all_in > 0 else 0.0
 
-            by_role: dict[str, float] = {}
-            by_model: dict[str, float] = {}
-            by_phase: dict[str, float] = {}
+            by_role = self._by_role_unlocked()
+            by_model: dict[str, float] = dict(self._opening.get("by_model_usd", {}))
+            by_phase = self._by_phase_unlocked()
             for r in self._records:
-                by_role[r.role] = round(by_role.get(r.role, 0.0) + r.cost_usd, 6)
                 by_model[r.model_alias] = round(by_model.get(r.model_alias, 0.0) + r.cost_usd, 6)
-                ph = r.phase or infer_cost_phase(r.role, r.node_id)
-                by_phase[ph] = round(by_phase.get(ph, 0.0) + r.cost_usd, 6)
 
             planning_cost = round(
                 by_phase.get("triage", 0.0)
@@ -362,7 +394,7 @@ class CostTracker:
 
             return {
                 "run_id": self.run_id,
-                "calls": len(self._records),
+                "calls": self._calls_unlocked(),
                 "total_cost_usd": total_cost,
                 "budget_usd": self.budget_usd,
                 "planning_cost_usd": planning_cost,

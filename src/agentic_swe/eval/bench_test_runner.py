@@ -1,16 +1,19 @@
-"""Gate test command for benchmark workspaces: run only the tests the agents changed or added.
+"""Gate command for benchmark workspaces: run changed tests and declared node contracts.
 
 Running a whole upstream suite (Django, SymPy) on every gate is far too slow, and Django's
 suite is not driven by pytest at all. This script is executed by the *target* interpreter,
 which may be as old as Python 3.6, so it deliberately avoids newer syntax.
 
 Usage: python bench_test_runner.py --base <sha> --runner pytest|django
+       [--junitxml <report.xml>] [--required <test_file> ...]
 """
 
 import argparse
 import os
+import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 
 def _git_lines(args):
@@ -62,15 +65,60 @@ def django_label(path):
     return rel.replace("/", ".")
 
 
+def _django_report(command, files, junit_path):
+    """One runner invocation per module ties Django's unittest summary to a real file."""
+    suite = ET.Element("testsuite", name="django")
+    failed = False
+    for path in files:
+        label = django_label(path)
+        result = subprocess.run(
+            command + [label],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            universal_newlines=True,  # noqa: UP021 - target can be Python 3.6
+            check=False,
+        )
+        print(result.stdout, flush=True)
+        case = ET.SubElement(suite, "testcase", file=path, name=label)
+        counts = re.findall(r"^Ran (\d+) tests? in ", result.stdout, re.MULTILINE)
+        outcomes = re.findall(r"^OK(?: \(([^)]*)\))?$", result.stdout, re.MULTILINE)
+        if result.returncode or not counts or not outcomes:
+            ET.SubElement(case, "failure", message="Missing or failing Django test result")
+            failed = True
+            continue
+        skipped = re.search(r"skipped=(\d+)", outcomes[-1])
+        if int(counts[-1]) <= (int(skipped.group(1)) if skipped else 0):
+            ET.SubElement(case, "skipped", message="No Django tests executed")
+    ET.ElementTree(suite).write(junit_path, encoding="utf-8", xml_declaration=True)
+    return int(failed)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", required=True)
     parser.add_argument("--runner", choices=("pytest", "django"), default="pytest")
+    parser.add_argument("--junitxml")
+    parser.add_argument("--required", nargs="*", default=[])
     args = parser.parse_args(argv)
 
     # Fail rather than pass vacuously: in benchmark mode this gate is the authority on whether
     # a node is verified, so it must actually have run a regression test.
     files = changed_test_files(args.base)
+    # An explicit node contract may also name an existing, unchanged regression test.
+    for raw in args.required:
+        path = os.path.normpath(raw).replace("\\", "/")
+        if (
+            not path.endswith(".py")
+            or path.startswith(("../", "-"))
+            or os.path.isabs(path)
+            or os.path.splitdrive(path)[0]
+            or not os.path.isfile(path)
+            or os.path.commonpath([os.getcwd(), os.path.realpath(path)]) != os.getcwd()
+        ):
+            print("bench_test_runner: missing or invalid required test file: " + path)
+            return 1
+        if path not in files:
+            files.append(path)
     if not files:
         print(
             "bench_test_runner: no new or changed test files. Add a regression test that "
@@ -78,8 +126,8 @@ def main(argv=None):
         )
         return 1
     if args.runner == "django":
-        labels = [django_label(p) for p in files if p.replace("\\", "/").startswith("tests/")]
-        if not labels:
+        modules = [p for p in files if p.replace("\\", "/").startswith("tests/")]
+        if not modules:
             print(
                 "bench_test_runner: Django tests must live under tests/<app>/; none found "
                 "among the changed test files."
@@ -93,9 +141,15 @@ def main(argv=None):
             "1",
             "--verbosity",
             "2",
-        ] + labels
+        ]
+        if args.junitxml:
+            return _django_report(cmd, modules, args.junitxml)
+        cmd += [django_label(path) for path in modules]
     else:
-        cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfE"] + files
+        cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfE"]
+        if args.junitxml:
+            cmd += ["--rootdir=.", "--junitxml", args.junitxml, "-o", "junit_family=xunit1"]
+        cmd += ["--"] + files
     print("bench_test_runner: " + " ".join(cmd))
     sys.stdout.flush()
     return subprocess.call(cmd)

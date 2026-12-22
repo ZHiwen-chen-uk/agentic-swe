@@ -13,6 +13,7 @@ Extends SerialPipeline with all Phase 3 capabilities:
 
 from __future__ import annotations
 
+import subprocess
 import threading
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -43,6 +44,7 @@ from agentic_swe.core.state import (
     ContractAmendmentRequest,
     DebateDisputeItem,
     DebateRoundRecord,
+    NodeFailureRecord,
     PipelineStatus,
     ProjectState,
     ReplanRecord,
@@ -60,7 +62,7 @@ from agentic_swe.orchestrator.debate_arbiter import (
     validate_plan_revision,
 )
 from agentic_swe.orchestrator.dependency_service import DependencyApprovalCallback
-from agentic_swe.orchestrator.gates import IntegrationGate
+from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateReport
 from agentic_swe.orchestrator.lifecycle import (
     Checkpointed,
     MergePending,
@@ -84,9 +86,11 @@ from agentic_swe.orchestrator.topology import (
     select_fast_model_override,
 )
 from agentic_swe.orchestrator.validators import validate_task_dag
+from agentic_swe.orchestrator.verification import approved_verification_files, required_tests
 from agentic_swe.orchestrator.worktree import WorktreeHandle, WorktreeManager
 from agentic_swe.tools.executor import BaseExecutor, LocalExecutor
 from agentic_swe.tools.schemas import ExecutorPolicy
+from agentic_swe.tools.scrubber import scrub_secrets
 
 
 class ParallelPipelineConfig(PipelineConfig):
@@ -203,6 +207,8 @@ class ParallelDAGPipeline(SerialPipeline):
         repo_map: str = "",
     ) -> PipelineResult:
         """Run read-only self-audit with Architect and (when enabled) Red-Team Critic."""
+        if self.p3_config.enable_repo_map and not repo_map:
+            repo_map = RepoMapBuilder(self.workspace_root).build_for_role("architect").content
         if not self.p3_config.enable_critic_review:
             return super()._run_read_only_audit(
                 state=state,
@@ -1255,6 +1261,9 @@ class ParallelDAGPipeline(SerialPipeline):
         detach_cost = self._attach_cost_bridge(event_bus)
 
         try:
+            if self.config.read_only_audit:
+                return self._execute_audit(state, run_dir, event_bus, resumed=resumed)
+
             admin_exec = self._make_admin_executor(tool_log_dir)
             baseline_sha = self._ensure_git_baseline(state, admin_exec)
 
@@ -1275,20 +1284,6 @@ class ParallelDAGPipeline(SerialPipeline):
                     data={"git_commit_sha": baseline_sha, "label": "baseline"},
                 )
             state.save(state_path)
-
-            if self.config.read_only_audit:
-                repo_map_text = ""
-                if self.p3_config.enable_repo_map:
-                    rmap = RepoMapBuilder(self.workspace_root).build_for_role("architect")
-                    repo_map_text = rmap.content
-                return self._run_read_only_audit(
-                    state=state,
-                    admin_exec=admin_exec,
-                    event_bus=event_bus,
-                    state_path=state_path,
-                    events_path=events_path,
-                    repo_map=repo_map_text,
-                )
 
             replan_feedback = ""
             wt_manager = WorktreeManager(self.workspace_root, worktrees_root=worktrees_dir)
@@ -1495,10 +1490,10 @@ class ParallelDAGPipeline(SerialPipeline):
         tool_log_dir: Path,
     ) -> tuple[PipelineResult | None, str | None]:
         """Run independent nodes concurrently in isolated git worktrees, then Merge + Regression Gate."""
-        wave_base_sha = state.last_good_commit_sha or self._ensure_git_baseline(state, admin_exec)
+        wave_base_sha = self._execution_base(state, admin_exec)
         handles: dict[str, WorktreeHandle] = {}
-        preserve_worktrees = False
         merged_nodes: set[str] = set()
+        resumed_nodes: set[str] = set()
 
         wave_assignments: dict[str, tuple[str | None, str | None, str | None, str | None]] = {}
         for nid in wave_node_ids:
@@ -1509,6 +1504,7 @@ class ParallelDAGPipeline(SerialPipeline):
             wave_assignments[nid] = (c_wid, c_model, t_wid, t_model)
             retained = state.nodes[nid].verification_evidence.get("retained_worktree")
             if retained:
+                resumed_nodes.add(nid)
                 handle = WorktreeHandle.model_validate(retained)
                 retained_path = Path(handle.worktree_path).resolve()
                 if (
@@ -1544,15 +1540,13 @@ class ParallelDAGPipeline(SerialPipeline):
             )
         state.save(state_path)
 
-        def _run_worker(nid: str) -> tuple[str, PipelineResult | None, str | None, ProjectState]:
+        def _worker_state(nid: str) -> ProjectState:
             handle = handles[nid]
-            c_wid, c_model, t_wid, t_model = wave_assignments[nid]
-            wt_path = Path(handle.worktree_path)
             worker_node = state.nodes[nid].model_copy(deep=True)
-            worker_state = ProjectState(
+            return ProjectState(
                 run_id=f"{state.run_id}_{nid}",
                 goal=state.goal,
-                workspace_root=str(wt_path),
+                workspace_root=handle.worktree_path,
                 baseline_commit_sha=handle.base_sha,
                 last_good_commit_sha=handle.base_sha,
                 topology_mode=state.topology_mode,
@@ -1568,6 +1562,13 @@ class ParallelDAGPipeline(SerialPipeline):
                     r.model_copy(deep=True) for r in state.dependency_requests if r.node_id == nid
                 ],
             )
+
+        def _run_worker(
+            nid: str, worker_state: ProjectState
+        ) -> tuple[PipelineResult | None, str | None]:
+            c_wid, c_model, t_wid, t_model = wave_assignments[nid]
+            wt_path = Path(worker_state.workspace_root)
+            worker_node = worker_state.nodes[nid]
             worker_run_dir = tool_log_dir.parent / f"worker_{nid}"
             worker_run_dir.mkdir(parents=True, exist_ok=True)
             worker_packer = ContextPacker(
@@ -1577,7 +1578,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 role_default_wiki_sections=self.context_packer.role_default_wiki_sections,
                 mcp_bridge=self.mcp_bridge,
             )
-            worker_cfg = self.config.model_copy(update={"scoped_node_tests": True})
+            worker_cfg = self.config.model_copy(deep=True, update={"scoped_node_tests": True})
             worker_pipeline = SerialPipeline(
                 workspace_root=wt_path,
                 router=self.router,
@@ -1596,6 +1597,7 @@ class ParallelDAGPipeline(SerialPipeline):
                 dependency_callback=self.dependency_callback,
                 mcp_bridge=self.mcp_bridge,
             )
+            worker_pipeline._pending_merge = True
             wt_admin = worker_pipeline._make_admin_executor(tool_log_dir)
             if worker_node.verification_evidence.get("retained_worktree"):
                 # Snapshot manual edits before role-scoped audits compare against HEAD.
@@ -1605,7 +1607,7 @@ class ParallelDAGPipeline(SerialPipeline):
                         raise RuntimeError(f"无法读取保留工作区的 Git 版本：{nid}")
                     worker_node.retry_checkpoint_base_sha = head.stdout.strip()
                 worker_pipeline._ensure_git_baseline(worker_state, wt_admin)
-            outcome, fb = worker_pipeline._execute_node(
+            return worker_pipeline._execute_node(
                 state=worker_state,
                 node=worker_node,
                 admin_exec=wt_admin,
@@ -1618,14 +1620,47 @@ class ParallelDAGPipeline(SerialPipeline):
                 coder_worker_id=c_wid,
                 tester_worker_id=t_wid,
             )
-            return nid, outcome, fb, worker_state
 
         worker_results: list[tuple[str, PipelineResult | None, str | None, ProjectState]] = []
+
+        def fail_wave(
+            nid: str, reason: str, origin: str = "environment"
+        ) -> tuple[PipelineResult | None, str | None]:
+            # A failed worker never owns the main checkout. Only a known merge may be
+            # undone, at the point where its exact parents and working tree can be checked.
+            if resumed_nodes - merged_nodes and not preserves_work(origin, reason):
+                origin = "retry_failure"
+            return self._handle_wave_failure(
+                state=state,
+                failed_node_id=nid,
+                reason=reason,
+                event_bus=event_bus,
+                state_path=state_path,
+                events_path=events_path,
+                failure_origin=origin,
+            )
+
         try:
+            errors: dict[str, str] = {}
             with ThreadPoolExecutor(max_workers=len(wave_node_ids)) as pool:
-                futs = [pool.submit(_run_worker, nid) for nid in wave_node_ids]
-                for fut in futs:
-                    worker_results.append(fut.result())
+                workers = {nid: _worker_state(nid) for nid in wave_node_ids}
+                futs = {nid: pool.submit(_run_worker, nid, ws) for nid, ws in workers.items()}
+                for nid, fut in futs.items():
+                    worker_state = workers[nid]
+                    exc = fut.exception()
+                    if isinstance(exc, Exception):
+                        # Collect every sibling's result before deciding whether to merge.
+                        detail = scrub_secrets(f"{type(exc).__name__}: {exc}")[:1200]
+                        errors[nid] = detail
+                        node = worker_state.nodes[nid]
+                        node.last_failure = NodeFailureRecord(
+                            round_num=max(1, node.fix_rounds), source="environment", summary=detail
+                        )
+                        node.failure_history.append(node.last_failure)
+                        outcome, fb = None, None
+                    else:
+                        outcome, fb = fut.result()
+                    worker_results.append((nid, outcome, fb, worker_state))
 
             # Preserve every worker's review state, including workers not yet merged.
             for nid, _, _, worker_state in worker_results:
@@ -1640,36 +1675,22 @@ class ParallelDAGPipeline(SerialPipeline):
                 ]
                 state.dependency_requests.extend(worker_state.dependency_requests)
 
+            if errors:
+                reason = "\n".join(
+                    f"节点「{key}」工作线程异常：{detail}" for key, detail in errors.items()
+                )
+                return fail_wave(next(iter(errors)), reason)
+
             # Serialized Merge / Integrator Gate across all finished worktrees
-            main_gate = IntegrationGate(
-                self.workspace_root,
-                config=self.config.gate,
-                log_dir=tool_log_dir,
-                venv_path=self.venv_path,
-            )
             for nid, outcome, fb, worker_state in worker_results:
                 worker_node = worker_state.nodes[nid]
+                pre_merge_sha = state.last_good_commit_sha if merged_nodes else wave_base_sha
+                if not pre_merge_sha or not wt_manager.clean_at(pre_merge_sha):
+                    return fail_wave(nid, "主工作区已偏离检查点，未执行合并或回滚。")
                 if outcome is not None:
                     failure_origin = preserving_failure_origin(worker_node)
-                    preserved = worker_node.verification_evidence.get("recovery_preserved")
-                    if outcome.status == "escalated" and preserves_work(failure_origin):
-                        preserve_worktrees = True
-                        return self._handle_wave_failure(
-                            state=state,
-                            failed_node_id=nid,
-                            reason=outcome.message,
-                            admin_exec=admin_exec,
-                            event_bus=event_bus,
-                            state_path=state_path,
-                            events_path=events_path,
-                            failure_origin=failure_origin,
-                        )
                     # Worker paused/aborted/escalated
                     if outcome.status in ("paused", "aborted", "waiting_for_approval"):
-                        preserve_worktrees = outcome.status in {
-                            "paused",
-                            "waiting_for_approval",
-                        } or bool(preserved)
                         state.status = outcome.status
                         state.escalation_summary = outcome.message
                         self._sync_cost_summary(state)
@@ -1686,31 +1707,18 @@ class ParallelDAGPipeline(SerialPipeline):
                             None,
                         )
                     # Worker failed with breaker -> replan if budget remains, else escalate
-                    return self._handle_wave_failure(
-                        state=state,
-                        failed_node_id=nid,
-                        reason=outcome.message,
-                        admin_exec=admin_exec,
-                        event_bus=event_bus,
-                        state_path=state_path,
-                        events_path=events_path,
-                    )
+                    return fail_wave(nid, outcome.message, failure_origin)
 
                 if fb is not None:
-                    return self._handle_wave_failure(
-                        state=state,
-                        failed_node_id=nid,
-                        reason=fb,
-                        admin_exec=admin_exec,
-                        event_bus=event_bus,
-                        state_path=state_path,
-                        events_path=events_path,
-                    )
+                    return fail_wave(nid, fb, "unknown")
 
                 # Merge verified branch into main repository + full regression gate
                 handle = handles[nid]
                 with self._merge_lock:
-                    pre_merge_sha = state.last_good_commit_sha or wave_base_sha
+                    if worker_node.commit_sha and not wt_manager.clean_at(
+                        worker_node.commit_sha, cwd=Path(handle.worktree_path)
+                    ):
+                        return fail_wave(nid, "节点工作区在验收后已变化，请重新验证。")
                     merge_res = wt_manager.merge_branch(
                         handle.branch_name,
                         message=f"merge({nid}): {worker_node.title}",
@@ -1722,65 +1730,59 @@ class ParallelDAGPipeline(SerialPipeline):
                             summary=f"合并节点「{nid}」分支时发生冲突：{merge_res.error}",
                             data=merge_res.model_dump(),
                         )
-                        return self._handle_wave_failure(
-                            state=state,
-                            failed_node_id=nid,
-                            reason=f"合并节点「{nid}」发生代码冲突：{merge_res.conflict_files}（{merge_res.error}）",
-                            admin_exec=admin_exec,
-                            event_bus=event_bus,
-                            state_path=state_path,
-                            events_path=events_path,
+                        if not wt_manager.clean_at(pre_merge_sha):
+                            return fail_wave(nid, "合并冲突后主工作区已变化，未自动回滚。")
+                        return fail_wave(
+                            nid,
+                            f"合并节点「{nid}」发生代码冲突：{merge_res.conflict_files}（{merge_res.error}）",
+                            "unknown",
                         )
 
-                    # Full-repository regression IntegrationGate after merge!
-                    main_gate.baseline_sha = pre_merge_sha
-                    main_gate.approved_test_files = {
-                        p
-                        for request in worker_state.amendment_requests
-                        if request.status == "approved"
-                        for p in request.target_test_files
-                    }
-                    gate_report = main_gate.verify()
+                    # Re-check the same approved bytes and required files on the merged tree.
+                    try:
+                        gate_report = self._verify_merged_node(
+                            worker_state,
+                            worker_node,
+                            tool_log_dir,
+                            state.last_good_commit_sha or pre_merge_sha,
+                        )
+                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                        gate_report = IntegrationGateReport(
+                            passed=False,
+                            failure_origin="environment",
+                            combined_failure_output=scrub_secrets(f"{type(exc).__name__}: {exc}"),
+                        )
+                    if worker_node.commit_sha and not wt_manager.clean_at(
+                        worker_node.commit_sha, cwd=Path(handle.worktree_path)
+                    ):
+                        gate_report.passed = False
+                        gate_report.failure_origin = "environment"
+                        gate_report.combined_failure_output += (
+                            "\n回归期间节点工作区发生变化，请重新验证。"
+                        )
                     worker_node.verification_evidence["merge_verification"] = (
                         gate_report.model_dump()
                     )
+                    if not wt_manager.clean_at(merge_res.merged_sha):
+                        return fail_wave(nid, "回归验证期间主工作区已变化，未验收或回滚。")
                     if not gate_report.passed:
-                        if gate_report.failure_origin == "environment":
-                            preserve_worktrees = True
-                            return self._handle_wave_failure(
-                                state=state,
-                                failed_node_id=nid,
-                                reason=gate_report.combined_failure_output,
-                                admin_exec=admin_exec,
-                                event_bus=event_bus,
-                                state_path=state_path,
-                                events_path=events_path,
-                                failure_origin="environment",
-                            )
+                        reason = (
+                            f"节点「{nid}」合并后集成回归失败：{gate_feedback(gate_report)[:1200]}"
+                        )
                         event_bus.emit(
                             "INTEGRATION_GATE_FAILED",
                             node_id=nid,
-                            summary=f"节点「{nid}」合并后全量回归门禁未通过，正在原子回滚。",
+                            summary=f"节点「{nid}」合并后全量回归门禁未通过。",
                             data={"failure": gate_report.combined_failure_output[:1000]},
                         )
-                        admin_exec.git_rollback(pre_merge_sha)
+                        if not wt_manager.undo_unverified_merge(merge_res, pre_merge_sha):
+                            return fail_wave(nid, f"无法安全撤销合并，请检查主工作区。\n{reason}")
                         event_bus.emit(
                             "ROLLBACK_EXECUTED",
                             node_id=nid,
-                            summary=f"因合并回归未通过，已回滚主工作区至 {pre_merge_sha[:10]}。",
+                            summary=f"已撤销未验收的合并，主工作区恢复至 {pre_merge_sha[:10]}。",
                         )
-                        return self._handle_wave_failure(
-                            state=state,
-                            failed_node_id=nid,
-                            reason=(
-                                f"节点「{nid}」合并后集成回归失败："
-                                f"{gate_feedback(gate_report)[:1200]}"
-                            ),
-                            admin_exec=admin_exec,
-                            event_bus=event_bus,
-                            state_path=state_path,
-                            events_path=events_path,
-                        )
+                        return fail_wave(nid, reason, gate_report.failure_origin)
 
                     merged_sha = merge_res.merged_sha or pre_merge_sha
                     state.record_checkpoint(
@@ -1792,6 +1794,7 @@ class ParallelDAGPipeline(SerialPipeline):
                     state.nodes[nid].commit_sha = merged_sha
                     state.nodes[nid].verification_evidence["verified_commit_sha"] = merged_sha
                     state.nodes[nid].verification_evidence.pop("retained_worktree", None)
+                    state.nodes[nid].external_test_digests = {}
                     merged_nodes.add(nid)
                     self._sync_cost_summary(state)
                     state.save(state_path)
@@ -1803,15 +1806,14 @@ class ParallelDAGPipeline(SerialPipeline):
                     )
             return None, None
         finally:
-            for nid, handle in handles.items():
-                if preserve_worktrees and nid not in merged_nodes:
+            # Preserve by default, including unexpected exceptions before a result exists.
+            retained_ids = set(handles) - merged_nodes if state.status != "replanning" else set()
+            if retained_ids:
+                for nid in retained_ids:
                     node = state.nodes[nid]
                     advance(node, WorktreeRetained(escalated=state.status == "escalated"))
                     node.commit_sha = None
-                    node.verification_evidence["retained_worktree"] = handle.model_dump()
-                else:
-                    wt_manager.remove_worktree(handle, delete_branch=True)
-            if preserve_worktrees:
+                    node.verification_evidence["retained_worktree"] = handles[nid].model_dump()
                 state.save(state_path)
                 event_bus.emit(
                     "WORKTREE_RETAINED",
@@ -1822,6 +1824,31 @@ class ParallelDAGPipeline(SerialPipeline):
                         ]
                     },
                 )
+            for nid, handle in handles.items():
+                if nid not in retained_ids:
+                    wt_manager.remove_worktree(handle, delete_branch=True)
+
+    def _verify_merged_node(
+        self, state: ProjectState, node: TaskNode, log_dir: Path, baseline_sha: str
+    ) -> IntegrationGateReport:
+        gate = IntegrationGate(
+            self.workspace_root,
+            config=self.config.gate.model_copy(
+                update={"required_test_files": required_tests(node)}
+            ),
+            log_dir=log_dir,
+            venv_path=self.venv_path,
+            baseline_sha=baseline_sha,
+        )
+        gate.approved_test_files = approved_verification_files(state, node, self.workspace_root)
+        changed = node.external_test_digests.keys() - gate.approved_test_files
+        if changed:
+            return IntegrationGateReport(
+                passed=False,
+                failure_origin="test",
+                combined_failure_output=f"人工确认的测试版本在合并前已变化：{sorted(changed)}",
+            )
+        return gate.verify()
 
     def _handle_wave_failure(
         self,
@@ -1829,12 +1856,12 @@ class ParallelDAGPipeline(SerialPipeline):
         state: ProjectState,
         failed_node_id: str,
         reason: str,
-        admin_exec: LocalExecutor,
         event_bus: EventBus,
         state_path: Path,
         events_path: Path,
         failure_origin: str = "unknown",
     ) -> tuple[PipelineResult | None, str | None]:
+        state.current_node_id = failed_node_id
         stop = advance(
             state.nodes[failed_node_id], WaveFailed(preserve=preserves_work(failure_origin, reason))
         )
@@ -1859,16 +1886,13 @@ class ParallelDAGPipeline(SerialPipeline):
                 completed_nodes=state.completed_node_ids(),
                 message=state.escalation_summary,
             ), None
-        rollback_sha = state.last_good_commit_sha or state.baseline_commit_sha or "HEAD"
-        admin_exec.git_rollback(rollback_sha)
-
         if state.replan_count < state.max_replans:
             state.replan_count += 1
             rec = ReplanRecord(
                 replan_index=state.replan_count,
                 triggered_by_node_id=failed_node_id,
                 reason=f"并行波次节点「{failed_node_id}」执行失败",
-                rollback_to_sha=rollback_sha,
+                rollback_to_sha=state.last_good_commit_sha or state.baseline_commit_sha or "HEAD",
                 evidence=reason[:1200],
             )
             state.replan_history.append(rec)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -14,7 +16,12 @@ from agentic_swe.core.cost_tracker import CostTracker
 from agentic_swe.core.llm_router import LLMRouter
 from agentic_swe.eval.models import EvalSummaryReport, GoldenTask, TaskEvalResult
 from agentic_swe.eval.replay import EventReplayAnalyzer
-from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfig
+from agentic_swe.orchestrator.gates import (
+    GateCheckResult,
+    IntegrationGate,
+    IntegrationGateConfig,
+    IntegrationGateReport,
+)
 from agentic_swe.orchestrator.parallel_pipeline import ParallelDAGPipeline, ParallelPipelineConfig
 from agentic_swe.orchestrator.pipeline import PipelineConfig, SerialPipeline
 from agentic_swe.tools.scrubber import build_safe_shell_env, win_subprocess_kwargs
@@ -67,6 +74,53 @@ def _seed_git_workspace(repo_dir: Path, setup_files: dict[str, str]) -> None:
     )
 
 
+def _grade_copy(repo: Path, run_dir: Path, eval_tests: dict[str, str]) -> IntegrationGateReport:
+    """Grade against an independent pytest root, outside the candidate's collection rules."""
+    with tempfile.TemporaryDirectory(dir=repo.parent, prefix="grade_") as tmp:
+        grading_repo = Path(tmp) / "candidate"
+        held_out = Path(tmp).resolve() / "held_out"
+        required: list[str] = []
+        for rel, content in eval_tests.items():
+            target = (held_out / rel).resolve()
+            if not target.is_relative_to(held_out):
+                raise ValueError(f"Unsafe eval_tests path: '{rel}'")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            # conftest.py, package initializers and fixture data are supporting inputs.
+            if target.match("test_*.py") or target.match("*_test.py"):
+                required.append(target.relative_to(held_out).as_posix())
+        if not required:
+            reason = "Golden task needs a held-out test_*.py or *_test.py file."
+            return IntegrationGateReport(
+                passed=False,
+                failure_origin="test",
+                checks=[GateCheckResult(name="independent_acceptance", passed=False, error=reason)],
+                combined_failure_output=reason,
+            )
+
+        shutil.copytree(
+            repo,
+            grading_repo,
+            dirs_exist_ok=True,
+            symlinks=True,
+            ignore=shutil.ignore_patterns(
+                "__pycache__", ".pytest_cache", ".agent_logs", ".venv", "venv"
+            ),
+        )
+        return IntegrationGate(
+            grading_repo,
+            config=IntegrationGateConfig(
+                check_python_ast=True,
+                # A task may supply only held-out tests. Every held-out module must run.
+                require_tests=False,
+                acceptance_test_dir=str(held_out),
+                required_acceptance_files=required,
+            ),
+            log_dir=run_dir / "eval_logs",
+            venv_path=next((repo / v for v in (".venv", "venv") if (repo / v).is_dir()), None),
+        ).verify()
+
+
 class EvalHarness:
     """Runs GoldenTask suites in isolated Git sandboxes and grades held-out Pass@1 metrics."""
 
@@ -86,13 +140,17 @@ class EvalHarness:
     def run_task(self, task: GoldenTask, *, work_base: Path) -> TaskEvalResult:
         """Execute a single GoldenTask end-to-end and grade against hidden eval_tests."""
         t0 = time.perf_counter()
-        repo_dir = (work_base / task.task_id / "repo").resolve()
-        run_dir = (work_base / task.task_id / "run_artifacts").resolve()
-        run_dir.mkdir(parents=True, exist_ok=True)
+        # A label or task ID can recur across suites, retries and simultaneous runs.
+        work_base.mkdir(parents=True, exist_ok=True)
+        slug = re.sub(r"[^a-zA-Z0-9_-]", "_", task.task_id)[:40]
+        attempt = Path(tempfile.mkdtemp(dir=work_base, prefix=f"eval_{slug}_")).resolve()
+        repo_dir = attempt / "repo"
+        run_dir = attempt / "run_artifacts"
+        run_dir.mkdir()
 
         _seed_git_workspace(repo_dir, task.setup_files)
 
-        tracker = CostTracker(run_id=f"eval_{task.task_id}", budget_usd=task.budget_usd)
+        tracker = CostTracker(run_id=attempt.name, budget_usd=task.budget_usd)
         router = self.router_factory(task, tracker)
 
         if self.pipeline_mode == "parallel":
@@ -124,22 +182,8 @@ class EvalHarness:
                 run_dir=run_dir,
             )
 
-        res = pipeline.run(task.goal, run_id=f"eval_{task.task_id}")
-
-        # Grade against hidden held-out evaluation tests!
-        for rel, content in task.eval_tests.items():
-            target = (repo_dir / rel).resolve()
-            if not target.is_relative_to(repo_dir):
-                raise ValueError(f"Unsafe eval_tests path: '{rel}'")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-
-        eval_gate = IntegrationGate(
-            repo_dir,
-            config=IntegrationGateConfig(check_python_ast=True, require_tests=True),
-            log_dir=run_dir / "eval_logs",
-        )
-        gate_report = eval_gate.verify()
+        res = pipeline.run(task.goal, run_id=attempt.name)
+        gate_report = _grade_copy(repo_dir, run_dir, task.eval_tests)
         passed = (res.status == "completed") and gate_report.passed
 
         replay = EventReplayAnalyzer.replay_file(res.events_path)

@@ -345,6 +345,13 @@ def test_dashboard_retry_api_reuses_selected_run_and_executes_remaining_nodes(
     runtime._active_run_id = state.run_id
     runtime._active_state_path = state_path
     runtime._active_events_path = state_path.parent / "events.jsonl"
+    runtime.workspace_memory.update_live_pointers(
+        root,
+        run_id=state.run_id,
+        state_path=state_path,
+        events_path=runtime._active_events_path,
+        last_status=state.status,
+    )
     calls = []
 
     def execute_node(self, **kwargs):
@@ -361,6 +368,19 @@ def test_dashboard_retry_api_reuses_selected_run_and_executes_remaining_nodes(
         json.dumps({"run_id": state.run_id, "node_id": "three", "mode": "verify"}).encode(),
     )
     assert invalid.status == 400
+    assert (
+        runtime.workspace_memory.load_session(root).ensure_normalized().last_status == state.status
+    )
+    assert not runtime.cockpit_status()["running"]
+
+    recorded_while_running = []
+    record = runtime.workspace_memory.record_run_outcome
+
+    def record_run(*args, **kwargs):
+        recorded_while_running.append(runtime.cockpit_status()["running"])
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(runtime.workspace_memory, "record_run_outcome", record_run)
     response = app.handle(
         "POST",
         "/api/runs/retry-node",
@@ -369,6 +389,8 @@ def test_dashboard_retry_api_reuses_selected_run_and_executes_remaining_nodes(
     assert response.status == 200, response.json()
     runtime._run_thread.join(timeout=40)
     assert not runtime._run_thread.is_alive()
+    assert recorded_while_running == [True]
+    assert not runtime.cockpit_status()["running"]
     final = ProjectState.load(state_path)
     assert final.status == "completed"
     assert calls == [("two", "tester"), ("three", "coder")]

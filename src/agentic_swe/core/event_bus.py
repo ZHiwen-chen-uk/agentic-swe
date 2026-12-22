@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from agentic_swe.core.cost_tracker import CostRecord
+from agentic_swe.core.cost_tracker import CostRecord, TokenUsage
 from agentic_swe.tools.scrubber import scrub_secrets
 
 logger = logging.getLogger(__name__)
@@ -77,6 +77,7 @@ EventType = Literal[
     "STEERING_SIGNAL",
     "AGENT_STEP",
     "BUDGET_WARNING",
+    "BUDGET_SET",
     "BUDGET_INCREASED",
     "COST_TICK",
     "DEPENDENCY_REQUESTED",
@@ -232,6 +233,49 @@ class EventBus:
                 "error": record.error,
             },
         )
+
+    @classmethod
+    def read_cost_history(
+        cls, events_path: str | Path, run_id: str
+    ) -> tuple[list[CostRecord], float | None]:
+        """Recover a single run's original charges and latest explicit budget change."""
+        records: list[CostRecord] = []
+        limit = None
+        seen: set[str] = set()
+        for event in cls.read_events(events_path):
+            if event.run_id != run_id or event.event_id in seen:
+                continue
+            seen.add(event.event_id)
+            data = event.data
+            if event.event_type in ("BUDGET_SET", "BUDGET_INCREASED"):
+                if data.get("new_budget_usd") is not None:
+                    limit = float(data["new_budget_usd"])
+            elif event.event_type == "COST_TICK":
+                tokens = event.tokens or {}
+                records.append(
+                    CostRecord(
+                        run_id=run_id,
+                        timestamp=event.timestamp,
+                        role=event.role or "unknown",
+                        node_id=event.node_id,
+                        phase=data.get("phase", ""),
+                        model_alias=data.get("model_alias", "unknown"),
+                        provider=data.get("provider", "unknown"),
+                        model_id=data.get("model_id", "unknown"),
+                        latency_ms=data.get("latency_ms", 0),
+                        success=data.get("success", True),
+                        error=data.get("error"),
+                        cost_usd=event.cost_usd or 0.0,
+                        usage=TokenUsage(
+                            input_tokens=tokens.get("input", 0),
+                            cache_read_tokens=tokens.get("cache_read", 0),
+                            cache_write_tokens=tokens.get("cache_write", 0),
+                            output_tokens=tokens.get("output", 0),
+                            reasoning_tokens=tokens.get("reasoning", 0),
+                        ),
+                    )
+                )
+        return records, limit
 
     @classmethod
     def read_events(cls, events_path: str | Path) -> list[PipelineEvent]:

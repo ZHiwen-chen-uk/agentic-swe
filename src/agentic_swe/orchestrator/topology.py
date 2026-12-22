@@ -2,7 +2,7 @@
 
 Maps task complexity & risk signals onto proportionate multi-agent topologies:
 - L0 (Trivial / Localized internal fix): 0 Architect calls, 0 Critic calls, AST-verified Tester skip
-  when existing tests run non-empty in the gate and no public function/parameter was added.
+  when existing tests run non-empty in the gate and public signatures are unchanged.
 - L1 (Small single-module feature): Architect-Lite (<=5 steps, fast model), 0 plan debate, gate-only delivery.
 - L2 (Medium cross-module / public API): Standard Architect + 1-pass anti-capitulation Critic review +
   Arbiter on dispute (with 1 minimal <=2-step final patch chance if `sustain_critic`) + selective
@@ -40,28 +40,19 @@ from agentic_swe.tools.schemas import is_excluded_dir_name, is_test_infrastructu
 _TIER_ORDER: dict[TopologyTier, int] = {"L0": 0, "L1": 1, "L2": 2, "L3": 3}
 _ORDER_TO_TIER: dict[int, TopologyTier] = {0: "L0", 1: "L1", 2: "L2", 3: "L3"}
 
-_HIGH_RISK_KEYWORDS: tuple[str, ...] = (
-    "security",
-    "vulnerability",
-    "cve",
-    "crypto",
-    "encrypt",
-    "decrypt",
-    "hmac",
-    "signature",
-    "signer",
-    "auth",
-    "oauth",
-    "jwt",
-    "permission",
-    "sandbox",
-    "docker",
-    "scrubber",
-    "secret",
-    "migration",
-    "schema migration",
-    "deadlock",
-    "race condition",
+# Split identifier components as well as prose. ASCII boundaries intentionally let
+# "修复auth_token" match but keep "author" and "authorship" out of the risk floor.
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_RISK_TERM = re.compile(
+    r"(?<![a-z])(?:"
+    r"security|vulnerabilit(?:y|ies)|cve|crypto(?:graphy|graphic|graphically)?|"
+    r"(?:en|de)crypt(?:s|ed|ing|ion|ors?)?|hmac|signatures?|signers?|"
+    r"(?:un)?auth(?:n|z|enticat(?:e|es|ed|ing|ion|ors?)|ori[sz](?:e|es|ed|ing|ation))?|"
+    r"oauth|jwt|permissions?|sandbox(?:es|ed|ing)?|docker(?:file)?|scrubbers?|"
+    r"secrets?|migrations?|deadlocks?|race[ _-]+conditions?"
+    r")(?![a-z])"
+)
+_CHINESE_RISK_TERMS = (
     "安全",
     "漏洞",
     "加密",
@@ -76,6 +67,13 @@ _HIGH_RISK_KEYWORDS: tuple[str, ...] = (
     "竞态",
     "迁移",
 )
+
+
+def _risk_terms(text: str) -> list[str]:
+    words = _CAMEL_BOUNDARY.sub(" ", text).lower()
+    terms = dict.fromkeys(_RISK_TERM.findall(words))
+    return [*terms, *(kw for kw in _CHINESE_RISK_TERMS if kw in text)]
+
 
 _PUBLIC_API_KEYWORDS: tuple[str, ...] = (
     "__all__",
@@ -261,10 +259,7 @@ def compute_deterministic_assessment(
     src_files, test_files = _walk_workspace_files(workspace_root, eff_layout)
     goal_low = goal.lower()
 
-    risk_flags: list[str] = []
-    for kw in _HIGH_RISK_KEYWORDS:
-        if kw in goal_low:
-            risk_flags.append(f"risk_keyword:{kw}")
+    risk_flags = [f"risk_keyword:{term}" for term in _risk_terms(goal)]
 
     touches_public_api = any(kw in goal_low for kw in _PUBLIC_API_KEYWORDS)
 
@@ -574,9 +569,7 @@ def annotate_plan_node_risk_metadata(
             or any(kw in blob_low for kw in _PUBLIC_API_KEYWORDS)
             or bool(spec.interface_contracts and len(plan.nodes) > 1)
         )
-        is_risk = (
-            spec.risk_tagged or global_risk or any(kw in blob_low for kw in _HIGH_RISK_KEYWORDS)
-        )
+        is_risk = spec.risk_tagged or global_risk or bool(_risk_terms(blob))
         updated.append(
             spec.model_copy(update={"touches_public_api": is_pub, "risk_tagged": is_risk})
         )
@@ -599,42 +592,38 @@ def should_review_node_delivery(
     )
 
 
-def _extract_public_signatures(py_source: str) -> dict[str, tuple[str, ...]]:
-    """Return `{qualname: (arg_spec, ...)}` for all public functions, classes, and methods."""
-    try:
-        tree = ast.parse(py_source)
-    except SyntaxError:
-        return {}
+def _extract_public_signatures(py_source: str) -> dict[str, list[str]]:
+    """Keep public declaration ASTs, including every overload, without implementation bodies."""
+    signatures: dict[str, list[str]] = {}
 
-    sigs: dict[str, tuple[str, ...]] = {}
-
-    def _fmt_args(args: ast.arguments) -> tuple[str, ...]:
-        parts: list[str] = []
-        for a in args.posonlyargs:
-            parts.append(f"/{a.arg}")
-        for a in args.args:
-            parts.append(a.arg)
-        if args.vararg:
-            parts.append(f"*{args.vararg.arg}")
-        for a in args.kwonlyargs:
-            parts.append(f"kw:{a.arg}")
-        if args.kwarg:
-            parts.append(f"**{args.kwarg.arg}")
-        parts.append(f"defaults={len(args.defaults)}/{len(args.kw_defaults)}")
-        return tuple(parts)
-
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if not stmt.name.startswith("_"):
-                sigs[stmt.name] = _fmt_args(stmt.args)
-        elif isinstance(stmt, ast.ClassDef) and not stmt.name.startswith("_"):
-            sigs[f"class:{stmt.name}"] = ()
-            for item in stmt.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
-                    not item.name.startswith("_") or item.name == "__init__"
+    def collect(body: list[ast.stmt], prefix: str = "") -> None:
+        for stmt in body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = stmt.name
+                if name.startswith("_") and not (prefix and name.endswith("__")):
+                    continue
+                if isinstance(stmt, ast.ClassDef):
+                    collect(stmt.body, f"{prefix}{name}.")
+                    # Dataclasses generate constructors from annotated fields in declaration
+                    # order. Keep them even when the decorator was imported under an alias.
+                    stmt.body = [field for field in stmt.body if isinstance(field, ast.AnnAssign)]
+                else:
+                    # Strip implementation only. Keep defaults, decorators, parameter kinds,
+                    # annotations and the sync/async distinction.
+                    stmt.body = []
+            elif isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                if prefix or not any(
+                    isinstance(t, ast.Name) and t.id == "__all__" for t in targets
                 ):
-                    sigs[f"{stmt.name}.{item.name}"] = _fmt_args(item.args)
-    return sigs
+                    continue
+                name = "__all__"
+            else:
+                continue
+            signatures.setdefault(prefix + name, []).append(ast.dump(stmt))
+
+    collect(ast.parse(py_source).body)
+    return signatures
 
 
 def has_public_signature_addition_or_change(
@@ -642,21 +631,19 @@ def has_public_signature_addition_or_change(
     before_sources: dict[str, str],
     after_sources: dict[str, str],
 ) -> bool:
-    """Return True if Coder added a new public function/class/method or changed public parameters."""
-    for path, after_code in after_sources.items():
-        if not path.endswith(".py"):
-            continue
-        before_code = before_sources.get(path, "")
-        if not before_code:
-            # Brand new source file -> needs Tester coverage
-            if _extract_public_signatures(after_code):
+    """Require Tester for API changes or when the comparison cannot establish an internal fix."""
+    if not before_sources or before_sources.keys() != after_sources.keys():
+        return True
+    for path, before in before_sources.items():
+        if not path.endswith((".py", ".pyi")):
+            return True
+        try:
+            if _extract_public_signatures(before) != _extract_public_signatures(
+                after_sources[path]
+            ):
                 return True
-            continue
-        before_sigs = _extract_public_signatures(before_code)
-        after_sigs = _extract_public_signatures(after_code)
-        for name, params in after_sigs.items():
-            if name not in before_sigs or before_sigs[name] != params:
-                return True
+        except (SyntaxError, ValueError, RecursionError):
+            return True
     return False
 
 

@@ -17,9 +17,42 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from agentic_swe.core.state import ProjectState, TaskNode
 from agentic_swe.tools.layout import ProjectLayout
 from agentic_swe.tools.schemas import DEFAULT_SKIP_DIRS, is_test_infrastructure
 from agentic_swe.tools.scrubber import win_subprocess_kwargs
+
+
+def required_tests(node: TaskNode) -> list[str]:
+    """The same files must provide execution evidence at every delivery entry point."""
+    files = [*node.test_files, *node.locked_test_files, *node.supplemental_test_files]
+    return sorted({Path(rel.replace("\\", "/")).as_posix() for rel in files})
+
+
+def approved_verification_files(state: ProjectState, node: TaskNode, workspace: Path) -> set[str]:
+    """Bind exceptions to an exact reviewed version. An edit grant alone is not evidence."""
+    expected: dict[str, str] = {}
+    for request in state.amendment_requests:
+        if request.node_id != node.id or request.status != "approved" or not request.applied:
+            continue
+        for raw in request.target_test_files:
+            digest = request.applied_file_digests.get(raw, "")
+            expected[raw.replace("\\", "/")] = digest.removeprefix("sha256:")
+    # An explicit manual handoff locks the versions the operator has just reviewed.
+    expected.update(node.external_test_digests)
+    approved: set[str] = set()
+    for rel in required_tests(node):
+        if rel not in expected or is_test_infrastructure(rel):
+            continue
+        try:
+            path = (workspace / rel).resolve()
+            if not path.is_relative_to(workspace) or not path.is_file():
+                continue
+            if hashlib.sha256(path.read_bytes()).hexdigest() == expected[rel]:
+                approved.add(rel)
+        except (OSError, RuntimeError):
+            continue
+    return approved
 
 
 def workspace_manifest(root: Path) -> dict[str, str]:

@@ -104,6 +104,8 @@ class RetryNodeRequest(BaseModel):
 class SteeringActionRequest(BaseModel):
     action: Literal["pause", "resume", "inject_hint", "abort"]
     hint: str = ""
+    workspace_root: str | None = None
+    run_id: str | None = None
 
 
 class PlanApprovalRequest(BaseModel):
@@ -132,9 +134,15 @@ class ModelUsageRequest(BaseModel):
 class UpdateBudgetRequest(BaseModel):
     budget_usd: float | None = Field(default=None, gt=0.0, le=5000.0)
     add_usd: float | None = Field(default=None, gt=0.0, le=5000.0)
+    workspace_root: str | None = None
+    run_id: str | None = None
+    request_id: str | None = None
 
 
 class BudgetApprovalRequest(BaseModel):
+    workspace_root: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    request_id: str = Field(min_length=1)
     approved: bool
     add_usd: float = Field(default=0.0, ge=0.0, le=5000.0)
     note: str = ""
@@ -935,13 +943,16 @@ class DashboardApp:
 
             if path == "/api/runs/reset" and self.runtime is not None:
                 reason = str(raw_data.get("reason") or "Reset from Cockpit UI.").strip()
-                res = self.runtime.reset_workspace_state(reason=reason)
+                try:
+                    res = self.runtime.reset_workspace_state(reason=reason)
+                except RuntimeError as exc:
+                    return self._json_resp(HTTPStatus.CONFLICT, {"error": str(exc)})
                 return self._json_resp(HTTPStatus.OK, res)
 
             if path == "/api/runs/budget" and self.runtime is not None:
                 try:
                     req = UpdateBudgetRequest.model_validate(raw_data)
-                    res = self.runtime.update_budget(budget_usd=req.budget_usd, add_usd=req.add_usd)
+                    res = self.runtime.update_budget(**req.model_dump())
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -949,7 +960,9 @@ class DashboardApp:
             if path == "/api/steering" and self.runtime is not None:
                 try:
                     req = SteeringActionRequest.model_validate(raw_data)
-                    res = self.runtime.apply_steering(req.action, req.hint)
+                    res = self.runtime.apply_steering(
+                        req.action, req.hint, workspace_root=req.workspace_root, run_id=req.run_id
+                    )
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -995,9 +1008,7 @@ class DashboardApp:
             if path == "/api/approvals/budget" and self.runtime is not None:
                 try:
                     req = BudgetApprovalRequest.model_validate(raw_data)
-                    res = self.runtime.submit_budget_approval(
-                        approved=req.approved, add_usd=req.add_usd, note=req.note
-                    )
+                    res = self.runtime.submit_budget_approval(**req.model_dump())
                     return self._json_resp(HTTPStatus.OK, res)
                 except (ValidationError, ValueError) as exc:
                     return self._json_resp(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

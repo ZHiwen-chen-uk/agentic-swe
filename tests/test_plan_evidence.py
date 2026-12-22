@@ -21,6 +21,8 @@ from agentic_swe.orchestrator.evidence import criteria_tools, unverifiable_crite
 from agentic_swe.orchestrator.gates import IntegrationGate, IntegrationGateConfig
 from agentic_swe.orchestrator.pipeline import SerialPipeline
 from agentic_swe.tools.bootstrapper import BootstrapResult
+from agentic_swe.tools.executor import LocalExecutor
+from agentic_swe.tools.schemas import ToolResult
 from tests.test_serial_pipeline import _init_workspace, _make_multi_role_router
 
 STRICT = "新增 overload 必须使 `mypy --strict src` 和 `pyright` 全部通过。"
@@ -160,7 +162,16 @@ def test_declared_tool_is_installed_so_the_plan_stays_valid(
         "_target_has_module",
         lambda self, py, mod: mod == "pyright" and bool(installed),
     )
-    monkeypatch.setattr(IntegrationGate, "verify", lambda self, **kw: _green_report(self))
+    # Fake only the installed tool. The real gate must still identify the tested Git revision.
+    run_shell = LocalExecutor.run_shell
+
+    def with_pyright(self, command, **kwargs):
+        if command.endswith(" -m pyright"):
+            assert installed == ["pyright"]
+            return ToolResult(ok=True, tool="run_shell", exit_code=0)
+        return run_shell(self, command, **kwargs)
+
+    monkeypatch.setattr(LocalExecutor, "run_shell", with_pyright)
 
     router, adapter, _ = _make_multi_role_router(
         architect_responses=[LLMResponse(content=_plan([BEHAVIOR, "`pyright` 无错误。"]))],
@@ -174,21 +185,6 @@ def test_declared_tool_is_installed_so_the_plan_stays_valid(
     kinds = [e.event_type for e in EventBus.read_events(result.events_path)]
     assert "DAG_VALIDATION_FAILED" not in kinds
     assert kinds.index("ENVIRONMENT_REPAIRED") < kinds.index("DAG_VALIDATED")
-
-
-def _green_report(gate: IntegrationGate):
-    from agentic_swe.orchestrator.gates import GateCheckResult, IntegrationGateReport
-    from agentic_swe.orchestrator.verification import manifest_digest, workspace_manifest
-
-    digest = manifest_digest(workspace_manifest(gate.workspace_root))
-    return IntegrationGateReport(
-        passed=True,
-        passed_test_count=1,
-        failed_test_count=0,
-        input_digest=digest,
-        output_digest=digest,
-        checks=[
-            GateCheckResult(name="regression_tests", passed=True),
-            GateCheckResult(name="pyright", passed=True),
-        ],
-    )
+    evidence = result.state.nodes["n"].verification_evidence
+    assert evidence["git_commit_sha"] and evidence["verified_test_files"] == ["tests/test_calc.py"]
+    assert any(c["name"] == "pyright" and c["passed"] for c in evidence["checks"])

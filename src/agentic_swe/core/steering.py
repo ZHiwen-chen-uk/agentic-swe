@@ -288,9 +288,14 @@ class SteeringController:
             ev.set()
             return True
 
-    def has_pending_budget_request(self) -> bool:
+    def has_pending_budget_request(self, request_id: str | None = None) -> bool:
         with self._lock:
-            return self._pending_budget_request is not None
+            req = self._pending_budget_request
+            return (
+                req is not None
+                and self._budget_decision is None
+                and (request_id is None or req.get("request_id") == request_id)
+            )
 
     def wait_for_budget_decision(
         self,
@@ -313,25 +318,35 @@ class SteeringController:
             self._budget_event.clear()
             ev = self._budget_event
 
-        if on_ready is not None:
-            on_ready()
+        try:
+            if on_ready is not None:
+                on_ready()
+            with human_wait():
+                ev.wait(timeout=timeout_sec)
+        finally:
+            with self._lock:
+                # Settle or expire under the same lock as submit, even if showing the dialog failed.
+                self._pending_budget_request = None
+                dec = self._budget_decision
+                self._budget_decision = None
+                if not was_paused and not self._aborted:
+                    self._paused = False
+                    self._resume_event.set()
+        if dec is not None:
+            return dec
+        return BudgetDecision(approved=False, add_usd=0.0, note="Budget approval timed out.")
 
-        with human_wait():
-            signaled = ev.wait(timeout=timeout_sec)
+    def submit_budget_decision(
+        self, decision: BudgetDecision, *, request_id: str | None = None
+    ) -> bool:
+        """Accept only the first answer to this particular dialog, under the same lock."""
         with self._lock:
-            self._pending_budget_request = None
-            dec = self._budget_decision
-            self._budget_decision = None
-            if not was_paused and not self._aborted:
-                self._paused = False
-                self._resume_event.set()
-            if signaled and dec is not None:
-                return dec
-            return BudgetDecision(approved=False, add_usd=0.0, note="Budget approval timed out.")
-
-    def submit_budget_decision(self, decision: BudgetDecision) -> bool:
-        with self._lock:
-            if self._pending_budget_request is None:
+            if (
+                self._pending_budget_request is None
+                or self._pending_budget_request.get("request_id") != request_id
+                or self._budget_decision is not None
+                or self._aborted
+            ):
                 return False
             self._budget_decision = decision
             self._budget_event.set()
@@ -339,6 +354,7 @@ class SteeringController:
 
     def status_snapshot(self) -> dict[str, Any]:
         with self._lock:
+            pending = self._pending_budget_request if self._budget_decision is None else None
             return {
                 "paused": self._paused,
                 "aborted": self._aborted,
@@ -350,10 +366,6 @@ class SteeringController:
                 "pending_dependencies": [
                     req.model_dump() for req in self._pending_dependencies.values()
                 ],
-                "waiting_budget_approval": self._pending_budget_request is not None,
-                "pending_budget_request": (
-                    dict(self._pending_budget_request)
-                    if self._pending_budget_request is not None
-                    else None
-                ),
+                "waiting_budget_approval": pending is not None,
+                "pending_budget_request": dict(pending) if pending is not None else None,
             }

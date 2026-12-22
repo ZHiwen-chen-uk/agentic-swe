@@ -6,6 +6,9 @@ import json
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from agentic_swe.agents.architect import (
     ArchitectPlan,
@@ -19,7 +22,7 @@ from agentic_swe.config import ModelConfig, ModelPricing, ModelsRegistry, RoleRo
 from agentic_swe.core.cost_tracker import CostTracker, TokenUsage
 from agentic_swe.core.event_bus import EventBus
 from agentic_swe.core.llm_router import BaseLLMAdapter, LLMRequest, LLMResponse, LLMRouter, ToolCall
-from agentic_swe.core.state import InterfaceContract
+from agentic_swe.core.state import InterfaceContract, ProjectState, TaskNode
 from agentic_swe.orchestrator.debate_arbiter import (
     CachingReadExecutor,
     ExplorationCache,
@@ -30,6 +33,7 @@ from agentic_swe.orchestrator.gates import IntegrationGateConfig
 from agentic_swe.orchestrator.parallel_pipeline import ParallelDAGPipeline, ParallelPipelineConfig
 from agentic_swe.orchestrator.pipeline import PipelineConfig, SerialPipeline
 from agentic_swe.orchestrator.topology import (
+    annotate_plan_node_risk_metadata,
     assess_task_difficulty,
     has_public_signature_addition_or_change,
 )
@@ -567,6 +571,96 @@ def test_triage_deterministic_floor_prevents_llm_downgrading_security_tasks(tmp_
     assert sec_assess.tier == "L3"
 
 
+@pytest.mark.parametrize(
+    "term, high_risk",
+    [
+        ("author name", False),
+        ("authorship", False),
+        ("getAuthorName", False),
+        ("contributor", False),
+        ("authentication", True),
+        ("unauthorized", True),
+        ("auth_token", True),
+        ("checkAuthToken", True),
+        ("OAuth2", True),
+        ("修复JWT校验", True),
+        ("权限检查", True),
+        ("race_condition", True),
+        ("encryption", True),
+        ("Dockerfile", True),
+    ],
+)
+def test_risk_terms_match_identifiers_and_prose_consistently(
+    tmp_path: Path, term: str, high_risk: bool
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/calc.py").touch()
+    goal = f"Fix typo in src/calc.py {term}"
+    assessment = assess_task_difficulty(goal=goal, workspace_root=tmp_path, enable_llm_triage=False)
+    assert assessment.deterministic_floor == ("L3" if high_risk else "L0")
+    plan = ArchitectPlan(
+        summary="Change", nodes=[TaskNodeSpec(id="n", title="Fix", description=goal)]
+    )
+    assert annotate_plan_node_risk_metadata(plan).nodes[0].risk_tagged is high_risk
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("def f(a=1): pass", ""),
+        ("def f(a=1): pass", "def f(a=2): pass"),
+        ("def f(*, a=1): pass", "def f(*, a): pass"),
+        ("def f(): pass", "async def f(): pass"),
+        ("class A:\n    def f(self): pass", "class A: pass"),
+        ("class A:\n    def __init__(self): pass", "class A: pass"),
+        ("@dataclass\nclass A:\n    x: int", "@dataclass\nclass A:\n    x: int\n    y: int"),
+        ("@dc\nclass A:\n    x: int\n    y: int", "@dc\nclass A:\n    y: int\n    x: int"),
+        (
+            "@dataclasses.dataclass\nclass A:\n    x: int = 1",
+            "@dataclasses.dataclass\nclass A:\n    x: int = 2",
+        ),
+        ("@overload\ndef f(x: int): ...\ndef f(x): pass", "def f(x): pass"),
+        ("__all__ = ['calc']", "__all__ = []"),
+        ("def f(a): pass", "def f("),
+    ],
+)
+def test_l0_requires_tester_for_changed_or_unreadable_public_contract(before, after):
+    assert has_public_signature_addition_or_change(
+        before_sources={"src/calc.py": before}, after_sources={"src/calc.py": after}
+    )
+
+
+def test_l0_checks_removed_files_and_ignores_private_implementation_changes():
+    before = {"calc.py": "def _helper(x): pass\ndef f(a=1): return _helper(a)"}
+    assert has_public_signature_addition_or_change(before_sources=before, after_sources={})
+    assert not has_public_signature_addition_or_change(
+        before_sources=before, after_sources={"calc.py": "def f(a = 1): return a"}
+    )
+
+
+@pytest.mark.parametrize("flag", ["touches_public_api", "risk_tagged"])
+def test_explicit_l0_does_not_skip_tester_on_flagged_nodes(tmp_path, monkeypatch, flag):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_calc.py").touch()
+    node = TaskNode(
+        id="n",
+        title="Fix",
+        description="Change",
+        target_files=["src/calc.py"],
+        test_files=["tests/test_calc.py"],
+        **{flag: True},
+    )
+    router, _ = _make_router(lambda *_: pytest.fail("unexpected model call"))
+    pipe = SerialPipeline(
+        workspace_root=tmp_path, router=router, config=PipelineConfig(topology_mode="L0")
+    )
+    monkeypatch.setattr(pipe, "_run_git", lambda *_: pytest.fail("attempted fast track"))
+    state = ProjectState(
+        goal="g", workspace_root=str(tmp_path), active_tier="L0", topology_mode="L0"
+    )
+    assert pipe._maybe_fast_track_l0_gate(SimpleNamespace(state=state, node=node)) is None
+
+
 def test_l0_skips_architect_and_tester_on_internal_bugfix_but_wakes_tester_on_new_api(
     tmp_path: Path,
 ) -> None:
@@ -624,6 +718,29 @@ def test_l0_skips_architect_and_tester_on_internal_bugfix_but_wakes_tester_on_ne
             )
         },
     )
+
+    # A green add() smoke test alone cannot certify removal of another public function.
+    repo_b = tmp_path / "repo_api"
+    _init_calc_repo(repo_b, with_test=True, broken_impl=True)
+    with (repo_b / "src/calc.py").open("a", encoding="utf-8") as f:
+        f.write("\n\ndef subtract(a: int, b: int) -> int:\n    return a - b\n")
+    subprocess.run(["git", "commit", "-am", "existing API"], cwd=repo_b, check=True)
+    tester_calls = []
+
+    def _handler_b(alias: str, req: LLMRequest) -> LLMResponse:
+        if alias == "m-tester":
+            tester_calls.append(alias)
+            return LLMResponse(content=json.dumps({"passed": True, "summary": "Checked add"}))
+        return _handler_a(alias, req)
+
+    router_b, _ = _make_router(_handler_b)
+    pipe_b = SerialPipeline(
+        workspace_root=repo_b, router=router_b, run_dir=tmp_path / "run_b", config=pipe_a.config
+    )
+    res_b = pipe_b.run("Fix bug in src/calc.py where add subtracts instead of adding")
+    assert res_b.state.active_tier == "L0"
+    assert tester_calls
+    assert not res_b.state.nodes["node_l0_direct"].verification_evidence.get("l0_tester_skipped")
 
 
 def test_dynamic_topology_escalation_on_out_of_scope_edit(tmp_path: Path) -> None:

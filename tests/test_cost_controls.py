@@ -193,6 +193,9 @@ def test_unchanged_inputs_are_not_reviewed_twice(tmp_path: Path, monkeypatch) ->
     assert len(reviews) == 1  # the second, identical review was never paid for
     node = result.state.nodes["n"]
     assert node.verification_evidence["recovery_preserved"] == "review_unchanged"
+    assert node.supplemental_test_files
+    assert node.verification_evidence["missing_test_files"] == node.supplemental_test_files
+    assert not node.verification_evidence["passed"]
     assert "pyright evidence missing" in result.state.escalation_summary
     events = EventBus.read_events(result.events_path)
     assert any(e.event_type == "DELIVERY_REVIEW_FINISHED" and e.data.get("reused") for e in events)
